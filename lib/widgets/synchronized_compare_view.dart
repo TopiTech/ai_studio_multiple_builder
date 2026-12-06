@@ -92,7 +92,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     required bool pickedOnly,
   }) async {
     try {
-      final dirPath = await FilePicker.platform.getDirectoryPath(
+      // ignore: deprecated_member_use
+      final dirPath = await FilePicker.getDirectoryPath(
         dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
       );
       if (dirPath == null || dirPath.isEmpty) return;

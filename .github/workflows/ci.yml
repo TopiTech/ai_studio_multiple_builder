@@ -7,12 +7,22 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analyze_and_test:
     name: Analyze & Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pub-
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -23,7 +33,6 @@ jobs:
 
   build_android:
     name: Build Android APK
-    needs: analyze_and_test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,10 +40,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pub-
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Android NDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+          key: ${{ runner.os }}-ndk-28.2.13676358
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
@@ -44,14 +65,30 @@ jobs:
 
   build_windows:
     name: Build Windows Release
-    needs: analyze_and_test
     runs-on: windows-latest
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.LOCALAPPDATA }}\Pub\Cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pub-
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+      - name: Cache Windows NuGet Packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/windows/x64/packages
+            ${{ env.LOCALAPPDATA }}\NuGet\v3-cache
+          key: ${{ runner.os }}-nuget-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - run: flutter pub get
       - run: flutter build windows --release
       - name: Archive Windows Release

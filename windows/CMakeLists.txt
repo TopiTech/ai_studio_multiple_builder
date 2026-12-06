@@ -62,6 +62,9 @@ if(TARGET flutter_inappwebview_windows_plugin)
   target_compile_definitions(flutter_inappwebview_windows_plugin PRIVATE
     _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
   )
+  if(MSVC)
+    target_compile_options(flutter_inappwebview_windows_plugin PRIVATE /MP)
+  endif()
 endif()
 
 

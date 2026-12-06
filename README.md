@@ -24,8 +24,8 @@ Google AI Studio を **最大4画面同時に展開** し、同一プロンプ�
 ## セットアップ & ビルド手順
 
 ### 前提環境
-- Flutter SDK (stable / Dart `^3.8.0`)
-- **Windows ビルド**: Visual Studio 2022（C++ デスクトップ開発ワークロード）＋ WebView2 Runtime
+- Flutter SDK (stable / Dart `^3.10.0`)
+- **Windows ビルド**: Visual Studio 2022 以降（C++ デスクトップ開発ワークロード）＋ WebView2 Runtime
 - **Android ビルド**: Android Studio / Android SDK（JDK 17）
 
 ### 実行方法
@@ -33,12 +33,47 @@ Google AI Studio を **最大4画面同時に展開** し、同一プロンプ�
 ```bash
 flutter pub get
 
-# Windows で起動
+# Windows でデバッグ起動（毎回ビルド＋ホットリロード有効）
 flutter run -d windows
 
 # Android 実機/エミュレータで起動
 flutter run -d android
 ```
+
+### Windows 用 `.exe` のビルドと起動のみの手順
+
+`flutter run -d windows` は起動のたびにビルドが走るため、通常利用では一度 `.exe` をビルドしておき、以降はビルド済み `.exe` を直接起動するのが高速です（ソースコードを変更したときだけ再ビルドしてください）。
+
+1. **`.exe` をビルドする（Release ビルド）**
+
+   ```powershell
+   flutter build windows --release
+   ```
+
+   ビルド完了後、`build\windows\x64\runner\Release\ai_studio_multiple_builder.exe` が生成されます。
+
+2. **ビルドせずに起動だけ行う**
+
+   ```powershell
+   # PowerShell の場合
+   .\build\windows\x64\runner\Release\ai_studio_multiple_builder.exe
+   ```
+
+   ```cmd
+   :: コマンドプロンプトの場合
+   build\windows\x64\runner\Release\ai_studio_multiple_builder.exe
+   ```
+
+   ※ エクスプローラーから `build\windows\x64\runner\Release\ai_studio_multiple_builder.exe` をダブルクリックして起動することもできます。
+   ※ 別フォルダや他の PC へコピーする場合は、`ai_studio_multiple_builder.exe` 単体ではなく `build\windows\x64\runner\Release\` フォルダ内のファイル一式（各種 `.dll` および `data\` フォルダ）をまとめて配置してください。
+
+### Android APK のビルド
+
+```bash
+flutter build apk --release
+```
+
+生成先: `build/app/outputs/flutter-apk/app-release.apk`
 
 ### テストと静的解析
 

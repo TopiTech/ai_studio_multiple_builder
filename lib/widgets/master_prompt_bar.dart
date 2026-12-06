@@ -37,13 +37,12 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
 
   Future<void> _pickReferenceImages() async {
     try {
-      final result = await FilePicker.platform.pickFiles(
+      final files = await FilePicker.pickFiles(
         type: FileType.image,
-        allowMultiple: true,
       );
-      if (result == null) return;
+      if (files.isEmpty) return;
       final items = <ReferenceImageItem>[];
-      for (final f in result.files) {
+      for (final f in files) {
         final path = f.path;
         if (path == null || path.isEmpty) continue;
         items.add(
