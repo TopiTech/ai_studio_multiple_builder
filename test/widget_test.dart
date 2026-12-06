@@ -16,6 +16,7 @@ import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
 import 'package:ai_studio_multiple_builder/widgets/api_pane_grid.dart';
+import 'package:ai_studio_multiple_builder/widgets/master_prompt_bar.dart';
 import 'package:ai_studio_multiple_builder/widgets/synchronized_compare_view.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1749,6 +1750,233 @@ void main() {
         await tester.pump();
         expect(errors, isEmpty);
         expect(Directory(p.dirname(createdImage.filePath)).existsSync(), isFalse);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.binding.setSurfaceSize(null);
+        FlutterError.onError = originalOnError;
+      }
+    });
+  });
+
+  group('Broadcast submit reliability and stagger delay options', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_stagger_test_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('AppSettings and SettingsService persist and clamp broadcast stagger options', () async {
+      final service = SettingsService();
+      const custom = AppSettings(
+        broadcastStaggerEnabled: true,
+        broadcastStaggerIntervalMs: 3500,
+      );
+      await service.save(custom);
+      final loaded = await service.load();
+      expect(loaded.broadcastStaggerEnabled, isTrue);
+      expect(loaded.broadcastStaggerIntervalMs, 3500);
+
+      expect(AppSettings.normalizeBroadcastStaggerIntervalMs(100), 500);
+      expect(AppSettings.normalizeBroadcastStaggerIntervalMs(99999), 30000);
+      expect(AppSettings.formatBroadcastStaggerLabel(1500), '1.5秒');
+      expect(AppSettings.formatBroadcastStaggerLabel(3000), '3秒');
+    });
+
+    test('WorkspaceController computes broadcast delays and updates stagger settings', () async {
+      expect(
+        WorkspaceController.computeBroadcastDelays(
+          targets: [0, 1, 2, 3],
+          staggerEnabled: false,
+          intervalMs: 2500,
+        ),
+        {0: 0, 1: 0, 2: 0, 3: 0},
+      );
+      expect(
+        WorkspaceController.computeBroadcastDelays(
+          targets: [0, 2, 3],
+          staggerEnabled: true,
+          intervalMs: 2500,
+        ),
+        {0: 0, 2: 2500, 3: 5000},
+      );
+
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+      expect(controller.settings.broadcastStaggerEnabled, isFalse);
+      expect(controller.settings.broadcastStaggerIntervalMs, 2000);
+
+      await controller.setBroadcastStagger(enabled: true, intervalMs: 5000);
+      expect(controller.settings.broadcastStaggerEnabled, isTrue);
+      expect(controller.settings.broadcastStaggerIntervalMs, 5000);
+      controller.dispose();
+    });
+
+    test('GeminiApiService generateParallel respects staggerIntervalMs and onPaneStarted', () async {
+      final samplePng = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+      final sampleB64 = base64Encode(samplePng);
+      final startedAt = <int, int>{};
+      final sw = Stopwatch()..start();
+
+      final mockClient = MockClient((request) async {
+        final payload = jsonEncode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {
+                    'inlineData': {
+                      'mimeType': 'image/png',
+                      'data': sampleB64,
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+        return http.Response(payload, 200);
+      });
+
+      final service = GeminiApiService(httpClient: mockClient);
+      final startedOrder = <int>[];
+      final results = await service.generateParallel(
+        paneIndices: [0, 1, 2],
+        apiKey: 'test-key',
+        modelId: 'gemini-nano-banana-2.1',
+        prompt: 'stagger test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+        staggerIntervalMs: 80,
+        onPaneStarted: (paneIndex) {
+          startedOrder.add(paneIndex);
+          startedAt[paneIndex] = sw.elapsedMilliseconds;
+        },
+      );
+
+      expect(results.length, 3);
+      expect(results.every((r) => r.isSuccess), isTrue);
+      expect(startedOrder, [0, 1, 2]);
+      expect(startedAt[2]! - startedAt[0]!, greaterThanOrEqualTo(120));
+    });
+
+    test('AiStudioJsBridge builds hardened submit lookup, exclusion guards, and keyboard fallback', () {
+      final body = AiStudioJsBridge.buildBroadcastFunctionBody(
+        prompt: '自己紹介して',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: true,
+      );
+      expect(body, contains('function isExcludedActionButton'));
+      expect(body, contains('function findPromptContainer'));
+      expect(body, contains('function findSubmitButton'));
+      expect(body, contains('function getCleanButtonText'));
+      expect(body, contains('didSubmissionStart'));
+      expect(body, contains('keyCode: 13'));
+      expect(body, contains('composed: true'));
+      expect(body, isNot(contains('innerHTML')));
+
+      expect(
+        SelectorConfig.defaults.submitButtonSelectors,
+        isNot(contains('button[aria-label*="Run" i]')),
+      );
+      expect(
+        SelectorConfig.defaults.submitButtonSelectors,
+        contains('ms-run-button button'),
+      );
+    });
+
+    testWidgets('MasterPromptBar and SettingsScreen toggle and configure stagger delay without narrow overflow', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      final promptCtrl = TextEditingController();
+      addTearDown(() {
+        promptCtrl.dispose();
+        controller.dispose();
+      });
+      await tester.runAsync(() => controller.initialize());
+
+      final originalOnError = FlutterError.onError;
+      final errors = <FlutterErrorDetails>[];
+      FlutterError.onError = errors.add;
+      try {
+        await tester.binding.setSurfaceSize(const Size(360, 740));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AnimatedBuilder(
+                animation: controller,
+                builder: (_, _) => MasterPromptBar(
+                  controller: controller,
+                  promptController: promptCtrl,
+                  onOpenSettings: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('タイムラグ'), findsOneWidget);
+        expect(find.text('2秒'), findsOneWidget);
+
+        await tester.tap(find.text('タイムラグ'));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+        expect(controller.settings.broadcastStaggerEnabled, isTrue);
+
+        // Open SettingsScreen and select 5秒 preset.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AnimatedBuilder(
+                animation: controller,
+                builder: (_, _) => SettingsScreen(controller: controller),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('一斉送信にタイムラグを入れる'), findsOneWidget);
+        await tester.ensureVisible(find.text('5秒'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('5秒'));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+        expect(controller.settings.broadcastStaggerIntervalMs, 5000);
+        expect(controller.settings.broadcastStaggerEnabled, isTrue);
+        expect(errors, isEmpty);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.binding.setSurfaceSize(null);

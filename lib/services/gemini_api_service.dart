@@ -271,6 +271,8 @@ class GeminiApiService {
     required String prompt,
     required List<ReferenceImageItem> referenceImages,
     required String aspectRatio,
+    int staggerIntervalMs = 0,
+    void Function(int paneIndex)? onPaneStarted,
     FutureOr<void> Function(GeminiImageGenerationResult result)? onPaneCompleted,
   }) async {
     List<Map<String, dynamic>>? preEncodedReferenceParts;
@@ -304,19 +306,29 @@ class GeminiApiService {
       }
     }
 
-    final futures = paneIndices.map((paneIndex) async {
-      final result = await _generateSingleImageInternal(
-        paneIndex: paneIndex,
-        apiKey: apiKey,
-        modelId: modelId,
-        prompt: prompt,
-        referenceImages: referenceImages,
-        aspectRatio: aspectRatio,
-        preEncodedReferenceParts: preEncodedReferenceParts,
-      );
-      await onPaneCompleted?.call(result);
-      return result;
-    });
+    final safeStaggerMs = staggerIntervalMs < 0 ? 0 : staggerIntervalMs;
+    final futures = <Future<GeminiImageGenerationResult>>[];
+    for (var order = 0; order < paneIndices.length; order++) {
+      final paneIndex = paneIndices[order];
+      final delayMs = order * safeStaggerMs;
+      futures.add(() async {
+        if (delayMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: delayMs));
+        }
+        onPaneStarted?.call(paneIndex);
+        final result = await _generateSingleImageInternal(
+          paneIndex: paneIndex,
+          apiKey: apiKey,
+          modelId: modelId,
+          prompt: prompt,
+          referenceImages: referenceImages,
+          aspectRatio: aspectRatio,
+          preEncodedReferenceParts: preEncodedReferenceParts,
+        );
+        await onPaneCompleted?.call(result);
+        return result;
+      }());
+    }
     return Future.wait(futures);
   }
 

@@ -906,6 +906,30 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  Future<void> setBroadcastStagger({
+    bool? enabled,
+    int? intervalMs,
+  }) async {
+    final updated = _settings.copyWith(
+      broadcastStaggerEnabled: enabled,
+      broadcastStaggerIntervalMs: intervalMs,
+    );
+    await updateSettings(updated);
+  }
+
+  static Map<int, int> computeBroadcastDelays({
+    required List<int> targets,
+    required bool staggerEnabled,
+    required int intervalMs,
+  }) {
+    final result = <int, int>{};
+    final safeInterval = staggerEnabled ? intervalMs.clamp(0, 60000) : 0;
+    for (var order = 0; order < targets.length; order++) {
+      result[targets[order]] = order * safeInterval;
+    }
+    return result;
+  }
+
   static Map<int, int> computeWebviewExtraSubmitDelays({
     required List<int> targets,
     required int Function(int paneIndex) accountForPane,
@@ -961,29 +985,90 @@ class WorkspaceController extends ChangeNotifier {
       aspectRatio: _settings.aspectRatio,
     );
 
-    final extraSubmitDelays = autoSubmit
-        ? computeWebviewExtraSubmitDelays(
-            targets: targets,
-            accountForPane: accountIndexForPane,
+    final activeTargets = <int>[];
+    for (final paneIndex in targets) {
+      final controller = _webControllers[paneIndex];
+      if (controller == null) {
+        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+          lastStatusMessage: 'WebView 未初期化',
+        );
+        continue;
+      }
+      final currentUrl = _paneStates[paneIndex].currentUrl;
+      if (isGoogleLoginUrl(currentUrl)) {
+        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+          lastStatusMessage: 'ログイン画面のため送信スキップ',
+        );
+        continue;
+      }
+      if (currentUrl.isNotEmpty && !isAllowedAiStudioOrigin(currentUrl)) {
+        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+          lastStatusMessage: 'AI Studio 以外のページのため送信スキップ',
+        );
+        continue;
+      }
+      activeTargets.add(paneIndex);
+    }
+
+    final staggerDelays = autoSubmit
+        ? computeBroadcastDelays(
+            targets: activeTargets,
+            staggerEnabled: _settings.broadcastStaggerEnabled,
+            intervalMs: _settings.broadcastStaggerIntervalMs,
           )
-        : {for (final pane in targets) pane: 0};
+        : {for (final pane in activeTargets) pane: 0};
+
+    for (final paneIndex in activeTargets) {
+      final delayMs = staggerDelays[paneIndex] ?? 0;
+      _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+        lastStatusMessage: delayMs > 0
+            ? '送信待機中 (${(delayMs / 1000).toStringAsFixed(1)}s後)...'
+            : (autoSubmit ? '注入・送信中...' : 'プロンプト注入中...'),
+      );
+    }
+    _safeNotifyListeners();
 
     var successCount = 0;
+    var unsubmittedCount = 0;
     await Future.wait(
-      targets.map((paneIndex) async {
+      activeTargets.map((paneIndex) async {
+        final delayMs = staggerDelays[paneIndex] ?? 0;
+        if (delayMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: delayMs));
+        }
+        if (_isDisposed) return;
+
         final controller = _webControllers[paneIndex];
         if (controller == null) {
           _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
             lastStatusMessage: 'WebView 未初期化',
           );
+          _safeNotifyListeners();
           return;
         }
-        if (isGoogleLoginUrl(_paneStates[paneIndex].currentUrl)) {
+        final currentUrl = _paneStates[paneIndex].currentUrl;
+        if (isGoogleLoginUrl(currentUrl)) {
           _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
             lastStatusMessage: 'ログイン画面のため送信スキップ',
           );
+          _safeNotifyListeners();
           return;
         }
+        if (currentUrl.isNotEmpty && !isAllowedAiStudioOrigin(currentUrl)) {
+          _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+            lastStatusMessage: 'AI Studio 以外のページのため送信スキップ',
+          );
+          _safeNotifyListeners();
+          return;
+        }
+
+        if (delayMs > 0) {
+          _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+            lastStatusMessage: autoSubmit ? '注入・送信中...' : 'プロンプト注入中...',
+          );
+          _safeNotifyListeners();
+        }
+
         try {
           await installObserverOnPane(paneIndex);
           final functionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
@@ -991,7 +1076,7 @@ class WorkspaceController extends ChangeNotifier {
             referenceFiles: refPayloads,
             selectors: _settings.selectorConfig,
             autoSubmit: autoSubmit,
-            extraSubmitDelayMs: extraSubmitDelays[paneIndex] ?? 0,
+            extraSubmitDelayMs: 0,
           );
           final asyncResult = await controller
               .callAsyncJavaScript(functionBody: functionBody)
@@ -1000,6 +1085,7 @@ class WorkspaceController extends ChangeNotifier {
             _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
               lastStatusMessage: '注入エラー: ${asyncResult!.error}',
             );
+            _safeNotifyListeners();
             return;
           }
 
@@ -1021,9 +1107,18 @@ class WorkspaceController extends ChangeNotifier {
             if (parsed['error'] != null) {
               statusMsg = '注入エラー: ${parsed['error']}';
             } else {
-              successCount++;
-              statusMsg =
-                  '注入OK (画像:${parsed['filesInjected'] ?? 0} / 送信:${parsed['submitted'] ?? false})';
+              final submitted = parsed['submitted'] == true;
+              final filesInjected = parsed['filesInjected'] ?? 0;
+              if (autoSubmit && !submitted) {
+                unsubmittedCount++;
+                final detail = parsed['submitDetail']?.toString();
+                statusMsg = (detail != null && detail.isNotEmpty)
+                    ? '入力OK / 未送信 ($detail)'
+                    : '入力OK / 未送信';
+              } else {
+                successCount++;
+                statusMsg = '注入OK (画像:$filesInjected / 送信:$submitted)';
+              }
             }
           } else {
             successCount++;
@@ -1031,16 +1126,26 @@ class WorkspaceController extends ChangeNotifier {
           _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
             lastStatusMessage: statusMsg,
           );
+          _safeNotifyListeners();
         } catch (e) {
           _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
             lastStatusMessage: '実行失敗: $e',
           );
+          _safeNotifyListeners();
         }
       }),
     );
 
-    _lastGlobalNotice =
-        'WebView ${targets.length} 画面中 $successCount 画面へ一斉送信しました。';
+    if (autoSubmit && unsubmittedCount > 0) {
+      _lastGlobalNotice =
+          'WebView ${targets.length} 画面中 $successCount 画面へ送信しました（未送信: $unsubmittedCount 画面）。';
+    } else if (!autoSubmit) {
+      _lastGlobalNotice =
+          'WebView ${targets.length} 画面中 $successCount 画面へプロンプトを注入しました。';
+    } else {
+      _lastGlobalNotice =
+          'WebView ${targets.length} 画面中 $successCount 画面へ一斉送信しました。';
+    }
     await refreshLibrary();
   }
 
@@ -1070,13 +1175,26 @@ class WorkspaceController extends ChangeNotifier {
       }();
     }
 
+    final staggerIntervalMs =
+        (targets.length > 1 && _settings.broadcastStaggerEnabled)
+        ? _settings.broadcastStaggerIntervalMs.clamp(0, 60000)
+        : 0;
+    final staggerDelays = computeBroadcastDelays(
+      targets: targets,
+      staggerEnabled: targets.length > 1 && _settings.broadcastStaggerEnabled,
+      intervalMs: staggerIntervalMs,
+    );
+
     final paneTokens = <int, int>{};
     for (final paneIndex in targets) {
+      final delayMs = staggerDelays[paneIndex] ?? 0;
       paneTokens[paneIndex] = ++_apiGenerationSeq[paneIndex];
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
         isApiGenerating: true,
         clearApiError: true,
-        lastStatusMessage: '生成中...',
+        lastStatusMessage: delayMs > 0
+            ? '待機中 (${(delayMs / 1000).toStringAsFixed(1)}s後)...'
+            : '生成中...',
       );
     }
     _safeNotifyListeners();
@@ -1090,6 +1208,17 @@ class WorkspaceController extends ChangeNotifier {
         prompt: prompt,
         referenceImages: List.of(_referenceImages),
         aspectRatio: aspectRatio,
+        staggerIntervalMs: staggerIntervalMs,
+        onPaneStarted: (paneIndex) {
+          if (_isDisposed ||
+              paneTokens[paneIndex] != _apiGenerationSeq[paneIndex]) {
+            return;
+          }
+          _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+            lastStatusMessage: '生成中...',
+          );
+          _safeNotifyListeners();
+        },
         onPaneCompleted: (result) async {
           if (_isDisposed ||
               paneTokens[result.paneIndex] !=

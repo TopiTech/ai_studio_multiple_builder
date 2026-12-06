@@ -245,6 +245,69 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     ),
                   ),
                 ],
+                Tooltip(
+                  message: 'エラー・レート制限対策として画面ごとに待機時間を空けて一斉送信します',
+                  child: FilterChip(
+                    avatar: const Icon(Icons.timer_outlined, size: 15),
+                    label: const Text('タイムラグ'),
+                    selected: ctrl.settings.broadcastStaggerEnabled,
+                    onSelected: ctrl.isBroadcasting
+                        ? null
+                        : (v) => ctrl.setBroadcastStagger(enabled: v),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+                PopupMenuButton<int>(
+                  tooltip: 'タイムラグ間隔を選択（選択すると自動で有効になります）',
+                  enabled: !ctrl.isBroadcasting,
+                  initialValue: ctrl.settings.broadcastStaggerIntervalMs,
+                  onSelected: (ms) => ctrl.setBroadcastStagger(
+                    enabled: true,
+                    intervalMs: ms,
+                  ),
+                  itemBuilder: (context) => [
+                    for (final ms in AppSettings.broadcastStaggerPresetsMs)
+                      PopupMenuItem<int>(
+                        value: ms,
+                        child: Row(
+                          children: [
+                            if (ctrl.settings.broadcastStaggerIntervalMs == ms)
+                              const Icon(Icons.check, size: 16)
+                            else
+                              const SizedBox(width: 16),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${AppSettings.formatBroadcastStaggerLabel(ms)} 間隔',
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  child: IgnorePointer(
+                    child: OutlinedButton(
+                      onPressed: ctrl.isBroadcasting ? null : () {},
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            AppSettings.formatBroadcastStaggerLabel(
+                              ctrl.settings.broadcastStaggerIntervalMs,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          const Icon(Icons.arrow_drop_down, size: 16),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 8),

@@ -248,6 +248,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 20),
+        Text('一斉送信・エラー対策設定', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('一斉送信にタイムラグを入れる'),
+                  subtitle: const Text(
+                    '同時送信によるレート制限・タイムアウト等のエラーを防ぐため、画面ごとに待機時間を空けて順番に送信します（WebView / 有料 API 共通）。',
+                  ),
+                  value: settings.broadcastStaggerEnabled,
+                  onChanged: (v) => ctrl.setBroadcastStagger(enabled: v),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '送信間隔: ${AppSettings.formatBroadcastStaggerLabel(settings.broadcastStaggerIntervalMs)} (${settings.broadcastStaggerIntervalMs} ms)',
+                  style: theme.textTheme.titleSmall,
+                ),
+                Slider(
+                  min: AppSettings.minBroadcastStaggerIntervalMs.toDouble(),
+                  max: AppSettings.maxBroadcastStaggerIntervalMs.toDouble(),
+                  divisions: (AppSettings.maxBroadcastStaggerIntervalMs -
+                          AppSettings.minBroadcastStaggerIntervalMs) ~/
+                      500,
+                  value: settings.broadcastStaggerIntervalMs
+                      .clamp(
+                        AppSettings.minBroadcastStaggerIntervalMs,
+                        AppSettings.maxBroadcastStaggerIntervalMs,
+                      )
+                      .toDouble(),
+                  label: AppSettings.formatBroadcastStaggerLabel(
+                    settings.broadcastStaggerIntervalMs,
+                  ),
+                  onChanged: (v) {
+                    final rounded = ((v / 500).round() * 500).clamp(
+                      AppSettings.minBroadcastStaggerIntervalMs,
+                      AppSettings.maxBroadcastStaggerIntervalMs,
+                    );
+                    ctrl.setBroadcastStagger(intervalMs: rounded);
+                  },
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final ms in AppSettings.broadcastStaggerPresetsMs)
+                      ChoiceChip(
+                        label: Text(
+                          AppSettings.formatBroadcastStaggerLabel(ms),
+                        ),
+                        selected: settings.broadcastStaggerIntervalMs == ms,
+                        onSelected: (_) => ctrl.setBroadcastStagger(
+                          enabled: true,
+                          intervalMs: ms,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
         Text('Google AI Studio WebView 設定', style: theme.textTheme.titleLarge),
         const SizedBox(height: 8),
         Card(

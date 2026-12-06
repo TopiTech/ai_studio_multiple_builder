@@ -115,18 +115,25 @@ class SelectorConfig {
 
   static const SelectorConfig defaults = SelectorConfig(
     promptInputSelectors: [
+      'ms-prompt-input-wrapper textarea',
+      'ms-prompt-box textarea',
+      'ms-chat-input textarea',
       'textarea[aria-label*="prompt" i]',
       'textarea[placeholder*="Type something" i]',
       'textarea[placeholder*="prompt" i]',
+      'textarea[aria-label*="Type something" i]',
       'ms-autosize-textarea textarea',
       'div[contenteditable="true"][role="textbox"]',
       'textarea',
     ],
     submitButtonSelectors: [
-      'button[aria-label="Run" i]',
-      'button[aria-label*="Run" i]',
-      'button.run-button',
+      'ms-run-button button',
       'run-button button',
+      'button.run-button',
+      'button[aria-label="Run" i]',
+      'button[aria-label="実行"]',
+      'ms-prompt-input-wrapper button[type="submit"]',
+      'ms-prompt-box button[type="submit"]',
       'button[type="submit"]',
     ],
     fileInputSelectors: [
@@ -232,6 +239,30 @@ class AppSettings {
   static const String defaultAiStudioUrl =
       'https://aistudio.google.com/prompts/new_chat';
   static const List<int> defaultPaneAccountAssignments = [0, 1, 0, 1];
+  static const int defaultBroadcastStaggerIntervalMs = 2000;
+  static const int minBroadcastStaggerIntervalMs = 500;
+  static const int maxBroadcastStaggerIntervalMs = 30000;
+  static const List<int> broadcastStaggerPresetsMs = [
+    500,
+    1000,
+    1500,
+    2000,
+    3000,
+    5000,
+    10000,
+    15000,
+  ];
+
+  static int normalizeBroadcastStaggerIntervalMs(int raw) {
+    return raw.clamp(minBroadcastStaggerIntervalMs, maxBroadcastStaggerIntervalMs);
+  }
+
+  static String formatBroadcastStaggerLabel(int ms) {
+    if (ms % 1000 == 0) {
+      return '${ms ~/ 1000}秒';
+    }
+    return '${(ms / 1000).toStringAsFixed(1)}秒';
+  }
 
   static bool isValidAiStudioUrl(String raw) {
     final trimmed = raw.trim();
@@ -275,6 +306,8 @@ class AppSettings {
     this.paneAccountAssignments = defaultPaneAccountAssignments,
     this.account1Label = 'アカウント1',
     this.account2Label = 'アカウント2',
+    this.broadcastStaggerEnabled = false,
+    this.broadcastStaggerIntervalMs = defaultBroadcastStaggerIntervalMs,
   });
 
   final WorkspaceMode defaultMode;
@@ -292,6 +325,8 @@ class AppSettings {
   final List<int> paneAccountAssignments;
   final String account1Label;
   final String account2Label;
+  final bool broadcastStaggerEnabled;
+  final int broadcastStaggerIntervalMs;
 
   String get effectiveApiModelId => customApiModelId.trim().isNotEmpty
       ? customApiModelId.trim()
@@ -330,6 +365,8 @@ class AppSettings {
     List<int>? paneAccountAssignments,
     String? account1Label,
     String? account2Label,
+    bool? broadcastStaggerEnabled,
+    int? broadcastStaggerIntervalMs,
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
@@ -348,6 +385,11 @@ class AppSettings {
       paneAccountAssignments: paneAccountAssignments ?? this.paneAccountAssignments,
       account1Label: account1Label ?? this.account1Label,
       account2Label: account2Label ?? this.account2Label,
+      broadcastStaggerEnabled:
+          broadcastStaggerEnabled ?? this.broadcastStaggerEnabled,
+      broadcastStaggerIntervalMs: normalizeBroadcastStaggerIntervalMs(
+        broadcastStaggerIntervalMs ?? this.broadcastStaggerIntervalMs,
+      ),
     );
   }
 }

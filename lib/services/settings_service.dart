@@ -21,6 +21,8 @@ class SettingsService {
   static const _kPaneAccountAssignments = 'pane_account_assignments';
   static const _kAccount1Label = 'account1_label';
   static const _kAccount2Label = 'account2_label';
+  static const _kBroadcastStaggerEnabled = 'broadcast_stagger_enabled';
+  static const _kBroadcastStaggerIntervalMs = 'broadcast_stagger_interval_ms';
 
   List<int> _parsePaneAssignments(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
@@ -81,6 +83,11 @@ class SettingsService {
       ),
       account1Label: prefs.getString(_kAccount1Label) ?? 'アカウント1',
       account2Label: prefs.getString(_kAccount2Label) ?? 'アカウント2',
+      broadcastStaggerEnabled: prefs.getBool(_kBroadcastStaggerEnabled) ?? false,
+      broadcastStaggerIntervalMs: AppSettings.normalizeBroadcastStaggerIntervalMs(
+        prefs.getInt(_kBroadcastStaggerIntervalMs) ??
+            AppSettings.defaultBroadcastStaggerIntervalMs,
+      ),
     );
   }
 
@@ -110,6 +117,16 @@ class SettingsService {
       ),
       prefs.setString(_kAccount1Label, settings.account1Label),
       prefs.setString(_kAccount2Label, settings.account2Label),
+      prefs.setBool(
+        _kBroadcastStaggerEnabled,
+        settings.broadcastStaggerEnabled,
+      ),
+      prefs.setInt(
+        _kBroadcastStaggerIntervalMs,
+        AppSettings.normalizeBroadcastStaggerIntervalMs(
+          settings.broadcastStaggerIntervalMs,
+        ),
+      ),
     ]);
   }
 }
