@@ -196,11 +196,11 @@ class SelectorConfig {
         'generatedImageSelectors',
         defaults.generatedImageSelectors,
       ),
-      minImageDimension: (json['minImageDimension'] is int)
-          ? (json['minImageDimension'] as int).clamp(32, 4096)
+      minImageDimension: (json['minImageDimension'] is num)
+          ? (json['minImageDimension'] as num).round().clamp(32, 4096)
           : defaults.minImageDimension,
-      submitDelayMs: (json['submitDelayMs'] is int)
-          ? (json['submitDelayMs'] as int).clamp(100, 5000)
+      submitDelayMs: (json['submitDelayMs'] is num)
+          ? (json['submitDelayMs'] as num).round().clamp(100, 5000)
           : defaults.submitDelayMs,
     );
   }
@@ -215,12 +215,40 @@ class SelectorConfig {
 }
 
 class AppSettings {
+  static const String defaultAiStudioUrl =
+      'https://aistudio.google.com/prompts/new_chat';
   static const List<int> defaultPaneAccountAssignments = [0, 1, 0, 1];
+
+  static bool isValidAiStudioUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return (scheme == 'https' || scheme == 'http') && uri.host.isNotEmpty;
+  }
+
+  static String normalizeAiStudioUrl(String? raw) {
+    if (raw == null || !isValidAiStudioUrl(raw)) {
+      return defaultAiStudioUrl;
+    }
+    return raw.trim();
+  }
+
+  static List<int> normalizePaneAccountAssignments(List<int> raw) {
+    return List<int>.generate(
+      4,
+      (i) => i < raw.length
+          ? raw[i].clamp(0, 1)
+          : defaultPaneAccountAssignments[i],
+      growable: false,
+    );
+  }
 
   const AppSettings({
     this.defaultMode = WorkspaceMode.webview,
     this.defaultLayout = PaneLayout.quad,
-    this.aiStudioUrl = 'https://aistudio.google.com/prompts/new_chat',
+    this.aiStudioUrl = defaultAiStudioUrl,
     this.geminiApiKey = '',
     this.apiModelId = 'gemini-nano-banana-2.1',
     this.customApiModelId = '',

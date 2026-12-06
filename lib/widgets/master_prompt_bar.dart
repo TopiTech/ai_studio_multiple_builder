@@ -36,25 +36,32 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
   ];
 
   Future<void> _pickReferenceImages() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.image,
-      allowMultiple: true,
-    );
-    if (result == null) return;
-    final items = <ReferenceImageItem>[];
-    for (final f in result.files) {
-      final path = f.path;
-      if (path == null || path.isEmpty) continue;
-      items.add(
-        ReferenceImageItem(
-          filePath: path,
-          fileName: f.name,
-          mimeType: ReferenceImageItem.inferMimeType(path),
-        ),
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        allowMultiple: true,
       );
-    }
-    if (items.isNotEmpty) {
-      widget.controller.addReferenceImages(items);
+      if (result == null) return;
+      final items = <ReferenceImageItem>[];
+      for (final f in result.files) {
+        final path = f.path;
+        if (path == null || path.isEmpty) continue;
+        items.add(
+          ReferenceImageItem(
+            filePath: path,
+            fileName: f.name,
+            mimeType: ReferenceImageItem.inferMimeType(path),
+          ),
+        );
+      }
+      if (items.isNotEmpty) {
+        widget.controller.addReferenceImages(items);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('参照画像の選択に失敗しました: $e')));
     }
   }
 

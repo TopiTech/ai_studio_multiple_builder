@@ -98,9 +98,15 @@ class WebViewProfileManager {
 
   Future<bool> clearAccountCookies(int accountIndex) async {
     final normalized = accountIndex.clamp(0, maxAccounts - 1);
-    final env = _environments[normalized];
+    var env = _environments[normalized];
+    if (supportsMultiAccount && env == null) {
+      env = await ensureEnvironment(normalized);
+    }
     if (_clearCookiesOverride != null) {
       return _clearCookiesOverride(normalized, env);
+    }
+    if (supportsMultiAccount && env == null) {
+      return false;
     }
     try {
       final manager = (supportsMultiAccount && env != null)
@@ -109,6 +115,17 @@ class WebViewProfileManager {
       return await manager.deleteAllCookies();
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<void> dispose() async {
+    final envs = _environments.values.whereType<WebViewEnvironment>().toList();
+    _environments.clear();
+    _inFlight.clear();
+    for (final env in envs) {
+      try {
+        await env.dispose();
+      } catch (_) {}
     }
   }
 }

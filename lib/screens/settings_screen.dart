@@ -26,6 +26,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _connectionMessage;
   bool _connectionOk = false;
   String? _selectorError;
+  String? _urlError;
 
   @override
   void initState() {
@@ -55,6 +56,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveAll() async {
+    final rawUrl = _aiStudioUrlCtrl.text.trim();
+    final resolvedUrl = rawUrl.isEmpty
+        ? AppSettings.defaultAiStudioUrl
+        : rawUrl;
+    if (!AppSettings.isValidAiStudioUrl(resolvedUrl)) {
+      setState(
+        () => _urlError = 'http:// または https:// で始まる有効な URL を入力してください。',
+      );
+      return;
+    }
+    setState(() => _urlError = null);
+
     SelectorConfig parsedSelectors;
     try {
       parsedSelectors = SelectorConfig.tryParseJson(_selectorJsonCtrl.text);
@@ -68,9 +81,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final updated = current.copyWith(
       geminiApiKey: _apiKeyCtrl.text.trim(),
       customApiModelId: _customModelCtrl.text.trim(),
-      aiStudioUrl: _aiStudioUrlCtrl.text.trim().isEmpty
-          ? 'https://aistudio.google.com/prompts/new_chat'
-          : _aiStudioUrlCtrl.text.trim(),
+      aiStudioUrl: resolvedUrl,
       customUserAgent: _customUaCtrl.text.trim(),
       account1Label: _account1LabelCtrl.text.trim().isEmpty
           ? 'アカウント1'
@@ -229,9 +240,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 TextField(
                   controller: _aiStudioUrlCtrl,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'AI Studio 初期 URL',
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
+                    errorText: _urlError,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -333,12 +345,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     OutlinedButton.icon(
                       onPressed: () async {
-                        await ctrl.logoutAccount(0);
+                        final ok = await ctrl.logoutAccount(0);
                         if (!context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              '${settings.accountLabel(0)} からログアウトしました。',
+                              ok
+                                  ? '${settings.accountLabel(0)} からログアウトしました。'
+                                  : '${settings.accountLabel(0)} の Cookie 削除に失敗しました。',
                             ),
                           ),
                         );
@@ -349,12 +363,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (ctrl.supportsMultiAccount)
                       OutlinedButton.icon(
                         onPressed: () async {
-                          await ctrl.logoutAccount(1);
+                          final ok = await ctrl.logoutAccount(1);
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                '${settings.accountLabel(1)} からログアウトしました。',
+                                ok
+                                    ? '${settings.accountLabel(1)} からログアウトしました。'
+                                    : '${settings.accountLabel(1)} の Cookie 削除に失敗しました。',
                               ),
                             ),
                           );

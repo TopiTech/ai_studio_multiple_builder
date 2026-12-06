@@ -51,9 +51,9 @@ class SettingsService {
         (e) => e.name == prefs.getString(_kDefaultLayout),
         orElse: () => PaneLayout.quad,
       ),
-      aiStudioUrl:
-          prefs.getString(_kAiStudioUrl) ??
-          'https://aistudio.google.com/prompts/new_chat',
+      aiStudioUrl: AppSettings.normalizeAiStudioUrl(
+        prefs.getString(_kAiStudioUrl),
+      ),
       geminiApiKey: prefs.getString(_kGeminiApiKey) ?? '',
       apiModelId: prefs.getString(_kApiModelId) ?? 'gemini-nano-banana-2.1',
       customApiModelId: prefs.getString(_kCustomApiModelId) ?? '',
@@ -82,7 +82,10 @@ class SettingsService {
     await Future.wait([
       prefs.setString(_kDefaultMode, settings.defaultMode.name),
       prefs.setString(_kDefaultLayout, settings.defaultLayout.name),
-      prefs.setString(_kAiStudioUrl, settings.aiStudioUrl),
+      prefs.setString(
+        _kAiStudioUrl,
+        AppSettings.normalizeAiStudioUrl(settings.aiStudioUrl),
+      ),
       prefs.setString(_kGeminiApiKey, settings.geminiApiKey),
       prefs.setString(_kApiModelId, settings.apiModelId),
       prefs.setString(_kCustomApiModelId, settings.customApiModelId),
@@ -94,7 +97,9 @@ class SettingsService {
       prefs.setString(_kWebViewAccountMode, settings.webViewAccountMode.name),
       prefs.setString(
         _kPaneAccountAssignments,
-        settings.paneAccountAssignments.map((e) => e.clamp(0, 1)).join(','),
+        AppSettings.normalizePaneAccountAssignments(
+          settings.paneAccountAssignments,
+        ).join(','),
       ),
       prefs.setString(_kAccount1Label, settings.account1Label),
       prefs.setString(_kAccount2Label, settings.account2Label),

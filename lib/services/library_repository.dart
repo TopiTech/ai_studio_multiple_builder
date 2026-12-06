@@ -20,6 +20,7 @@ class LibraryRepository {
   final Directory? storageDirOverride;
   final _uuid = const Uuid();
   Database? _db;
+  Future<Database>? _openingDb;
 
   static bool _ffiInitialized = false;
 
@@ -34,6 +35,23 @@ class LibraryRepository {
 
   Future<Database> _getDb() async {
     if (_db != null && _db!.isOpen) return _db!;
+    final inFlight = _openingDb;
+    if (inFlight != null) return inFlight;
+
+    final future = _openDbInternal();
+    _openingDb = future;
+    try {
+      final db = await future;
+      _db = db;
+      return db;
+    } finally {
+      if (identical(_openingDb, future)) {
+        _openingDb = null;
+      }
+    }
+  }
+
+  Future<Database> _openDbInternal() async {
     ensureInitialized();
 
     final String dbPath;
@@ -45,7 +63,7 @@ class LibraryRepository {
       dbPath = p.join(supportDir.path, 'ai_studio_library.db');
     }
 
-    _db = await openDatabase(
+    return openDatabase(
       dbPath,
       version: 1,
       onCreate: (db, version) async {
@@ -89,7 +107,34 @@ class LibraryRepository {
         await db.execute('PRAGMA foreign_keys = ON');
       },
     );
-    return _db!;
+  }
+
+  Directory _resolveSessionDir(Directory rootDir, String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty ||
+        trimmed.contains('/') ||
+        trimmed.contains('\\') ||
+        trimmed == '.' ||
+        trimmed == '..') {
+      throw ArgumentError.value(sessionId, 'sessionId', 'Invalid session id');
+    }
+    final rootCanonical = p.normalize(rootDir.absolute.path);
+    final candidate = p.normalize(p.join(rootCanonical, trimmed));
+    if (!p.isWithin(rootCanonical, candidate)) {
+      throw ArgumentError.value(
+        sessionId,
+        'sessionId',
+        'Session directory escapes storage root',
+      );
+    }
+    return Directory(candidate);
+  }
+
+  static String _escapeSqlLike(String input) {
+    return input
+        .replaceAll('\\', '\\\\')
+        .replaceAll('%', '\\%')
+        .replaceAll('_', '\\_');
   }
 
   Future<Directory> _getImagesRootDir() async {
@@ -136,13 +181,14 @@ class LibraryRepository {
   }) async {
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
-    final sessionDir = Directory(p.join(rootDir.path, sessionId));
+    final sessionDir = _resolveSessionDir(rootDir, sessionId);
     await sessionDir.create(recursive: true);
 
     final id = _uuid.v4();
     final ext = _extensionForMime(mimeType);
     final filePath = p.join(sessionDir.path, 'pane_${paneIndex + 1}_$id$ext');
-    await File(filePath).writeAsBytes(bytes, flush: true);
+    final file = File(filePath);
+    await file.writeAsBytes(bytes, flush: true);
 
     final record = GeneratedImageRecord(
       id: id,
@@ -160,7 +206,16 @@ class LibraryRepository {
       captionText: captionText,
     );
 
-    await db.insert('images', record.toDbMap());
+    try {
+      await db.insert('images', record.toDbMap());
+    } catch (_) {
+      try {
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
     return record;
   }
 
@@ -175,8 +230,8 @@ class LibraryRepository {
     final whereArgs = <Object?>[];
 
     if (searchQuery.trim().isNotEmpty) {
-      whereParts.add('prompt LIKE ?');
-      whereArgs.add('%${searchQuery.trim()}%');
+      whereParts.add("prompt LIKE ? ESCAPE '\\'");
+      whereArgs.add('%${_escapeSqlLike(searchQuery.trim())}%');
     }
     if (modeFilter != null) {
       whereParts.add('source_mode = ?');
@@ -192,16 +247,8 @@ class LibraryRepository {
 
     if (sessionRows.isEmpty) return [];
 
-    final imageRows = await db.query(
-      'images',
-      orderBy: 'pane_index ASC, created_at ASC',
-    );
-
-    final imagesBySession = <String, List<GeneratedImageRecord>>{};
-    for (final row in imageRows) {
-      final record = GeneratedImageRecord.fromDbMap(row);
-      imagesBySession.putIfAbsent(record.sessionId, () => []).add(record);
-    }
+    final sessionIds = sessionRows.map((row) => row['id'] as String).toList();
+    final imagesBySession = await _loadImagesForSessionIds(db, sessionIds);
 
     final sessions = <GenerationSession>[];
     for (final row in sessionRows) {
@@ -217,6 +264,64 @@ class LibraryRepository {
       sessions.add(GenerationSession.fromDbMap(row, images: imgs));
     }
     return sessions;
+  }
+
+  Future<GenerationSession?> getSessionById(String sessionId) async {
+    final db = await _getDb();
+    final rows = await db.query(
+      'sessions',
+      where: 'id = ?',
+      whereArgs: [sessionId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
+    return GenerationSession.fromDbMap(
+      rows.first,
+      images: imagesBySession[sessionId] ?? const [],
+    );
+  }
+
+  Future<GenerationSession?> getLatestSession() async {
+    final db = await _getDb();
+    final rows = await db.query(
+      'sessions',
+      orderBy: 'created_at DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final sessionId = rows.first['id'] as String;
+    final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
+    return GenerationSession.fromDbMap(
+      rows.first,
+      images: imagesBySession[sessionId] ?? const [],
+    );
+  }
+
+  Future<Map<String, List<GeneratedImageRecord>>> _loadImagesForSessionIds(
+    Database db,
+    List<String> sessionIds,
+  ) async {
+    final imagesBySession = <String, List<GeneratedImageRecord>>{};
+    if (sessionIds.isEmpty) return imagesBySession;
+
+    const chunkSize = 500;
+    for (var start = 0; start < sessionIds.length; start += chunkSize) {
+      final end = (start + chunkSize).clamp(0, sessionIds.length);
+      final chunk = sessionIds.sublist(start, end);
+      final placeholders = List.filled(chunk.length, '?').join(', ');
+      final imageRows = await db.query(
+        'images',
+        where: 'session_id IN ($placeholders)',
+        whereArgs: chunk,
+        orderBy: 'pane_index ASC, created_at ASC',
+      );
+      for (final row in imageRows) {
+        final record = GeneratedImageRecord.fromDbMap(row);
+        imagesBySession.putIfAbsent(record.sessionId, () => []).add(record);
+      }
+    }
+    return imagesBySession;
   }
 
   Future<void> updateImageReview({
@@ -243,7 +348,7 @@ class LibraryRepository {
   Future<void> deleteSession(String sessionId) async {
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
-    final sessionDir = Directory(p.join(rootDir.path, sessionId));
+    final sessionDir = _resolveSessionDir(rootDir, sessionId);
     await db.delete('sessions', where: 'id = ?', whereArgs: [sessionId]);
     if (await sessionDir.exists()) {
       await sessionDir.delete(recursive: true);
@@ -263,7 +368,7 @@ class LibraryRepository {
         ? session.images.where((e) => e.status == ReviewStatus.picked).toList()
         : session.images;
 
-    var exportedCount = 0;
+    final exportedItems = <Map<String, dynamic>>[];
     for (var i = 0; i < targets.length; i++) {
       final img = targets[i];
       final sourceFile = File(img.filePath);
@@ -273,8 +378,12 @@ class LibraryRepository {
       final outName =
           'aistudio_${timestamp}_pane${img.paneIndex + 1}_${i + 1}$ext';
       await sourceFile.copy(p.join(targetDir.path, outName));
-      exportedCount++;
+      exportedItems.add({
+        ...img.toExportJson(),
+        'exportedFileName': outName,
+      });
     }
+    final exportedCount = exportedItems.length;
 
     if (includeMetadataJson && exportedCount > 0) {
       final metaFile = File(
@@ -291,7 +400,7 @@ class LibraryRepository {
         'aspectRatio': session.aspectRatio,
         'createdAt': session.createdAt.toIso8601String(),
         'exportedCount': exportedCount,
-        'images': targets.map((e) => e.toExportJson()).toList(),
+        'images': exportedItems,
       };
       await metaFile.writeAsString(
         const JsonEncoder.withIndent('  ').convert(payload),

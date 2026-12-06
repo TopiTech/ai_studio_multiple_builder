@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -20,6 +21,7 @@ class LibraryScreen extends StatefulWidget {
 class _LibraryScreenState extends State<LibraryScreen> {
   final TextEditingController _searchController = TextEditingController();
   final DateFormat _dateFormat = DateFormat('yyyy/MM/dd HH:mm');
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -29,8 +31,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+      if (!mounted) return;
+      widget.controller.setLibraryFilters(searchQuery: value);
+    });
   }
 
   Future<void> _confirmDelete(GenerationSession session) async {
@@ -74,26 +85,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      decoration: InputDecoration(
-                        prefixIcon: const Icon(Icons.search),
-                        hintText: 'プロンプトで履歴を検索...',
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _searchController,
+                      builder: (context, value, _) => TextField(
+                        controller: _searchController,
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(Icons.search),
+                          hintText: 'プロンプトで履歴を検索...',
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          suffixIcon: value.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear),
+                                  onPressed: () {
+                                    _searchDebounce?.cancel();
+                                    _searchController.clear();
+                                    ctrl.setLibraryFilters(searchQuery: '');
+                                  },
+                                )
+                              : null,
                         ),
-                        suffixIcon: _searchController.text.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.clear),
-                                onPressed: () {
-                                  _searchController.clear();
-                                  ctrl.setLibraryFilters(searchQuery: '');
-                                },
-                              )
-                            : null,
+                        onChanged: _onSearchChanged,
                       ),
-                      onChanged: (v) => ctrl.setLibraryFilters(searchQuery: v),
                     ),
                   ),
                   const SizedBox(width: 8),

@@ -46,14 +46,20 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       _transformControllers[i].addListener(() {
         if (!_syncZoom || _isPropagatingTransform) return;
         _isPropagatingTransform = true;
-        final matrix = _transformControllers[sourceIndex].value.clone();
-        for (var j = 0; j < _transformControllers.length; j++) {
-          if (j != sourceIndex) {
-            _transformControllers[j].value = matrix.clone();
+        try {
+          final matrix = _transformControllers[sourceIndex].value.clone();
+          for (var j = 0; j < _transformControllers.length; j++) {
+            if (j != sourceIndex) {
+              _transformControllers[j].value = matrix.clone();
+            }
           }
+        } finally {
+          _isPropagatingTransform = false;
         }
-        _isPropagatingTransform = false;
       });
+    }
+    if (widget.controller.findSessionById(widget.sessionId) == null) {
+      widget.controller.loadSessionById(widget.sessionId);
     }
   }
 
@@ -68,44 +74,51 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
   void _resetZoom() {
     _isPropagatingTransform = true;
-    for (final c in _transformControllers) {
-      c.value = Matrix4.identity();
+    try {
+      for (final c in _transformControllers) {
+        c.value = Matrix4.identity();
+      }
+    } finally {
+      _isPropagatingTransform = false;
     }
-    _isPropagatingTransform = false;
   }
 
   GenerationSession? _findSession() {
-    for (final s in widget.controller.sessions) {
-      if (s.id == widget.sessionId) return s;
-    }
-    return null;
+    return widget.controller.findSessionById(widget.sessionId);
   }
 
   Future<void> _exportSession(
     GenerationSession session, {
     required bool pickedOnly,
   }) async {
-    final dirPath = await FilePicker.platform.getDirectoryPath(
-      dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
-    );
-    if (dirPath == null || dirPath.isEmpty) return;
+    try {
+      final dirPath = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
+      );
+      if (dirPath == null || dirPath.isEmpty) return;
 
-    final count = await widget.controller.exportSession(
-      session: session,
-      targetDirectoryPath: dirPath,
-      pickedOnly: pickedOnly,
-    );
+      final count = await widget.controller.exportSession(
+        session: session,
+        targetDirectoryPath: dirPath,
+        pickedOnly: pickedOnly,
+      );
 
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          count > 0
-              ? '$count 枚の画像とメタデータを書き出しました ($dirPath)'
-              : '対象の画像がありませんでした。',
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            count > 0
+                ? '$count 枚の画像とメタデータを書き出しました ($dirPath)'
+                : '対象の画像がありませんでした。',
+          ),
         ),
-      ),
-    );
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
+    }
   }
 
   Future<void> _editNote(GeneratedImageRecord record) async {
@@ -145,6 +158,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
   void _handleKeyEvent(KeyEvent event, List<GeneratedImageRecord> images) {
     if (event is! KeyDownEvent) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final hardware = HardwareKeyboard.instance;
+    if (hardware.isControlPressed ||
+        hardware.isAltPressed ||
+        hardware.isMetaPressed) {
+      return;
+    }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.keyZ) {
       _resetZoom();
@@ -319,13 +339,17 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               final rows = (displayList.length / cols).ceil();
               final w = (constraints.maxWidth - (cols - 1) * 8) / cols;
               final h = (constraints.maxHeight - (rows - 1) * 8) / rows;
+              final rawRatio = (w > 0 && h > 0) ? w / h : 1.0;
+              final aspectRatio = rawRatio.isFinite
+                  ? rawRatio.clamp(0.45, 2.5)
+                  : 1.0;
               return GridView.builder(
                 physics: const NeverScrollableScrollPhysics(),
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: cols,
                   crossAxisSpacing: 8,
                   mainAxisSpacing: 8,
-                  childAspectRatio: (w / h).clamp(0.45, 2.5),
+                  childAspectRatio: aspectRatio,
                 ),
                 itemCount: displayList.length,
                 itemBuilder: (context, idx) => _buildInspectTile(

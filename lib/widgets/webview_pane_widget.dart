@@ -171,7 +171,8 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                   ),
                   iconSize: 16,
                   icon: const Icon(Icons.download_for_offline_outlined),
-                  onPressed: ctrl.manualCaptureFromVisiblePanes,
+                  onPressed: () =>
+                      ctrl.manualCaptureFromPane(widget.paneIndex),
                 ),
                 IconButton(
                   tooltip: 'リロード',
@@ -190,7 +191,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
           Expanded(
             child: InAppWebView(
               key: ValueKey(
-                'inappwebview-${widget.paneIndex}-acc-$accountIndex',
+                'inappwebview-${widget.paneIndex}-acc-$accountIndex-ua-${ctrl.settings.effectiveUserAgent ?? 'default'}',
               ),
               webViewEnvironment: webViewEnvironment,
               initialUrlRequest: URLRequest(
@@ -247,8 +248,10 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                 );
                 await ctrl.installObserverOnPane(widget.paneIndex);
               },
-              onReceivedError: (_, _, error) {
-                ctrl.updateWebPaneLoading(widget.paneIndex, false);
+              onReceivedError: (_, request, error) {
+                if (request.isForMainFrame ?? true) {
+                  ctrl.updateWebPaneError(widget.paneIndex, error.description);
+                }
               },
             ),
           ),

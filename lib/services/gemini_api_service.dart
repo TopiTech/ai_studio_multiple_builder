@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -27,12 +28,20 @@ class GeminiImageGenerationResult {
 
 class GeminiApiService {
   GeminiApiService({http.Client? httpClient})
-    : _client = httpClient ?? http.Client();
+    : _client = httpClient ?? http.Client(),
+      _ownsClient = httpClient == null;
 
   final http.Client _client;
+  final bool _ownsClient;
 
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
+
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
 
   Future<GeminiImageGenerationResult> generateSingleImage({
     required int paneIndex,
@@ -41,6 +50,25 @@ class GeminiApiService {
     required String prompt,
     required List<ReferenceImageItem> referenceImages,
     required String aspectRatio,
+  }) async {
+    return _generateSingleImageInternal(
+      paneIndex: paneIndex,
+      apiKey: apiKey,
+      modelId: modelId,
+      prompt: prompt,
+      referenceImages: referenceImages,
+      aspectRatio: aspectRatio,
+    );
+  }
+
+  Future<GeminiImageGenerationResult> _generateSingleImageInternal({
+    required int paneIndex,
+    required String apiKey,
+    required String modelId,
+    required String prompt,
+    required List<ReferenceImageItem> referenceImages,
+    required String aspectRatio,
+    List<Map<String, dynamic>>? preEncodedReferenceParts,
   }) async {
     final stopwatch = Stopwatch()..start();
     if (apiKey.trim().isEmpty) {
@@ -51,6 +79,14 @@ class GeminiApiService {
         errorMessage: 'Gemini API キーが未設定です。設定画面から入力してください。',
       );
     }
+    if (modelId.trim().isEmpty) {
+      stopwatch.stop();
+      return GeminiImageGenerationResult(
+        paneIndex: paneIndex,
+        durationMs: stopwatch.elapsedMilliseconds,
+        errorMessage: 'モデル ID が未設定です。設定画面から指定してください。',
+      );
+    }
 
     try {
       final parts = <Map<String, dynamic>>[];
@@ -58,14 +94,27 @@ class GeminiApiService {
         parts.add({'text': prompt.trim()});
       }
 
-      for (final ref in referenceImages) {
-        final base64Data = await ref.readBase64();
-        parts.add({
-          'inlineData': {
-            'mimeType': ref.mimeType,
-            'data': base64Data,
-          },
-        });
+      if (preEncodedReferenceParts != null) {
+        parts.addAll(preEncodedReferenceParts);
+      } else {
+        for (final ref in referenceImages) {
+          final base64Data = await ref.readBase64();
+          parts.add({
+            'inlineData': {
+              'mimeType': ref.mimeType,
+              'data': base64Data,
+            },
+          });
+        }
+      }
+
+      if (parts.isEmpty) {
+        stopwatch.stop();
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage: 'プロンプトまたは参照画像を入力してください。',
+        );
       }
 
       final uri = Uri.parse(
@@ -101,10 +150,15 @@ class GeminiApiService {
 
       stopwatch.stop();
 
-      final decoded = _tryDecodeJson(response.body);
+      final responseText = utf8.decode(
+        response.bodyBytes,
+        allowMalformed: true,
+      );
+      final decoded = _tryDecodeJson(responseText);
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final apiMsg =
-            decoded?['error']?['message']?.toString() ??
+        final errorObj = decoded?['error'];
+        final apiMsg = (errorObj is Map ? errorObj['message'] : null)
+                ?.toString() ??
             'HTTP ${response.statusCode}';
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
@@ -115,8 +169,9 @@ class GeminiApiService {
 
       final candidates = decoded?['candidates'];
       if (candidates is! List || candidates.isEmpty) {
-        final blockReason =
-            decoded?['promptFeedback']?['blockReason']?.toString();
+        final feedback = decoded?['promptFeedback'];
+        final blockReason = (feedback is Map ? feedback['blockReason'] : null)
+            ?.toString();
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
@@ -126,20 +181,30 @@ class GeminiApiService {
         );
       }
 
-      final responseParts =
-          candidates.first['content']?['parts'] as List<dynamic>? ?? const [];
+      final firstCandidate = candidates.first;
+      final content = firstCandidate is Map ? firstCandidate['content'] : null;
+      final rawParts = content is Map ? content['parts'] : null;
+      final responseParts = rawParts is List ? rawParts : const <dynamic>[];
 
       Uint8List? imageBytes;
       String mimeType = 'image/png';
       final textBuffer = StringBuffer();
 
       for (final part in responseParts) {
-        if (part is! Map<String, dynamic>) continue;
+        if (part is! Map) continue;
         final inlineData = part['inlineData'] ?? part['inline_data'];
-        if (inlineData is Map<String, dynamic> &&
+        if (inlineData is Map &&
             inlineData['data'] is String &&
             imageBytes == null) {
-          imageBytes = base64Decode(inlineData['data'] as String);
+          try {
+            imageBytes = base64Decode(inlineData['data'] as String);
+          } on FormatException {
+            return GeminiImageGenerationResult(
+              paneIndex: paneIndex,
+              durationMs: stopwatch.elapsedMilliseconds,
+              errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。',
+            );
+          }
           mimeType =
               (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString() ??
               'image/png';
@@ -151,13 +216,18 @@ class GeminiApiService {
       }
 
       if (imageBytes == null) {
+        final finishReason = firstCandidate is Map
+            ? firstCandidate['finishReason']?.toString()
+            : null;
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
           captionText: textBuffer.isEmpty ? null : textBuffer.toString(),
           errorMessage: textBuffer.isNotEmpty
               ? '画像が返されませんでした（テキスト応答: ${textBuffer.toString()}）'
-              : 'レスポンスに画像データが含まれていませんでした。',
+              : (finishReason != null && finishReason != 'STOP'
+                    ? '画像が返されませんでした (finishReason: $finishReason)'
+                    : 'レスポンスに画像データが含まれていませんでした。'),
         );
       }
 
@@ -185,18 +255,50 @@ class GeminiApiService {
     required String prompt,
     required List<ReferenceImageItem> referenceImages,
     required String aspectRatio,
-    void Function(GeminiImageGenerationResult result)? onPaneCompleted,
+    FutureOr<void> Function(GeminiImageGenerationResult result)? onPaneCompleted,
   }) async {
+    List<Map<String, dynamic>>? preEncodedReferenceParts;
+    if (referenceImages.isNotEmpty &&
+        apiKey.trim().isNotEmpty &&
+        modelId.trim().isNotEmpty) {
+      try {
+        final encoded = <Map<String, dynamic>>[];
+        for (final ref in referenceImages) {
+          final base64Data = await ref.readBase64();
+          encoded.add({
+            'inlineData': {
+              'mimeType': ref.mimeType,
+              'data': base64Data,
+            },
+          });
+        }
+        preEncodedReferenceParts = encoded;
+      } catch (e) {
+        final results = <GeminiImageGenerationResult>[];
+        for (final paneIndex in paneIndices) {
+          final result = GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: 0,
+            errorMessage: '参照画像の読み込みに失敗しました: $e',
+          );
+          await onPaneCompleted?.call(result);
+          results.add(result);
+        }
+        return results;
+      }
+    }
+
     final futures = paneIndices.map((paneIndex) async {
-      final result = await generateSingleImage(
+      final result = await _generateSingleImageInternal(
         paneIndex: paneIndex,
         apiKey: apiKey,
         modelId: modelId,
         prompt: prompt,
         referenceImages: referenceImages,
         aspectRatio: aspectRatio,
+        preEncodedReferenceParts: preEncodedReferenceParts,
       );
-      onPaneCompleted?.call(result);
+      await onPaneCompleted?.call(result);
       return result;
     });
     return Future.wait(futures);
@@ -209,6 +311,9 @@ class GeminiApiService {
     if (apiKey.trim().isEmpty) {
       return (false, 'API キーを入力してください。');
     }
+    if (modelId.trim().isEmpty) {
+      return (false, 'モデル ID を入力してください。');
+    }
     try {
       final uri = Uri.parse(
         '$_baseUrl/${Uri.encodeComponent(modelId.trim())}',
@@ -219,14 +324,18 @@ class GeminiApiService {
             headers: {'x-goog-api-key': apiKey.trim()},
           )
           .timeout(const Duration(seconds: 20));
-      final decoded = _tryDecodeJson(response.body);
+      final responseText = utf8.decode(
+        response.bodyBytes,
+        allowMalformed: true,
+      );
+      final decoded = _tryDecodeJson(responseText);
       if (response.statusCode == 200) {
         final displayName =
             decoded?['displayName']?.toString() ?? modelId.trim();
         return (true, '接続成功: $displayName');
       }
-      final msg =
-          decoded?['error']?['message']?.toString() ??
+      final errorObj = decoded?['error'];
+      final msg = (errorObj is Map ? errorObj['message'] : null)?.toString() ??
           'HTTP ${response.statusCode}';
       return (false, '接続失敗 (${response.statusCode}): $msg');
     } catch (e) {

@@ -32,7 +32,12 @@ class ApiPaneGrid extends StatelessWidget {
               crossAxisCount;
           final tileHeight =
               (constraints.maxHeight - (rowCount - 1) * 8) / rowCount;
-          final aspectRatio = (tileWidth / tileHeight).clamp(0.45, 2.5);
+          final rawRatio = (tileWidth > 0 && tileHeight > 0)
+              ? tileWidth / tileHeight
+              : 1.0;
+          final aspectRatio = rawRatio.isFinite
+              ? rawRatio.clamp(0.45, 2.5)
+              : 1.0;
 
           return GridView.builder(
             physics: const NeverScrollableScrollPhysics(),

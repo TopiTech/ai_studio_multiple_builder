@@ -32,8 +32,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   }
 
   void _openLatestSessionCompare() {
-    final sessions = widget.controller.sessions;
-    if (sessions.isEmpty) {
+    final latest = widget.controller.latestSession;
+    if (latest == null) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
@@ -42,7 +42,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => SynchronizedCompareView(
-          sessionId: sessions.first.id,
+          sessionId: latest.id,
           controller: widget.controller,
         ),
       ),
