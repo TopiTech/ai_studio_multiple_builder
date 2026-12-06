@@ -75,6 +75,14 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     }
   }
 
+  static String _webViewImageModelBadgeLabel(String url) {
+    final model = Uri.tryParse(url)?.queryParameters['model']?.trim() ?? '';
+    if (model.isEmpty || model == 'gemini-nano-banana-2.1') {
+      return 'Nano Banana 2.1';
+    }
+    return model;
+  }
+
   Future<void> _send() async {
     await widget.controller.broadcastPromptAndImages(
       prompt: widget.promptController.text,
@@ -258,18 +266,30 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     onSelected: (v) => setState(() => _autoSubmitWebview = v),
                     visualDensity: VisualDensity.compact,
                   ),
-                  OutlinedButton.icon(
-                    onPressed: () => runGuardedUiAction(
-                      context,
-                      ctrl.manualCaptureFromVisiblePanes,
-                      errorPrefix: '画像回収に失敗しました',
+                  if (ctrl.isWebViewImageMode) ...[
+                    OutlinedButton.icon(
+                      onPressed: () => runGuardedUiAction(
+                        context,
+                        ctrl.manualCaptureFromVisiblePanes,
+                        errorPrefix: '画像回収に失敗しました',
+                      ),
+                      icon: const Icon(Icons.photo_camera_back, size: 16),
+                      label: const Text('画像回収'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
                     ),
-                    icon: const Icon(Icons.photo_camera_back, size: 16),
-                    label: const Text('画像回収'),
-                    style: OutlinedButton.styleFrom(
+                    Chip(
+                      avatar: const Icon(Icons.auto_awesome, size: 15),
+                      label: Text(
+                        _webViewImageModelBadgeLabel(
+                          ctrl.settings.aiStudioImageUrl,
+                        ),
+                        style: theme.textTheme.labelSmall,
+                      ),
                       visualDensity: VisualDensity.compact,
                     ),
-                  ),
+                  ],
                 ],
                 Tooltip(
                   message: 'エラー・レート制限対策として画面ごとに待機時間を空けて一斉送信します',
@@ -353,7 +373,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 IconButton.filledTonal(
-                  tooltip: '参照画像を追加（最大14枚）',
+                  tooltip: ctrl.isWebViewTextMode
+                      ? '添付画像を追加（最大14枚）'
+                      : '参照画像を追加（最大14枚）',
                   onPressed: _pickReferenceImages,
                   icon: Badge(
                     isLabelVisible: ctrl.referenceImages.isNotEmpty,
@@ -371,7 +393,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     decoration: InputDecoration(
                       hintText: isApi
                           ? '全選択ペインに同時生成するプロンプトを入力（有料 Gemini API）...'
-                          : '全選択 AI Studio 画面に同時注入するプロンプトを入力...',
+                          : (ctrl.isWebViewImageMode
+                                ? '全選択 AI Studio (画像生成) 画面に同時注入するプロンプトを入力...'
+                                : '全選択 AI Studio (テキスト) 画面に同時注入するプロンプトを入力...'),
                       isDense: true,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),

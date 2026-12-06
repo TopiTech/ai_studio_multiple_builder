@@ -89,6 +89,27 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     selected: {ctrl.mode},
                     onSelectionChanged: (set) => ctrl.setMode(set.first),
                   ),
+                  if (ctrl.mode == WorkspaceMode.webview)
+                    SegmentedButton<WebViewContentMode>(
+                      segments: const [
+                        ButtonSegment(
+                          value: WebViewContentMode.text,
+                          icon: Icon(Icons.chat_outlined, size: 16),
+                          label: Text('テキスト'),
+                        ),
+                        ButtonSegment(
+                          value: WebViewContentMode.image,
+                          icon: Icon(Icons.image_outlined, size: 16),
+                          label: Text('画像生成'),
+                        ),
+                      ],
+                      selected: {ctrl.webViewContentMode},
+                      onSelectionChanged: (set) => runGuardedUiAction(
+                        context,
+                        () => ctrl.setWebViewContentMode(set.first),
+                        errorPrefix: 'WebView モードの切替に失敗しました',
+                      ),
+                    ),
                   SegmentedButton<PaneLayout>(
                     segments: PaneLayout.values
                         .map(
@@ -137,27 +158,35 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       ),
                     ),
                     _buildAccountMenu(ctrl),
-                    OutlinedButton.icon(
-                      onPressed: () => runGuardedUiAction(
-                        context,
-                        ctrl.openAllPanesToAiStudio,
-                        errorPrefix: '画面の更新に失敗しました',
-                      ),
-                      icon: const Icon(Icons.open_in_browser, size: 16),
-                      label: const Text('全画面 AI Studio'),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
+                    Tooltip(
+                      message: ctrl.isWebViewImageMode
+                          ? '全画面を Nano Banana 2.1 (画像生成) の初期画面へ移動'
+                          : '全画面をテキストモードの初期画面へ移動',
+                      child: OutlinedButton.icon(
+                        onPressed: () => runGuardedUiAction(
+                          context,
+                          ctrl.openAllPanesToAiStudio,
+                          errorPrefix: '画面の更新に失敗しました',
+                        ),
+                        icon: const Icon(Icons.open_in_browser, size: 16),
+                        label: Text(
+                          ctrl.isWebViewImageMode ? '全画面 画像生成' : '全画面 テキスト',
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
                       ),
                     ),
                   ],
-                  FilledButton.tonalIcon(
-                    onPressed: _openLatestSessionCompare,
-                    icon: const Icon(Icons.compare, size: 16),
-                    label: const Text('最新バッチを精査'),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
+                  if (ctrl.mode == WorkspaceMode.api || ctrl.isWebViewImageMode)
+                    FilledButton.tonalIcon(
+                      onPressed: _openLatestSessionCompare,
+                      icon: const Icon(Icons.compare, size: 16),
+                      label: const Text('最新バッチを精査'),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -242,35 +271,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           default:
             return;
         }
-        runGuardedUiAction(
-          context,
-          action,
-          errorPrefix: 'アカウント操作に失敗しました',
-        );
+        runGuardedUiAction(context, action, errorPrefix: 'アカウント操作に失敗しました');
       },
       itemBuilder: (context) => [
-        PopupMenuItem(
-          value: 'login_0',
-          child: Text('$acc1: ログイン / アカウント切替'),
-        ),
-        PopupMenuItem(
-          value: 'reload_0',
-          child: Text('$acc1: AI Studio へ更新'),
-        ),
+        PopupMenuItem(value: 'login_0', child: Text('$acc1: ログイン / アカウント切替')),
+        PopupMenuItem(value: 'reload_0', child: Text('$acc1: AI Studio へ更新')),
         PopupMenuItem(
           value: 'logout_0',
           child: Text('$acc1: ログアウト (Cookie削除)'),
         ),
         if (isDual) ...[
           const PopupMenuDivider(),
-          PopupMenuItem(
-            value: 'login_1',
-            child: Text('$acc2: ログイン / アカウント切替'),
-          ),
-          PopupMenuItem(
-            value: 'reload_1',
-            child: Text('$acc2: AI Studio へ更新'),
-          ),
+          PopupMenuItem(value: 'login_1', child: Text('$acc2: ログイン / アカウント切替')),
+          PopupMenuItem(value: 'reload_1', child: Text('$acc2: AI Studio へ更新')),
           PopupMenuItem(
             value: 'logout_1',
             child: Text('$acc2: ログアウト (Cookie削除)'),

@@ -93,6 +93,24 @@ class WorkspaceController extends ChangeNotifier {
   WorkspaceMode _mode = WorkspaceMode.webview;
   WorkspaceMode get mode => _mode;
 
+  WebViewContentMode _webViewContentMode = WebViewContentMode.text;
+  WebViewContentMode get webViewContentMode => _webViewContentMode;
+
+  bool get isWebViewImageMode =>
+      _mode == WorkspaceMode.webview &&
+      _webViewContentMode == WebViewContentMode.image;
+
+  bool get isWebViewTextMode =>
+      _mode == WorkspaceMode.webview &&
+      _webViewContentMode == WebViewContentMode.text;
+
+  String get activeAiStudioUrl =>
+      _settings.aiStudioUrlForMode(_webViewContentMode);
+
+  bool get effectiveAutoCaptureWebviewImages =>
+      _settings.autoCaptureWebviewImages &&
+      _webViewContentMode == WebViewContentMode.image;
+
   PaneLayout _layout = PaneLayout.quad;
   PaneLayout get layout => _layout;
 
@@ -153,12 +171,17 @@ class WorkspaceController extends ChangeNotifier {
     if (host == 'aistudio.google.com') {
       return scheme == 'https' && (!uri.hasPort || uri.port == 443);
     }
-    final configured = Uri.tryParse(_settings.aiStudioUrl);
-    return configured != null &&
-        configured.host.isNotEmpty &&
-        scheme == configured.scheme.toLowerCase() &&
-        host == configured.host.toLowerCase() &&
-        uri.port == configured.port;
+    bool matchesConfiguredOrigin(String rawConfigured) {
+      final configured = Uri.tryParse(rawConfigured);
+      return configured != null &&
+          configured.host.isNotEmpty &&
+          scheme == configured.scheme.toLowerCase() &&
+          host == configured.host.toLowerCase() &&
+          uri.port == configured.port;
+    }
+
+    return matchesConfiguredOrigin(_settings.aiStudioUrl) ||
+        matchesConfiguredOrigin(_settings.aiStudioImageUrl);
   }
 
   bool isConfiguredAiStudioDestination(String? url) {
@@ -363,6 +386,7 @@ class WorkspaceController extends ChangeNotifier {
       }
     }
     _mode = _settings.defaultMode;
+    _webViewContentMode = _settings.defaultWebViewContentMode;
     _layout = _settings.defaultLayout;
     try {
       await refreshLibrary();
@@ -382,6 +406,9 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed) return;
     final baseNormalized = updated.copyWith(
       aiStudioUrl: AppSettings.normalizeAiStudioUrl(updated.aiStudioUrl),
+      aiStudioImageUrl: AppSettings.normalizeAiStudioImageUrl(
+        updated.aiStudioImageUrl,
+      ),
       aspectRatio: AppSettings.normalizeAspectRatio(updated.aspectRatio),
       paneAccountAssignments: AppSettings.normalizePaneAccountAssignments(
         updated.paneAccountAssignments,
@@ -549,6 +576,33 @@ class WorkspaceController extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  Future<void> setWebViewContentMode(WebViewContentMode nextMode) async {
+    if (_isDisposed) return;
+    if (_webViewContentMode == nextMode) return;
+    _webViewContentMode = nextMode;
+    _safeNotifyListeners();
+
+    if (_mode != WorkspaceMode.webview) return;
+
+    final targetUri = WebUri(activeAiStudioUrl);
+    for (var i = 0; i < _layout.count; i++) {
+      final controller = _webControllers[i];
+      if (controller == null) continue;
+      if (isGoogleLoginUrl(_paneStates[i].currentUrl)) {
+        continue;
+      }
+      try {
+        await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
+      } catch (_) {}
+    }
+    if (_isDisposed) return;
+    for (var i = 0; i < 4; i++) {
+      if (_webControllers[i] != null) {
+        await installObserverOnPane(i, forceConfigUpdate: true);
+      }
+    }
+  }
+
   void setLayout(PaneLayout layout) {
     if (_layout == layout) return;
     _layout = layout;
@@ -650,8 +704,36 @@ class WorkspaceController extends ChangeNotifier {
         isConfiguredAiStudioDestination(effectiveUrl) &&
         _paneWasOnLoginPage[paneIndex]) {
       _paneWasOnLoginPage[paneIndex] = false;
+      if (_needsImageModelRedirectAfterLogin(effectiveUrl)) {
+        unawaited(_navigatePaneToActiveUrl(paneIndex));
+      }
       unawaited(_syncSiblingLoginPanes(sourcePaneIndex: paneIndex));
     }
+  }
+
+  bool _needsImageModelRedirectAfterLogin(String url) {
+    if (_webViewContentMode != WebViewContentMode.image) return false;
+    final targetUri = Uri.tryParse(activeAiStudioUrl);
+    final currentUri = Uri.tryParse(url);
+    if (targetUri == null || currentUri == null) return false;
+    final desiredModel = targetUri.queryParameters['model'];
+    if (desiredModel == null || desiredModel.isEmpty) return false;
+    final currentModel = currentUri.queryParameters['model'];
+    if (currentModel != null && currentModel.isNotEmpty) return false;
+    final path = currentUri.path;
+    return path == '/prompts/new_chat' ||
+        path == '/app/prompts/new_chat' ||
+        path == '/' ||
+        path.isEmpty;
+  }
+
+  Future<void> _navigatePaneToActiveUrl(int paneIndex) async {
+    if (!_isValidPaneIndex(paneIndex) || _isDisposed) return;
+    try {
+      await _webControllers[paneIndex]?.loadUrl(
+        urlRequest: URLRequest(url: WebUri(activeAiStudioUrl)),
+      );
+    } catch (_) {}
   }
 
   void updateWebPaneError(int paneIndex, String description) {
@@ -665,7 +747,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _syncSiblingLoginPanes({required int sourcePaneIndex}) async {
     final accountIndex = accountIndexForPane(sourcePaneIndex);
-    final aiStudioUri = WebUri(_settings.aiStudioUrl);
+    final aiStudioUri = WebUri(activeAiStudioUrl);
     var synced = 0;
 
     for (var i = 0; i < _layout.count; i++) {
@@ -706,7 +788,7 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     final loginUrl =
-        'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(_settings.aiStudioUrl)}';
+        'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(activeAiStudioUrl)}';
     await openUrlInPane(targetPanes.first, loginUrl);
     _lastGlobalNotice =
         '画面${targetPanes.first + 1} で ${_settings.accountLabel(accountIndex)} のログイン画面を開きました。ログイン完了後、同じアカウントの他画面も自動更新されます。';
@@ -715,7 +797,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> reloadAccountPanes(int accountIndex) async {
     final targetPanes = visiblePanesForAccount(accountIndex);
-    final aiStudioUri = WebUri(_settings.aiStudioUrl);
+    final aiStudioUri = WebUri(activeAiStudioUrl);
     for (final paneIndex in targetPanes) {
       try {
         await _webControllers[paneIndex]?.loadUrl(
@@ -733,7 +815,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<bool> logoutAccount(int accountIndex) async {
     final cleared = await _profileManager.clearAccountCookies(accountIndex);
     final targetPanes = visiblePanesForAccount(accountIndex);
-    final aiStudioUri = WebUri(_settings.aiStudioUrl);
+    final aiStudioUri = WebUri(activeAiStudioUrl);
     if (cleared) {
       for (final paneIndex in targetPanes) {
         _paneWasOnLoginPage[paneIndex] = false;
@@ -777,7 +859,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> openAllPanesToAiStudio() async {
-    final url = WebUri(_settings.aiStudioUrl);
+    final url = WebUri(activeAiStudioUrl);
     for (var i = 0; i < _layout.count; i++) {
       try {
         await _webControllers[i]?.loadUrl(urlRequest: URLRequest(url: url));
@@ -812,7 +894,7 @@ class WorkspaceController extends ChangeNotifier {
     bool forceConfigUpdate = false,
   }) async {
     if (_isDisposed) return;
-    if (!forceConfigUpdate && !_settings.autoCaptureWebviewImages) return;
+    if (!forceConfigUpdate && !effectiveAutoCaptureWebviewImages) return;
     if (!_isValidPaneIndex(paneIndex)) return;
     final controller = _webControllers[paneIndex];
     if (controller == null) return;
@@ -821,7 +903,7 @@ class WorkspaceController extends ChangeNotifier {
     final script = AiStudioJsBridge.buildImageObserverScript(
       paneIndex: paneIndex,
       selectors: _settings.selectorConfig,
-      autoCaptureEnabled: _settings.autoCaptureWebviewImages,
+      autoCaptureEnabled: effectiveAutoCaptureWebviewImages,
     );
     try {
       await controller.evaluateJavascript(source: script);
@@ -854,7 +936,7 @@ class WorkspaceController extends ChangeNotifier {
       final script = AiStudioJsBridge.buildImageObserverScript(
         paneIndex: paneIndex,
         selectors: _settings.selectorConfig,
-        autoCaptureEnabled: _settings.autoCaptureWebviewImages,
+        autoCaptureEnabled: effectiveAutoCaptureWebviewImages,
       );
       await controller.evaluateJavascript(source: script);
       await controller.evaluateJavascript(
@@ -886,7 +968,7 @@ class WorkspaceController extends ChangeNotifier {
         final script = AiStudioJsBridge.buildImageObserverScript(
           paneIndex: i,
           selectors: _settings.selectorConfig,
-          autoCaptureEnabled: _settings.autoCaptureWebviewImages,
+          autoCaptureEnabled: effectiveAutoCaptureWebviewImages,
         );
         await controller.evaluateJavascript(source: script);
         await controller.evaluateJavascript(
@@ -984,7 +1066,7 @@ class WorkspaceController extends ChangeNotifier {
     bool isAutoCapture = false,
   }) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return false;
-    if (isAutoCapture && !_settings.autoCaptureWebviewImages) return false;
+    if (isAutoCapture && !effectiveAutoCaptureWebviewImages) return false;
 
     final cleanedBase64 = _normalizeCapturedBase64(base64Data);
     if (cleanedBase64.isEmpty) return false;

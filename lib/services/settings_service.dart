@@ -7,8 +7,10 @@ import '../models/app_settings.dart';
 
 class SettingsService {
   static const _kDefaultMode = 'default_mode';
+  static const _kDefaultWebViewContentMode = 'default_webview_content_mode';
   static const _kDefaultLayout = 'default_layout';
   static const _kAiStudioUrl = 'ai_studio_url';
+  static const _kAiStudioImageUrl = 'ai_studio_image_url';
   static const _kGeminiApiKey = 'gemini_api_key';
   static const _kApiModelId = 'api_model_id';
   static const _kCustomApiModelId = 'custom_api_model_id';
@@ -74,12 +76,19 @@ class SettingsService {
         (e) => e.name == _safeGetString(prefs, _kDefaultMode),
         orElse: () => WorkspaceMode.webview,
       ),
+      defaultWebViewContentMode: WebViewContentMode.values.firstWhere(
+        (e) => e.name == _safeGetString(prefs, _kDefaultWebViewContentMode),
+        orElse: () => WebViewContentMode.text,
+      ),
       defaultLayout: PaneLayout.values.firstWhere(
         (e) => e.name == _safeGetString(prefs, _kDefaultLayout),
         orElse: () => PaneLayout.quad,
       ),
       aiStudioUrl: AppSettings.normalizeAiStudioUrl(
         _safeGetString(prefs, _kAiStudioUrl),
+      ),
+      aiStudioImageUrl: AppSettings.normalizeAiStudioImageUrl(
+        _safeGetString(prefs, _kAiStudioImageUrl),
       ),
       geminiApiKey: _safeGetString(prefs, _kGeminiApiKey) ?? '',
       apiModelId: normalizedModelId.isNotEmpty
@@ -121,10 +130,18 @@ class SettingsService {
     final normalizedModelId = AppSettings.normalizeModelId(settings.apiModelId);
     await Future.wait([
       prefs.setString(_kDefaultMode, settings.defaultMode.name),
+      prefs.setString(
+        _kDefaultWebViewContentMode,
+        settings.defaultWebViewContentMode.name,
+      ),
       prefs.setString(_kDefaultLayout, settings.defaultLayout.name),
       prefs.setString(
         _kAiStudioUrl,
         AppSettings.normalizeAiStudioUrl(settings.aiStudioUrl),
+      ),
+      prefs.setString(
+        _kAiStudioImageUrl,
+        AppSettings.normalizeAiStudioImageUrl(settings.aiStudioImageUrl),
       ),
       prefs.setString(_kGeminiApiKey, settings.geminiApiKey),
       prefs.setString(

@@ -2531,4 +2531,222 @@ void main() {
       }
     });
   });
+
+  group('WebView text vs image generation modes', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_wv_modes_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('AppSettings and SettingsService resolve and persist WebView text/image URLs and default mode', () async {
+      const defaults = AppSettings();
+      expect(
+        defaults.aiStudioUrl,
+        'https://aistudio.google.com/prompts/new_chat',
+      );
+      expect(
+        defaults.aiStudioImageUrl,
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1',
+      );
+      expect(defaults.defaultWebViewContentMode, WebViewContentMode.text);
+      expect(
+        defaults.aiStudioUrlForMode(WebViewContentMode.text),
+        defaults.aiStudioUrl,
+      );
+      expect(
+        defaults.aiStudioUrlForMode(WebViewContentMode.image),
+        defaults.aiStudioImageUrl,
+      );
+      expect(
+        AppSettings.normalizeAiStudioImageUrl('javascript:alert(1)'),
+        AppSettings.defaultAiStudioImageUrl,
+      );
+
+      final service = SettingsService();
+      const custom = AppSettings(
+        defaultWebViewContentMode: WebViewContentMode.image,
+        aiStudioUrl: 'https://aistudio.google.com/prompts/new_chat?model=gemini-2.5-pro',
+        aiStudioImageUrl: 'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1',
+      );
+      await service.save(custom);
+      final loaded = await service.load();
+      expect(loaded.defaultWebViewContentMode, WebViewContentMode.image);
+      expect(
+        loaded.aiStudioUrl,
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-2.5-pro',
+      );
+      expect(
+        loaded.aiStudioImageUrl,
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1',
+      );
+    });
+
+    test('WorkspaceController switches WebView text/image mode, URL, origin checks, and auto-capture gating', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      expect(controller.mode, WorkspaceMode.webview);
+      expect(controller.webViewContentMode, WebViewContentMode.text);
+      expect(controller.isWebViewTextMode, isTrue);
+      expect(controller.isWebViewImageMode, isFalse);
+      expect(
+        controller.activeAiStudioUrl,
+        'https://aistudio.google.com/prompts/new_chat',
+      );
+      expect(controller.effectiveAutoCaptureWebviewImages, isFalse);
+
+      // Auto-capture is ignored in WebView text mode.
+      final validB64 = base64Encode(Uint8List.fromList(List.filled(2048, 7)));
+      expect(
+        await controller.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: validB64,
+          mimeType: 'image/png',
+          isAutoCapture: true,
+        ),
+        isFalse,
+      );
+      expect(controller.sessions, isEmpty);
+
+      // Switch to WebView image generation mode -> defaults to Nano Banana 2.1 URL.
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+      expect(controller.webViewContentMode, WebViewContentMode.image);
+      expect(controller.isWebViewImageMode, isTrue);
+      expect(controller.isWebViewTextMode, isFalse);
+      expect(
+        controller.activeAiStudioUrl,
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1',
+      );
+      expect(controller.effectiveAutoCaptureWebviewImages, isTrue);
+
+      // Auto-capture succeeds in WebView image mode.
+      expect(
+        await controller.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: validB64,
+          mimeType: 'image/png',
+          isAutoCapture: true,
+        ),
+        isTrue,
+      );
+      expect(controller.sessions.length, 1);
+
+      // Custom image origin is also allowed.
+      await controller.updateSettings(
+        controller.settings.copyWith(
+          aiStudioImageUrl: 'http://localhost:8123/image',
+        ),
+      );
+      expect(
+        controller.isAllowedAiStudioOrigin('http://localhost:8123/prompts'),
+        isTrue,
+      );
+    });
+
+    testWidgets('MasterPromptBar and SettingsScreen reflect WebView text vs image modes cleanly', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      final promptCtrl = TextEditingController();
+      addTearDown(() {
+        promptCtrl.dispose();
+        controller.dispose();
+      });
+      await tester.runAsync(() => controller.initialize());
+
+      final originalOnError = FlutterError.onError;
+      final errors = <FlutterErrorDetails>[];
+      FlutterError.onError = errors.add;
+      try {
+        await tester.binding.setSurfaceSize(const Size(360, 740));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AnimatedBuilder(
+                animation: controller,
+                builder: (_, _) => MasterPromptBar(
+                  controller: controller,
+                  promptController: promptCtrl,
+                  onOpenSettings: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Text mode hides image capture button & Nano Banana 2.1 badge.
+        expect(find.text('自動送信'), findsOneWidget);
+        expect(find.text('画像回収'), findsNothing);
+        expect(find.text('Nano Banana 2.1'), findsNothing);
+
+        // Switching to image mode reveals 画像回収 and Nano Banana 2.1 badge.
+        await tester.runAsync(
+          () => controller.setWebViewContentMode(WebViewContentMode.image),
+        );
+        await tester.pump();
+        expect(find.text('画像回収'), findsOneWidget);
+        expect(find.text('Nano Banana 2.1'), findsOneWidget);
+
+        // SettingsScreen exposes default WebView mode & image URL validation.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AnimatedBuilder(
+                animation: controller,
+                builder: (_, _) => SettingsScreen(controller: controller),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        await tester.scrollUntilVisible(
+          find.text('WebView 起動時のデフォルトモード'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('WebView 起動時のデフォルトモード'), findsOneWidget);
+        expect(find.text('AI Studio テキストモード URL'), findsOneWidget);
+        expect(find.text('AI Studio 画像生成モード URL'), findsOneWidget);
+        expect(
+          find.text(AppSettings.defaultAiStudioImageUrl),
+          findsOneWidget,
+        );
+        expect(errors, isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.binding.setSurfaceSize(null);
+        FlutterError.onError = originalOnError;
+      }
+    });
+  });
 }

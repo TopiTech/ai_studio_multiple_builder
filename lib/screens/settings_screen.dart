@@ -17,6 +17,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _apiKeyCtrl;
   late final TextEditingController _customModelCtrl;
   late final TextEditingController _aiStudioUrlCtrl;
+  late final TextEditingController _aiStudioImageUrlCtrl;
   late final TextEditingController _customUaCtrl;
   late final TextEditingController _account1LabelCtrl;
   late final TextEditingController _account2LabelCtrl;
@@ -30,6 +31,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _connectionOk = false;
   String? _selectorError;
   String? _urlError;
+  String? _imageUrlError;
 
   @override
   void initState() {
@@ -39,6 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _apiKeyCtrl = TextEditingController(text: s.geminiApiKey);
     _customModelCtrl = TextEditingController(text: s.customApiModelId);
     _aiStudioUrlCtrl = TextEditingController(text: s.aiStudioUrl);
+    _aiStudioImageUrlCtrl = TextEditingController(text: s.aiStudioImageUrl);
     _customUaCtrl = TextEditingController(text: s.customUserAgent);
     _account1LabelCtrl = TextEditingController(text: s.account1Label);
     _account2LabelCtrl = TextEditingController(text: s.account2Label);
@@ -85,6 +88,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       next.aiStudioUrl,
     );
     syncField(
+      _aiStudioImageUrlCtrl,
+      _lastSyncedSettings.aiStudioImageUrl,
+      next.aiStudioImageUrl,
+    );
+    syncField(
       _customUaCtrl,
       _lastSyncedSettings.customUserAgent,
       next.customUserAgent,
@@ -115,6 +123,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _apiKeyCtrl.dispose();
     _customModelCtrl.dispose();
     _aiStudioUrlCtrl.dispose();
+    _aiStudioImageUrlCtrl.dispose();
     _customUaCtrl.dispose();
     _account1LabelCtrl.dispose();
     _account2LabelCtrl.dispose();
@@ -134,6 +143,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     setState(() => _urlError = null);
+
+    final rawImageUrl = _aiStudioImageUrlCtrl.text.trim();
+    final resolvedImageUrl = rawImageUrl.isEmpty
+        ? AppSettings.defaultAiStudioImageUrl
+        : rawImageUrl;
+    if (!AppSettings.isValidAiStudioUrl(resolvedImageUrl)) {
+      setState(
+        () => _imageUrlError = 'http:// または https:// で始まる有効な URL を入力してください。',
+      );
+      return;
+    }
+    setState(() => _imageUrlError = null);
 
     SelectorConfig parsedSelectors;
     try {
@@ -157,6 +178,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       geminiApiKey: _apiKeyCtrl.text.trim(),
       customApiModelId: normalizedCustomModel,
       aiStudioUrl: resolvedUrl,
+      aiStudioImageUrl: resolvedImageUrl,
       customUserAgent: _customUaCtrl.text.trim(),
       account1Label: _account1LabelCtrl.text.trim().isEmpty
           ? 'アカウント1'
@@ -172,6 +194,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final saved = widget.controller.settings;
       _lastSyncedSettings = saved;
       _aiStudioUrlCtrl.text = saved.aiStudioUrl;
+      _aiStudioImageUrlCtrl.text = saved.aiStudioImageUrl;
       _customModelCtrl.text = saved.customApiModelId;
       _account1LabelCtrl.text = saved.account1Label;
       _account2LabelCtrl.text = saved.account2Label;
@@ -450,12 +473,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Text('WebView 起動時のデフォルトモード', style: theme.textTheme.titleSmall),
+                    const SizedBox(height: 6),
+                    SegmentedButton<WebViewContentMode>(
+                      segments: WebViewContentMode.values
+                          .map(
+                            (mode) => ButtonSegment(
+                              value: mode,
+                              label: Text(mode.label),
+                            ),
+                          )
+                          .toList(),
+                      selected: {settings.defaultWebViewContentMode},
+                      onSelectionChanged: (set) => runGuardedUiAction(
+                        context,
+                        () => ctrl.updateSettings(
+                          settings.copyWith(
+                            defaultWebViewContentMode: set.first,
+                          ),
+                        ),
+                        errorPrefix: 'デフォルトモードの変更に失敗しました',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     TextField(
                       controller: _aiStudioUrlCtrl,
                       decoration: InputDecoration(
-                        labelText: 'AI Studio 初期 URL',
+                        labelText: 'AI Studio テキストモード URL',
                         border: const OutlineInputBorder(),
                         errorText: _urlError,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _aiStudioImageUrlCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'AI Studio 画像生成モード URL',
+                        helperText:
+                            '画像生成モードの既定は Nano Banana 2.1 (gemini-nano-banana-2.1) 選択画面です',
+                        helperMaxLines: 2,
+                        border: const OutlineInputBorder(),
+                        errorText: _imageUrlError,
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -515,7 +573,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       contentPadding: EdgeInsets.zero,
                       title: const Text('WebView 内の生成画像を自動キャプチャ'),
                       subtitle: const Text(
-                        'MutationObserver で新規画像を検知してローカルライブラリへ自動保存します',
+                        '画像生成モード時に MutationObserver で新規画像を検知してローカルライブラリへ自動保存します',
                       ),
                       value: settings.autoCaptureWebviewImages,
                       onChanged: (v) => runGuardedUiAction(

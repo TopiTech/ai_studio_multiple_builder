@@ -12,6 +12,15 @@ enum WorkspaceMode {
   };
 }
 
+enum WebViewContentMode {
+  text('テキスト', 'テキスト生成・チャット向け'),
+  image('画像生成', 'Nano Banana 2.1 等の画像生成向け');
+
+  const WebViewContentMode(this.label, this.description);
+  final String label;
+  final String description;
+}
+
 enum PaneLayout {
   single(1, '1画面'),
   dual(2, '2画面'),
@@ -332,6 +341,8 @@ class SelectorConfig {
 class AppSettings {
   static const String defaultAiStudioUrl =
       'https://aistudio.google.com/prompts/new_chat';
+  static const String defaultAiStudioImageUrl =
+      'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1';
   static const String defaultApiModelId = 'gemini-nano-banana-2.1';
   static const List<String> supportedAspectRatios = [
     '1:1',
@@ -405,6 +416,13 @@ class AppSettings {
     return raw.trim();
   }
 
+  static String normalizeAiStudioImageUrl(String? raw) {
+    if (raw == null || !isValidAiStudioUrl(raw)) {
+      return defaultAiStudioImageUrl;
+    }
+    return raw.trim();
+  }
+
   static List<int> normalizePaneAccountAssignments(List<int> raw) {
     return List<int>.generate(
       4,
@@ -417,8 +435,10 @@ class AppSettings {
 
   const AppSettings({
     this.defaultMode = WorkspaceMode.webview,
+    this.defaultWebViewContentMode = WebViewContentMode.text,
     this.defaultLayout = PaneLayout.quad,
     this.aiStudioUrl = defaultAiStudioUrl,
+    this.aiStudioImageUrl = defaultAiStudioImageUrl,
     this.geminiApiKey = '',
     this.apiModelId = 'gemini-nano-banana-2.1',
     this.customApiModelId = '',
@@ -436,8 +456,10 @@ class AppSettings {
   });
 
   final WorkspaceMode defaultMode;
+  final WebViewContentMode defaultWebViewContentMode;
   final PaneLayout defaultLayout;
   final String aiStudioUrl;
+  final String aiStudioImageUrl;
   final String geminiApiKey;
   final String apiModelId;
   final String customApiModelId;
@@ -462,6 +484,10 @@ class AppSettings {
 
   String? get effectiveUserAgent => userAgentPreset.resolve(customUserAgent);
 
+  String aiStudioUrlForMode(WebViewContentMode mode) {
+    return mode == WebViewContentMode.image ? aiStudioImageUrl : aiStudioUrl;
+  }
+
   int accountIndexForPane(int paneIndex) {
     if (webViewAccountMode == WebViewAccountMode.single) return 0;
     if (paneIndex < 0 || paneIndex >= paneAccountAssignments.length) return 0;
@@ -479,8 +505,10 @@ class AppSettings {
 
   AppSettings copyWith({
     WorkspaceMode? defaultMode,
+    WebViewContentMode? defaultWebViewContentMode,
     PaneLayout? defaultLayout,
     String? aiStudioUrl,
+    String? aiStudioImageUrl,
     String? geminiApiKey,
     String? apiModelId,
     String? customApiModelId,
@@ -498,8 +526,11 @@ class AppSettings {
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
+      defaultWebViewContentMode:
+          defaultWebViewContentMode ?? this.defaultWebViewContentMode,
       defaultLayout: defaultLayout ?? this.defaultLayout,
       aiStudioUrl: aiStudioUrl ?? this.aiStudioUrl,
+      aiStudioImageUrl: aiStudioImageUrl ?? this.aiStudioImageUrl,
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
       apiModelId: apiModelId ?? this.apiModelId,
       customApiModelId: customApiModelId ?? this.customApiModelId,
@@ -526,8 +557,10 @@ class AppSettings {
     if (identical(this, other)) return true;
     return other is AppSettings &&
         defaultMode == other.defaultMode &&
+        defaultWebViewContentMode == other.defaultWebViewContentMode &&
         defaultLayout == other.defaultLayout &&
         aiStudioUrl == other.aiStudioUrl &&
+        aiStudioImageUrl == other.aiStudioImageUrl &&
         geminiApiKey == other.geminiApiKey &&
         apiModelId == other.apiModelId &&
         customApiModelId == other.customApiModelId &&
@@ -547,8 +580,10 @@ class AppSettings {
   @override
   int get hashCode => Object.hash(
     defaultMode,
+    defaultWebViewContentMode,
     defaultLayout,
     aiStudioUrl,
+    aiStudioImageUrl,
     geminiApiKey,
     apiModelId,
     customApiModelId,

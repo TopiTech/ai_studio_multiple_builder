@@ -157,7 +157,9 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     ),
                   ),
                 IconButton(
-                  tooltip: 'AI Studio 新規チャットへ',
+                  tooltip: ctrl.isWebViewImageMode
+                      ? 'Nano Banana 2.1 (画像生成) へ'
+                      : 'AI Studio テキスト新規チャットへ',
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(
                     minWidth: 28,
@@ -167,21 +169,22 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   icon: const Icon(Icons.home_outlined),
                   onPressed: () => ctrl.openUrlInPane(
                     widget.paneIndex,
-                    ctrl.settings.aiStudioUrl,
+                    ctrl.activeAiStudioUrl,
                   ),
                 ),
-                IconButton(
-                  tooltip: 'この画面の画像をライブラリへ回収',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
+                if (ctrl.isWebViewImageMode)
+                  IconButton(
+                    tooltip: 'この画面の画像をライブラリへ回収',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    iconSize: 16,
+                    icon: const Icon(Icons.download_for_offline_outlined),
+                    onPressed: () =>
+                        ctrl.manualCaptureFromPane(widget.paneIndex),
                   ),
-                  iconSize: 16,
-                  icon: const Icon(Icons.download_for_offline_outlined),
-                  onPressed: () =>
-                      ctrl.manualCaptureFromPane(widget.paneIndex),
-                ),
                 IconButton(
                   tooltip: 'リロード',
                   padding: EdgeInsets.zero,
@@ -203,7 +206,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
               ),
               webViewEnvironment: webViewEnvironment,
               initialUrlRequest: URLRequest(
-                url: WebUri(ctrl.settings.aiStudioUrl),
+                url: WebUri(ctrl.activeAiStudioUrl),
               ),
               initialSettings: InAppWebViewSettings(
                 javaScriptEnabled: true,
