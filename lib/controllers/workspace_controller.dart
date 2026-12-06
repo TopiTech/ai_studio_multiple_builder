@@ -90,6 +90,8 @@ class WorkspaceController extends ChangeNotifier {
   AppSettings _settings = const AppSettings();
   AppSettings get settings => _settings;
 
+  bool get isAdvancedMode => _settings.advancedMode;
+
   WorkspaceMode _mode = WorkspaceMode.webview;
   WorkspaceMode get mode => _mode;
 
@@ -1239,6 +1241,11 @@ class WorkspaceController extends ChangeNotifier {
       broadcastStaggerIntervalMs: intervalMs,
     );
     await updateSettings(updated);
+  }
+
+  Future<void> setAdvancedMode(bool enabled) async {
+    if (_settings.advancedMode == enabled) return;
+    await updateSettings(_settings.copyWith(advancedMode: enabled));
   }
 
   static Map<int, int> computeBroadcastDelays({

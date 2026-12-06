@@ -301,17 +301,17 @@ class _ApiPaneCard extends StatelessWidget {
     }
 
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               Icons.auto_awesome_outlined,
-              size: 36,
+              size: 32,
               color: theme.colorScheme.outline,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
               '画面 ${paneIndex + 1}\n下部バーから並列生成を実行',
               textAlign: TextAlign.center,

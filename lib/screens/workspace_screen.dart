@@ -60,198 +60,253 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final theme = Theme.of(context);
     final isCompactWidth = MediaQuery.sizeOf(context).width < 760;
 
+    final compactSegmentStyle = SegmentedButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+    );
+
     return ListenableBuilder(
       listenable: ctrl,
-      builder: (context, _) => Column(
-        children: [
-          Material(
-            color: theme.colorScheme.surfaceContainerLow,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  SegmentedButton<WorkspaceMode>(
-                    segments: const [
-                      ButtonSegment(
-                        value: WorkspaceMode.webview,
-                        icon: Icon(Icons.web, size: 16),
-                        label: Text('WebView'),
-                      ),
-                      ButtonSegment(
-                        value: WorkspaceMode.api,
-                        icon: Icon(Icons.bolt, size: 16),
-                        label: Text('有料 API'),
-                      ),
-                    ],
-                    selected: {ctrl.mode},
-                    onSelectionChanged: (set) => ctrl.setMode(set.first),
+      builder: (context, _) {
+        final isAdvanced = ctrl.isAdvancedMode;
+        return Column(
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerLow,
+                border: Border(
+                  bottom: BorderSide(
+                    color: theme.colorScheme.outlineVariant.withValues(
+                      alpha: 0.7,
+                    ),
                   ),
-                  if (ctrl.mode == WorkspaceMode.webview)
-                    SegmentedButton<WebViewContentMode>(
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SegmentedButton<WorkspaceMode>(
+                      showSelectedIcon: false,
+                      style: compactSegmentStyle,
                       segments: const [
                         ButtonSegment(
-                          value: WebViewContentMode.text,
-                          icon: Icon(Icons.chat_outlined, size: 16),
-                          label: Text('テキスト'),
+                          value: WorkspaceMode.webview,
+                          icon: Icon(Icons.web, size: 15),
+                          label: Text('WebView'),
                         ),
                         ButtonSegment(
-                          value: WebViewContentMode.image,
-                          icon: Icon(Icons.image_outlined, size: 16),
-                          label: Text('画像生成'),
+                          value: WorkspaceMode.api,
+                          icon: Icon(Icons.bolt, size: 15),
+                          label: Text('有料 API'),
                         ),
                       ],
-                      selected: {ctrl.webViewContentMode},
-                      onSelectionChanged: (set) => runGuardedUiAction(
-                        context,
-                        () => ctrl.setWebViewContentMode(set.first),
-                        errorPrefix: 'WebView モードの切替に失敗しました',
-                      ),
+                      selected: {ctrl.mode},
+                      onSelectionChanged: (set) => ctrl.setMode(set.first),
                     ),
-                  SegmentedButton<PaneLayout>(
-                    segments: PaneLayout.values
-                        .map(
-                          (layout) => ButtonSegment(
-                            value: layout,
-                            label: Text(layout.label),
+                    if (ctrl.mode == WorkspaceMode.webview)
+                      SegmentedButton<WebViewContentMode>(
+                        showSelectedIcon: false,
+                        style: compactSegmentStyle,
+                        segments: const [
+                          ButtonSegment(
+                            value: WebViewContentMode.text,
+                            icon: Icon(Icons.chat_outlined, size: 15),
+                            label: Text('テキスト'),
                           ),
-                        )
-                        .toList(),
-                    selected: {ctrl.layout},
-                    onSelectionChanged: (set) => ctrl.setLayout(set.first),
-                  ),
-                  if (isCompactWidth &&
-                      ctrl.mode == WorkspaceMode.webview &&
-                      ctrl.layout != PaneLayout.single)
-                    FilterChip(
-                      label: Text(ctrl.forceGridOnCompact ? 'グリッド表示' : 'タブ表示'),
-                      avatar: Icon(
-                        ctrl.forceGridOnCompact
-                            ? Icons.grid_view
-                            : Icons.tab_outlined,
-                        size: 16,
-                      ),
-                      selected: ctrl.forceGridOnCompact,
-                      onSelected: (_) => ctrl.toggleForceGridOnCompact(),
-                    ),
-                  if (ctrl.mode == WorkspaceMode.webview) ...[
-                    SegmentedButton<WebViewAccountMode>(
-                      segments: const [
-                        ButtonSegment(
-                          value: WebViewAccountMode.single,
-                          icon: Icon(Icons.person_outline, size: 16),
-                          label: Text('1アカウント'),
-                        ),
-                        ButtonSegment(
-                          value: WebViewAccountMode.dual,
-                          icon: Icon(Icons.people_outline, size: 16),
-                          label: Text('2アカウント'),
-                        ),
-                      ],
-                      selected: {ctrl.settings.webViewAccountMode},
-                      onSelectionChanged: (set) => runGuardedUiAction(
-                        context,
-                        () => ctrl.setWebViewAccountMode(set.first),
-                        errorPrefix: 'アカウントモードの切替に失敗しました',
-                      ),
-                    ),
-                    _buildAccountMenu(ctrl),
-                    Tooltip(
-                      message: ctrl.isWebViewImageMode
-                          ? '全画面を Nano Banana 2.1 (画像生成) の初期画面へ移動'
-                          : '全画面をテキストモードの初期画面へ移動',
-                      child: OutlinedButton.icon(
-                        onPressed: () => runGuardedUiAction(
+                          ButtonSegment(
+                            value: WebViewContentMode.image,
+                            icon: Icon(Icons.image_outlined, size: 15),
+                            label: Text('画像生成'),
+                          ),
+                        ],
+                        selected: {ctrl.webViewContentMode},
+                        onSelectionChanged: (set) => runGuardedUiAction(
                           context,
-                          ctrl.openAllPanesToAiStudio,
-                          errorPrefix: '画面の更新に失敗しました',
+                          () => ctrl.setWebViewContentMode(set.first),
+                          errorPrefix: 'WebView モードの切替に失敗しました',
                         ),
-                        icon: const Icon(Icons.open_in_browser, size: 16),
+                      ),
+                    SegmentedButton<PaneLayout>(
+                      showSelectedIcon: false,
+                      style: compactSegmentStyle,
+                      segments: PaneLayout.values
+                          .map(
+                            (layout) => ButtonSegment(
+                              value: layout,
+                              label: Text(layout.label),
+                            ),
+                          )
+                          .toList(),
+                      selected: {ctrl.layout},
+                      onSelectionChanged: (set) => ctrl.setLayout(set.first),
+                    ),
+                    if (isCompactWidth &&
+                        ctrl.mode == WorkspaceMode.webview &&
+                        ctrl.layout != PaneLayout.single)
+                      FilterChip(
                         label: Text(
-                          ctrl.isWebViewImageMode ? '全画面 画像生成' : '全画面 テキスト',
+                          ctrl.forceGridOnCompact ? 'グリッド表示' : 'タブ表示',
                         ),
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          ctrl.forceGridOnCompact
+                              ? Icons.grid_view
+                              : Icons.tab_outlined,
+                          size: 15,
                         ),
-                      ),
-                    ),
-                  ],
-                  if (ctrl.mode == WorkspaceMode.api || ctrl.isWebViewImageMode)
-                    FilledButton.tonalIcon(
-                      onPressed: _openLatestSessionCompare,
-                      icon: const Icon(Icons.compare, size: 16),
-                      label: const Text('最新バッチを精査'),
-                      style: FilledButton.styleFrom(
                         visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        selected: ctrl.forceGridOnCompact,
+                        onSelected: (_) => ctrl.toggleForceGridOnCompact(),
                       ),
-                    ),
-                ],
+                    if (ctrl.mode == WorkspaceMode.webview) ...[
+                      if (isAdvanced)
+                        SegmentedButton<WebViewAccountMode>(
+                          showSelectedIcon: false,
+                          style: compactSegmentStyle,
+                          segments: const [
+                            ButtonSegment(
+                              value: WebViewAccountMode.single,
+                              icon: Icon(Icons.person_outline, size: 15),
+                              label: Text('1アカウント'),
+                            ),
+                            ButtonSegment(
+                              value: WebViewAccountMode.dual,
+                              icon: Icon(Icons.people_outline, size: 15),
+                              label: Text('2アカウント'),
+                            ),
+                          ],
+                          selected: {ctrl.settings.webViewAccountMode},
+                          onSelectionChanged: (set) => runGuardedUiAction(
+                            context,
+                            () => ctrl.setWebViewAccountMode(set.first),
+                            errorPrefix: 'アカウントモードの切替に失敗しました',
+                          ),
+                        ),
+                      _buildAccountMenu(ctrl, includePaneReset: !isAdvanced),
+                      if (isAdvanced)
+                        Tooltip(
+                          message: ctrl.isWebViewImageMode
+                              ? '全画面を Nano Banana 2.1 (画像生成) の初期画面へ移動'
+                              : '全画面をテキストモードの初期画面へ移動',
+                          child: OutlinedButton.icon(
+                            onPressed: () => runGuardedUiAction(
+                              context,
+                              ctrl.openAllPanesToAiStudio,
+                              errorPrefix: '画面の更新に失敗しました',
+                            ),
+                            icon: const Icon(Icons.open_in_browser, size: 15),
+                            label: Text(
+                              ctrl.isWebViewImageMode
+                                  ? '全画面 画像生成'
+                                  : '全画面 テキスト',
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                          ),
+                        ),
+                    ],
+                    if (isAdvanced &&
+                        (ctrl.mode == WorkspaceMode.api ||
+                            ctrl.isWebViewImageMode))
+                      FilledButton.tonalIcon(
+                        onPressed: _openLatestSessionCompare,
+                        icon: const Icon(Icons.compare, size: 15),
+                        label: const Text('最新バッチを精査'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
-          ),
-          if (ctrl.lastGlobalNotice != null)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              color: theme.colorScheme.secondaryContainer,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      ctrl.lastGlobalNotice!,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSecondaryContainer,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '閉じる',
-                    iconSize: 16,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    icon: Icon(
-                      Icons.close,
+            if (ctrl.lastGlobalNotice != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
+                color: theme.colorScheme.secondaryContainer,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline,
+                      size: 15,
                       color: theme.colorScheme.onSecondaryContainer,
                     ),
-                    onPressed: ctrl.clearGlobalNotice,
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        ctrl.lastGlobalNotice!,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSecondaryContainer,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '閉じる',
+                      iconSize: 16,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 28,
+                        minHeight: 28,
+                      ),
+                      icon: Icon(
+                        Icons.close,
+                        color: theme.colorScheme.onSecondaryContainer,
+                      ),
+                      onPressed: ctrl.clearGlobalNotice,
+                    ),
+                  ],
+                ),
               ),
+            Expanded(
+              child: ctrl.mode == WorkspaceMode.api
+                  ? ApiPaneGrid(
+                      controller: ctrl,
+                      promptController: _promptController,
+                      onInspectSession: _openSessionCompare,
+                    )
+                  : _buildWebviewArea(isCompactWidth),
             ),
-          Expanded(
-            child: ctrl.mode == WorkspaceMode.api
-                ? ApiPaneGrid(
-                    controller: ctrl,
-                    promptController: _promptController,
-                    onInspectSession: _openSessionCompare,
-                  )
-                : _buildWebviewArea(isCompactWidth),
-          ),
-          MasterPromptBar(
-            controller: ctrl,
-            promptController: _promptController,
-            onOpenSettings: widget.onOpenSettings,
-          ),
-        ],
-      ),
+            MasterPromptBar(
+              controller: ctrl,
+              promptController: _promptController,
+              onOpenSettings: widget.onOpenSettings,
+            ),
+          ],
+        );
+      },
     );
   }
 
-  Widget _buildAccountMenu(WorkspaceController ctrl) {
+  Widget _buildAccountMenu(
+    WorkspaceController ctrl, {
+    required bool includePaneReset,
+  }) {
     final isDual = ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
     final acc1 = ctrl.settings.accountLabel(0);
     final acc2 = ctrl.settings.accountLabel(1);
 
     return PopupMenuButton<String>(
-      tooltip: 'アカウントログイン・ログアウト管理',
+      tooltip: includePaneReset ? 'アカウント・画面操作' : 'アカウントログイン・ログアウト管理',
       onSelected: (value) {
         final Future<void> Function() action;
         switch (value) {
+          case 'reset_all':
+            action = ctrl.openAllPanesToAiStudio;
           case 'login_0':
             action = () => ctrl.openAccountLogin(0);
           case 'reload_0':
@@ -274,6 +329,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         runGuardedUiAction(context, action, errorPrefix: 'アカウント操作に失敗しました');
       },
       itemBuilder: (context) => [
+        if (includePaneReset) ...[
+          PopupMenuItem(
+            value: 'reset_all',
+            child: Text(
+              ctrl.isWebViewImageMode
+                  ? '全画面を画像生成の初期画面へ移動'
+                  : '全画面をテキストの初期画面へ移動',
+            ),
+          ),
+          const PopupMenuDivider(),
+        ],
         PopupMenuItem(value: 'login_0', child: Text('$acc1: ログイン / アカウント切替')),
         PopupMenuItem(value: 'reload_0', child: Text('$acc1: AI Studio へ更新')),
         PopupMenuItem(
@@ -305,10 +371,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         child: IgnorePointer(
           child: OutlinedButton.icon(
             onPressed: () {},
-            icon: const Icon(Icons.manage_accounts_outlined, size: 16),
-            label: const Text('アカウント管理'),
+            icon: Icon(
+              isDual ? Icons.people_outline : Icons.manage_accounts_outlined,
+              size: 15,
+            ),
+            label: Text(isDual ? 'アカウント (2)' : 'アカウント'),
             style: OutlinedButton.styleFrom(
               visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
           ),
         ),

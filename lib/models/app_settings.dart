@@ -453,6 +453,7 @@ class AppSettings {
     this.account2Label = 'アカウント2',
     this.broadcastStaggerEnabled = false,
     this.broadcastStaggerIntervalMs = defaultBroadcastStaggerIntervalMs,
+    this.advancedMode = false,
   });
 
   final WorkspaceMode defaultMode;
@@ -474,6 +475,7 @@ class AppSettings {
   final String account2Label;
   final bool broadcastStaggerEnabled;
   final int broadcastStaggerIntervalMs;
+  final bool advancedMode;
 
   String get effectiveApiModelId {
     final custom = normalizeModelId(customApiModelId);
@@ -523,6 +525,7 @@ class AppSettings {
     String? account2Label,
     bool? broadcastStaggerEnabled,
     int? broadcastStaggerIntervalMs,
+    bool? advancedMode,
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
@@ -549,6 +552,7 @@ class AppSettings {
       broadcastStaggerIntervalMs: normalizeBroadcastStaggerIntervalMs(
         broadcastStaggerIntervalMs ?? this.broadcastStaggerIntervalMs,
       ),
+      advancedMode: advancedMode ?? this.advancedMode,
     );
   }
 
@@ -574,11 +578,12 @@ class AppSettings {
         account1Label == other.account1Label &&
         account2Label == other.account2Label &&
         broadcastStaggerEnabled == other.broadcastStaggerEnabled &&
-        broadcastStaggerIntervalMs == other.broadcastStaggerIntervalMs;
+        broadcastStaggerIntervalMs == other.broadcastStaggerIntervalMs &&
+        advancedMode == other.advancedMode;
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     defaultMode,
     defaultWebViewContentMode,
     defaultLayout,
@@ -598,5 +603,6 @@ class AppSettings {
     account2Label,
     broadcastStaggerEnabled,
     broadcastStaggerIntervalMs,
-  );
+    advancedMode,
+  ]);
 }

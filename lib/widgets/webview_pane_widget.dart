@@ -129,44 +129,42 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
-                Tooltip(
-                  message: isDualAccount
-                      ? '$accountLabel（クリックでアカウント1/2を切替）'
-                      : '$accountLabel（1アカウント共有モード）',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: isDualAccount
-                        ? () => runGuardedUiAction(
-                            context,
-                            () => ctrl.togglePaneAccount(widget.paneIndex),
-                            errorPrefix: 'アカウント切替に失敗しました',
-                          )
-                        : null,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
+                if (isDualAccount) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: '$accountLabel（クリックでアカウント1/2を切替）',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => runGuardedUiAction(
+                        context,
+                        () => ctrl.togglePaneAccount(widget.paneIndex),
+                        errorPrefix: 'アカウント切替に失敗しました',
                       ),
-                      decoration: BoxDecoration(
-                        color: badgeBg,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 88),
-                        child: Text(
-                          accountLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: badgeFg,
-                            fontWeight: FontWeight.w600,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 88),
+                          child: Text(
+                            accountLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: badgeFg,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
+                ],
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
@@ -205,7 +203,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     errorPrefix: 'ページの移動に失敗しました',
                   ),
                 ),
-                if (ctrl.isWebViewImageMode)
+                if (ctrl.isWebViewImageMode && ctrl.isAdvancedMode)
                   IconButton(
                     tooltip: 'この画面の画像をライブラリへ回収',
                     padding: EdgeInsets.zero,

@@ -101,8 +101,49 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('AI Studio Multiple Builder'),
+        title: const Text(
+          'AI Studio Multiple Builder',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
         centerTitle: false,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(
+            height: 1,
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+        ),
+        actions: [
+          ListenableBuilder(
+            listenable: widget.controller,
+            builder: (context, _) {
+              if (!widget.controller.isAdvancedMode) {
+                return const SizedBox.shrink();
+              }
+              final scheme = Theme.of(context).colorScheme;
+              return Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: ActionChip(
+                  avatar: Icon(Icons.tune, size: 14, color: scheme.primary),
+                  label: Text(
+                    'アドバンス',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  side: BorderSide(color: scheme.primary.withValues(alpha: 0.4)),
+                  backgroundColor: scheme.primaryContainer.withValues(
+                    alpha: 0.45,
+                  ),
+                  tooltip: '設定でアドバンスモードを変更',
+                  onPressed: () => setState(() => _selectedTab = 2),
+                ),
+              );
+            },
+          ),
+        ],
       ),
       body: Row(
         children: [

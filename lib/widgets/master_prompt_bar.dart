@@ -98,11 +98,24 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final ctrl = widget.controller;
     final theme = Theme.of(context);
     final isApi = ctrl.mode == WorkspaceMode.api;
+    final isAdvanced = ctrl.isAdvancedMode;
     final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
 
-    return Material(
-      elevation: 4,
-      color: theme.colorScheme.surfaceContainerLow,
+    final showTargetChips = ctrl.layout.count > 1;
+    final showCompactStaggerNotice =
+        !isAdvanced && ctrl.settings.broadcastStaggerEnabled;
+    final showControlsRow =
+        showTargetChips || isApi || isAdvanced || showCompactStaggerNotice;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        border: Border(
+          top: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+      ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
         child: Column(
@@ -179,7 +192,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                               errorBuilder: (_, _, _) => Container(
                                 width: 56,
                                 height: 56,
-                                color: theme.colorScheme.surfaceContainerHighest,
+                                color:
+                                    theme.colorScheme.surfaceContainerHighest,
                                 child: const Icon(Icons.broken_image, size: 20),
                               ),
                             ),
@@ -207,171 +221,222 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                 ),
               ),
             if (ctrl.referenceImages.isNotEmpty) const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text('送信対象:', style: theme.textTheme.labelMedium),
-                for (var i = 0; i < ctrl.layout.count; i++)
-                  FilterChip(
-                    label: Text(
-                      !isApi &&
-                              ctrl.settings.webViewAccountMode ==
-                                  WebViewAccountMode.dual
-                          ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
-                          : '画面${i + 1}',
-                    ),
-                    selected: ctrl.targetPanes[i],
-                    onSelected: (_) => ctrl.toggleTargetPane(i),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                if (isApi) ...[
-                  const SizedBox(width: 6),
-                  DropdownButton<String>(
-                    value: AppSettings.supportedAspectRatios.contains(
-                          ctrl.settings.aspectRatio,
-                        )
-                        ? ctrl.settings.aspectRatio
-                        : '1:1',
-                    isDense: true,
-                    underline: const SizedBox.shrink(),
-                    items: AppSettings.supportedAspectRatios
-                        .map(
-                          (r) =>
-                              DropdownMenuItem(value: r, child: Text('比率 $r')),
-                        )
-                        .toList(),
-                    onChanged: (value) {
-                      if (value != null) {
-                        runGuardedUiAction(
-                          context,
-                          () => ctrl.updateSettings(
-                            ctrl.settings.copyWith(aspectRatio: value),
-                          ),
-                          errorPrefix: 'アスペクト比の変更に失敗しました',
-                        );
-                      }
-                    },
-                  ),
-                  Chip(
-                    avatar: const Icon(Icons.memory, size: 15),
-                    label: Text(
-                      ctrl.settings.effectiveApiModelId,
-                      style: theme.textTheme.labelSmall,
-                    ),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ] else ...[
-                  FilterChip(
-                    label: const Text('自動送信'),
-                    selected: _autoSubmitWebview,
-                    onSelected: (v) => setState(() => _autoSubmitWebview = v),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  if (ctrl.isWebViewImageMode) ...[
-                    OutlinedButton.icon(
-                      onPressed: () => runGuardedUiAction(
-                        context,
-                        ctrl.manualCaptureFromVisiblePanes,
-                        errorPrefix: '画像回収に失敗しました',
-                      ),
-                      icon: const Icon(Icons.photo_camera_back, size: 16),
-                      label: const Text('画像回収'),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
+            if (showControlsRow) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (showTargetChips) ...[
+                    Text(
+                      '送信対象',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    Chip(
-                      avatar: const Icon(Icons.auto_awesome, size: 15),
-                      label: Text(
-                        _webViewImageModelBadgeLabel(
-                          ctrl.settings.aiStudioImageUrl,
+                    for (var i = 0; i < ctrl.layout.count; i++)
+                      FilterChip(
+                        showCheckmark: false,
+                        label: Text(
+                          !isApi &&
+                                  ctrl.settings.webViewAccountMode ==
+                                      WebViewAccountMode.dual
+                              ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
+                              : '画面${i + 1}',
                         ),
-                        style: theme.textTheme.labelSmall,
+                        selected: ctrl.targetPanes[i],
+                        onSelected: (_) => ctrl.toggleTargetPane(i),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
+                  ],
+                  if (isApi) ...[
+                    DropdownButton<String>(
+                      value: AppSettings.supportedAspectRatios.contains(
+                            ctrl.settings.aspectRatio,
+                          )
+                          ? ctrl.settings.aspectRatio
+                          : '1:1',
+                      isDense: true,
+                      underline: const SizedBox.shrink(),
+                      items: AppSettings.supportedAspectRatios
+                          .map(
+                            (r) => DropdownMenuItem(
+                              value: r,
+                              child: Text('比率 $r'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          runGuardedUiAction(
+                            context,
+                            () => ctrl.updateSettings(
+                              ctrl.settings.copyWith(aspectRatio: value),
+                            ),
+                            errorPrefix: 'アスペクト比の変更に失敗しました',
+                          );
+                        }
+                      },
+                    ),
+                    if (isAdvanced)
+                      Chip(
+                        avatar: const Icon(Icons.memory, size: 14),
+                        label: Text(
+                          ctrl.settings.effectiveApiModelId,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                  ],
+                  if (showCompactStaggerNotice)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.timer_outlined,
+                            size: 13,
+                            color: theme.colorScheme.onSecondaryContainer,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'タイムラグ ${AppSettings.formatBroadcastStaggerLabel(ctrl.settings.broadcastStaggerIntervalMs)}',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (isAdvanced && !isApi) ...[
+                    FilterChip(
+                      label: const Text('自動送信'),
+                      selected: _autoSubmitWebview,
+                      onSelected: (v) => setState(() => _autoSubmitWebview = v),
                       visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    if (ctrl.isWebViewImageMode) ...[
+                      OutlinedButton.icon(
+                        onPressed: () => runGuardedUiAction(
+                          context,
+                          ctrl.manualCaptureFromVisiblePanes,
+                          errorPrefix: '画像回収に失敗しました',
+                        ),
+                        icon: const Icon(Icons.photo_camera_back, size: 15),
+                        label: const Text('画像回収'),
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                      Chip(
+                        avatar: const Icon(Icons.auto_awesome, size: 14),
+                        label: Text(
+                          _webViewImageModelBadgeLabel(
+                            ctrl.settings.aiStudioImageUrl,
+                          ),
+                          style: theme.textTheme.labelSmall,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ],
+                  ],
+                  if (isAdvanced) ...[
+                    Tooltip(
+                      message: 'エラー・レート制限対策として画面ごとに待機時間を空けて一斉送信します',
+                      child: FilterChip(
+                        avatar: const Icon(Icons.timer_outlined, size: 15),
+                        label: const Text('タイムラグ'),
+                        selected: ctrl.settings.broadcastStaggerEnabled,
+                        onSelected: ctrl.isBroadcasting
+                            ? null
+                            : (v) => runGuardedUiAction(
+                                context,
+                                () => ctrl.setBroadcastStagger(enabled: v),
+                                errorPrefix: 'タイムラグ設定の変更に失敗しました',
+                              ),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                    PopupMenuButton<int>(
+                      tooltip: 'タイムラグ間隔を選択（選択すると自動で有効になります）',
+                      enabled: !ctrl.isBroadcasting,
+                      initialValue: ctrl.settings.broadcastStaggerIntervalMs,
+                      onSelected: (ms) => runGuardedUiAction(
+                        context,
+                        () => ctrl.setBroadcastStagger(
+                          enabled: true,
+                          intervalMs: ms,
+                        ),
+                        errorPrefix: 'タイムラグ設定の変更に失敗しました',
+                      ),
+                      itemBuilder: (context) => [
+                        for (final ms in AppSettings.broadcastStaggerPresetsMs)
+                          PopupMenuItem<int>(
+                            value: ms,
+                            child: Row(
+                              children: [
+                                if (ctrl.settings.broadcastStaggerIntervalMs ==
+                                    ms)
+                                  const Icon(Icons.check, size: 16)
+                                else
+                                  const SizedBox(width: 16),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '${AppSettings.formatBroadcastStaggerLabel(ms)} 間隔',
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                      child: Focus(
+                        canRequestFocus: false,
+                        descendantsAreFocusable: false,
+                        child: IgnorePointer(
+                          child: OutlinedButton(
+                            onPressed: ctrl.isBroadcasting ? null : () {},
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  AppSettings.formatBroadcastStaggerLabel(
+                                    ctrl.settings.broadcastStaggerIntervalMs,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                const Icon(Icons.arrow_drop_down, size: 16),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ],
-                Tooltip(
-                  message: 'エラー・レート制限対策として画面ごとに待機時間を空けて一斉送信します',
-                  child: FilterChip(
-                    avatar: const Icon(Icons.timer_outlined, size: 15),
-                    label: const Text('タイムラグ'),
-                    selected: ctrl.settings.broadcastStaggerEnabled,
-                    onSelected: ctrl.isBroadcasting
-                        ? null
-                        : (v) => runGuardedUiAction(
-                            context,
-                            () => ctrl.setBroadcastStagger(enabled: v),
-                            errorPrefix: 'タイムラグ設定の変更に失敗しました',
-                          ),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ),
-                PopupMenuButton<int>(
-                  tooltip: 'タイムラグ間隔を選択（選択すると自動で有効になります）',
-                  enabled: !ctrl.isBroadcasting,
-                  initialValue: ctrl.settings.broadcastStaggerIntervalMs,
-                  onSelected: (ms) => runGuardedUiAction(
-                    context,
-                    () => ctrl.setBroadcastStagger(
-                      enabled: true,
-                      intervalMs: ms,
-                    ),
-                    errorPrefix: 'タイムラグ設定の変更に失敗しました',
-                  ),
-                  itemBuilder: (context) => [
-                    for (final ms in AppSettings.broadcastStaggerPresetsMs)
-                      PopupMenuItem<int>(
-                        value: ms,
-                        child: Row(
-                          children: [
-                            if (ctrl.settings.broadcastStaggerIntervalMs == ms)
-                              const Icon(Icons.check, size: 16)
-                            else
-                              const SizedBox(width: 16),
-                            const SizedBox(width: 8),
-                            Text(
-                              '${AppSettings.formatBroadcastStaggerLabel(ms)} 間隔',
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                  child: Focus(
-                    canRequestFocus: false,
-                    descendantsAreFocusable: false,
-                    child: IgnorePointer(
-                      child: OutlinedButton(
-                        onPressed: ctrl.isBroadcasting ? null : () {},
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              AppSettings.formatBroadcastStaggerLabel(
-                                ctrl.settings.broadcastStaggerIntervalMs,
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            const Icon(Icons.arrow_drop_down, size: 16),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
+              ),
+              const SizedBox(height: 8),
+            ],
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
@@ -394,12 +459,18 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     maxLines: 3,
                     textInputAction: TextInputAction.newline,
                     decoration: InputDecoration(
+                      filled: true,
+                      fillColor: theme.colorScheme.surface,
                       hintText: isApi
-                          ? '全選択ペインに同時生成するプロンプトを入力（有料 Gemini API）...'
+                          ? '選択ペインに並列生成するプロンプトを入力...'
                           : (ctrl.isWebViewImageMode
-                                ? '全選択 AI Studio (画像生成) 画面に同時注入するプロンプトを入力...'
-                                : '全選択 AI Studio (テキスト) 画面に同時注入するプロンプトを入力...'),
+                                ? 'AI Studio (画像生成) に一斉送信するプロンプトを入力...'
+                                : 'AI Studio (テキスト) に一斉送信するプロンプトを入力...'),
                       isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),

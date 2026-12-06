@@ -281,6 +281,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            Text('表示・操作モード', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(
+                    Icons.tune,
+                    color: settings.advancedMode
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                  title: const Text('アドバンスモード'),
+                  subtitle: const Text(
+                    '有効にすると、メイン画面に「最新バッチを精査」「画像回収」「自動送信」「タイムラグ」「モデル表示」「2アカウント切替・全画面リセット」などの詳細コントロールを表示します。',
+                  ),
+                  value: settings.advancedMode,
+                  onChanged: (v) => runGuardedUiAction(
+                    context,
+                    () => ctrl.setAdvancedMode(v),
+                    errorPrefix: 'アドバンスモードの更新に失敗しました',
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
             Text('有料 Gemini API モード設定', style: theme.textTheme.titleLarge),
             const SizedBox(height: 8),
             Card(

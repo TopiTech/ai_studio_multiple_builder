@@ -2048,6 +2048,13 @@ void main() {
         );
         await tester.pump();
 
+        // Default (non-advanced) mode hides inline stagger controls to keep bar clean.
+        expect(find.text('タイムラグ'), findsNothing);
+
+        // Enabling advanced mode exposes stagger toggle and interval picker.
+        await tester.runAsync(() => controller.setAdvancedMode(true));
+        await tester.pump();
+
         expect(find.text('タイムラグ'), findsOneWidget);
         expect(find.text('2秒'), findsOneWidget);
 
@@ -2071,6 +2078,12 @@ void main() {
         );
         await tester.pump();
 
+        await tester.scrollUntilVisible(
+          find.text('一斉送信にタイムラグを入れる'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
         expect(find.text('一斉送信にタイムラグを入れる'), findsOneWidget);
         await tester.ensureVisible(find.text('5秒'));
         await tester.pumpAndSettle();
@@ -2790,6 +2803,15 @@ void main() {
         );
         await tester.pump();
 
+        // Default (non-advanced) mode hides advanced controls in both text & image modes.
+        expect(find.text('自動送信'), findsNothing);
+        expect(find.text('画像回収'), findsNothing);
+        expect(find.text('Nano Banana 2.1'), findsNothing);
+
+        // Enabling advanced mode reveals text/image mode controls.
+        await tester.runAsync(() => controller.setAdvancedMode(true));
+        await tester.pump();
+
         // Text mode hides image capture button & Nano Banana 2.1 badge.
         expect(find.text('自動送信'), findsOneWidget);
         expect(find.text('画像回収'), findsNothing);
@@ -3486,6 +3508,84 @@ void main() {
       );
       await tester.pump();
       expect(find.text('cyberpunk'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('Advanced mode persists and gates advanced workspace controls', (tester) async {
+      final service = SettingsService();
+      final initial = await tester.runAsync(() => service.load());
+      expect(initial!.advancedMode, isFalse);
+
+      await tester.runAsync(
+        () => service.save(initial.copyWith(advancedMode: true)),
+      );
+      final reloaded = await tester.runAsync(() => service.load());
+      expect(reloaded!.advancedMode, isTrue);
+
+      await tester.runAsync(
+        () => service.save(initial.copyWith(advancedMode: false)),
+      );
+
+      final controller = WorkspaceController(
+        settingsService: service,
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await tester.runAsync(() async {
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WorkspaceScreen(
+              controller: controller,
+              onOpenSettings: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Default mode hides 最新バッチを精査 and model badge.
+      expect(find.text('最新バッチを精査'), findsNothing);
+      expect(find.text(controller.settings.effectiveApiModelId), findsNothing);
+
+      // Toggle Advanced Mode ON via SettingsScreen.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SettingsScreen(controller: controller)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('アドバンスモード'), findsOneWidget);
+      await tester.tap(find.text('アドバンスモード'));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+      expect(controller.isAdvancedMode, isTrue);
+
+      // WorkspaceScreen now displays 最新バッチを精査 and model badge.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WorkspaceScreen(
+              controller: controller,
+              onOpenSettings: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('最新バッチを精査'), findsOneWidget);
+      expect(find.text(controller.settings.effectiveApiModelId), findsOneWidget);
+
       await tester.pumpWidget(const SizedBox.shrink());
     });
   });

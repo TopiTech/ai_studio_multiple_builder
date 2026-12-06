@@ -33,22 +33,40 @@ class AiStudioMultipleBuilderApp extends StatelessWidget {
 
   final WorkspaceController controller;
 
+  ThemeData _buildTheme(Brightness brightness, Color seedColor) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: seedColor,
+      brightness: brightness,
+    );
+    return ThemeData(
+      colorScheme: scheme,
+      useMaterial3: true,
+      appBarTheme: AppBarTheme(
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        backgroundColor: scheme.surface,
+        foregroundColor: scheme.onSurface,
+        toolbarHeight: 48,
+      ),
+      cardTheme: CardThemeData(
+        elevation: 0,
+        color: scheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'AI Studio Multiple Builder',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.system,
-      theme: ThemeData(
-        colorSchemeSeed: const Color(0xFF1A73E8),
-        useMaterial3: true,
-        brightness: Brightness.light,
-      ),
-      darkTheme: ThemeData(
-        colorSchemeSeed: const Color(0xFF8AB4F8),
-        useMaterial3: true,
-        brightness: Brightness.dark,
-      ),
+      theme: _buildTheme(Brightness.light, const Color(0xFF1A73E8)),
+      darkTheme: _buildTheme(Brightness.dark, const Color(0xFF8AB4F8)),
       home: HomeScreen(controller: controller),
     );
   }

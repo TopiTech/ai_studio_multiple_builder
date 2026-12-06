@@ -25,6 +25,7 @@ class SettingsService {
   static const _kAccount2Label = 'account2_label';
   static const _kBroadcastStaggerEnabled = 'broadcast_stagger_enabled';
   static const _kBroadcastStaggerIntervalMs = 'broadcast_stagger_interval_ms';
+  static const _kAdvancedMode = 'advanced_mode';
 
   List<int> _parsePaneAssignments(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
@@ -122,6 +123,7 @@ class SettingsService {
         _safeGetInt(prefs, _kBroadcastStaggerIntervalMs) ??
             AppSettings.defaultBroadcastStaggerIntervalMs,
       ),
+      advancedMode: _safeGetBool(prefs, _kAdvancedMode) ?? false,
     );
   }
 
@@ -181,6 +183,7 @@ class SettingsService {
           settings.broadcastStaggerIntervalMs,
         ),
       ),
+      prefs.setBool(_kAdvancedMode, settings.advancedMode),
     ]);
   }
 }
