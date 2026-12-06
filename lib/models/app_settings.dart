@@ -43,10 +43,10 @@ enum UserAgentPreset {
       UserAgentPreset.systemDefault => null,
       UserAgentPreset.desktopChrome =>
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
       UserAgentPreset.androidChrome =>
         'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+            '(KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36',
       UserAgentPreset.custom =>
         customUserAgent.trim().isEmpty ? null : customUserAgent.trim(),
     };

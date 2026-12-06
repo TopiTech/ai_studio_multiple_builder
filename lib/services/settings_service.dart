@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_settings.dart';
@@ -42,6 +45,10 @@ class SettingsService {
       }
     }
 
+    final defaultUaPreset = (!kIsWeb && Platform.isWindows)
+        ? UserAgentPreset.systemDefault
+        : UserAgentPreset.desktopChrome;
+
     return AppSettings(
       defaultMode: WorkspaceMode.values.firstWhere(
         (e) => e.name == prefs.getString(_kDefaultMode),
@@ -60,7 +67,7 @@ class SettingsService {
       aspectRatio: prefs.getString(_kAspectRatio) ?? '1:1',
       userAgentPreset: UserAgentPreset.values.firstWhere(
         (e) => e.name == prefs.getString(_kUserAgentPreset),
-        orElse: () => UserAgentPreset.desktopChrome,
+        orElse: () => defaultUaPreset,
       ),
       customUserAgent: prefs.getString(_kCustomUserAgent) ?? '',
       autoCaptureWebviewImages: prefs.getBool(_kAutoCapture) ?? true,

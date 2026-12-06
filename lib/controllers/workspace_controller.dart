@@ -54,6 +54,18 @@ class PaneRuntimeState {
   }
 }
 
+class _PendingWebviewSession {
+  const _PendingWebviewSession({
+    required this.prompt,
+    required this.referenceImagePaths,
+    required this.aspectRatio,
+  });
+
+  final String prompt;
+  final List<String> referenceImagePaths;
+  final String aspectRatio;
+}
+
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController({
     required SettingsService settingsService,
@@ -129,6 +141,7 @@ class WorkspaceController extends ChangeNotifier {
   String? _activeWebviewSessionId;
   String? get activeWebviewSessionId => _activeWebviewSessionId;
   Future<String>? _pendingWebviewSessionFuture;
+  _PendingWebviewSession? _pendingWebviewSession;
 
   String? _lastGlobalNotice;
   String? get lastGlobalNotice => _lastGlobalNotice;
@@ -612,15 +625,21 @@ class WorkspaceController extends ChangeNotifier {
     final pending = _pendingWebviewSessionFuture;
     if (pending != null) return pending;
 
+    final pendingMeta = _pendingWebviewSession;
     final future = () async {
       final session = await _libraryRepository.createSession(
-        prompt: '(WebView 自動キャプチャ)',
-        referenceImagePaths: _referenceImages.map((e) => e.filePath).toList(),
+        prompt: (pendingMeta != null && pendingMeta.prompt.isNotEmpty)
+            ? pendingMeta.prompt
+            : '(WebView 自動キャプチャ)',
+        referenceImagePaths:
+            pendingMeta?.referenceImagePaths ??
+            _referenceImages.map((e) => e.filePath).toList(),
         sourceMode: WorkspaceMode.webview,
         modelId: 'ai-studio-web',
-        aspectRatio: _settings.aspectRatio,
+        aspectRatio: pendingMeta?.aspectRatio ?? _settings.aspectRatio,
       );
       _activeWebviewSessionId = session.id;
+      _pendingWebviewSession = null;
       _sessionsById[session.id] = session;
       return session.id;
     }();
@@ -721,6 +740,31 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  static Map<int, int> computeWebviewExtraSubmitDelays({
+    required List<int> targets,
+    required int Function(int paneIndex) accountForPane,
+    int sameAccountGapMs = 1500,
+    int crossPaneGapMs = 350,
+  }) {
+    final result = <int, int>{};
+    if (targets.length <= 1) {
+      for (final pane in targets) {
+        result[pane] = 0;
+      }
+      return result;
+    }
+    final accountUseCounts = <int, int>{};
+    for (var order = 0; order < targets.length; order++) {
+      final paneIndex = targets[order];
+      final accountIndex = accountForPane(paneIndex);
+      final sameAccountOrder = accountUseCounts[accountIndex] ?? 0;
+      accountUseCounts[accountIndex] = sameAccountOrder + 1;
+      result[paneIndex] =
+          sameAccountOrder * sameAccountGapMs + order * crossPaneGapMs;
+    }
+    return result;
+  }
+
   Future<void> _broadcastToWebviews({
     required String prompt,
     required List<int> targets,
@@ -741,22 +785,21 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
 
-    final session = await _libraryRepository.createSession(
+    // Defer creating the library session until an image is actually captured,
+    // so text-only prompts or failed runs do not pollute the image library.
+    _activeWebviewSessionId = null;
+    _pendingWebviewSession = _PendingWebviewSession(
       prompt: prompt,
       referenceImagePaths: _referenceImages.map((e) => e.filePath).toList(),
-      sourceMode: WorkspaceMode.webview,
-      modelId: 'ai-studio-web',
       aspectRatio: _settings.aspectRatio,
     );
-    _activeWebviewSessionId = session.id;
-    _sessionsById[session.id] = session;
 
-    final functionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
-      prompt: prompt,
-      referenceFiles: refPayloads,
-      selectors: _settings.selectorConfig,
-      autoSubmit: autoSubmit,
-    );
+    final extraSubmitDelays = autoSubmit
+        ? computeWebviewExtraSubmitDelays(
+            targets: targets,
+            accountForPane: accountIndexForPane,
+          )
+        : {for (final pane in targets) pane: 0};
 
     var successCount = 0;
     await Future.wait(
@@ -770,6 +813,13 @@ class WorkspaceController extends ChangeNotifier {
         }
         try {
           await installObserverOnPane(paneIndex);
+          final functionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
+            prompt: prompt,
+            referenceFiles: refPayloads,
+            selectors: _settings.selectorConfig,
+            autoSubmit: autoSubmit,
+            extraSubmitDelayMs: extraSubmitDelays[paneIndex] ?? 0,
+          );
           final asyncResult = await controller
               .callAsyncJavaScript(functionBody: functionBody)
               .timeout(const Duration(seconds: 30));
@@ -826,14 +876,26 @@ class WorkspaceController extends ChangeNotifier {
     required List<int> targets,
   }) async {
     final modelId = _settings.effectiveApiModelId;
-    final session = await _libraryRepository.createSession(
-      prompt: prompt,
-      referenceImagePaths: _referenceImages.map((e) => e.filePath).toList(),
-      sourceMode: WorkspaceMode.api,
-      modelId: modelId,
-      aspectRatio: _settings.aspectRatio,
-    );
-    _sessionsById[session.id] = session;
+    final referencePaths = _referenceImages.map((e) => e.filePath).toList();
+    final aspectRatio = _settings.aspectRatio;
+    GenerationSession? createdSession;
+    Future<GenerationSession>? creatingSession;
+
+    Future<GenerationSession> ensureApiSession() {
+      if (createdSession != null) return Future.value(createdSession);
+      return creatingSession ??= () async {
+        final session = await _libraryRepository.createSession(
+          prompt: prompt,
+          referenceImagePaths: referencePaths,
+          sourceMode: WorkspaceMode.api,
+          modelId: modelId,
+          aspectRatio: aspectRatio,
+        );
+        createdSession = session;
+        _sessionsById[session.id] = session;
+        return session;
+      }();
+    }
 
     for (final paneIndex in targets) {
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -852,10 +914,11 @@ class WorkspaceController extends ChangeNotifier {
         modelId: modelId,
         prompt: prompt,
         referenceImages: List.of(_referenceImages),
-        aspectRatio: _settings.aspectRatio,
+        aspectRatio: aspectRatio,
         onPaneCompleted: (result) async {
           if (result.isSuccess && result.imageBytes != null) {
             try {
+              final session = await ensureApiSession();
               final record = await _libraryRepository.saveImageBytes(
                 sessionId: session.id,
                 paneIndex: result.paneIndex,
@@ -883,6 +946,7 @@ class WorkspaceController extends ChangeNotifier {
                     lastStatusMessage: '保存エラー',
                   );
             }
+            await refreshLibrary();
           } else {
             _paneStates[result.paneIndex] = _paneStates[result.paneIndex]
                 .copyWith(
@@ -890,8 +954,8 @@ class WorkspaceController extends ChangeNotifier {
                   apiError: result.errorMessage ?? '不明なエラー',
                   lastStatusMessage: 'エラー',
                 );
+            _safeNotifyListeners();
           }
-          await refreshLibrary();
         },
       );
     } finally {
@@ -949,8 +1013,9 @@ class WorkspaceController extends ChangeNotifier {
         modeFilter: _libraryModeFilter,
         statusFilter: _libraryStatusFilter,
         favoritesOnly: _libraryFavoritesOnly,
+        onlyWithImages: true,
       ),
-      _libraryRepository.getLatestSession(),
+      _libraryRepository.getLatestSession(onlyWithImages: true),
     ]);
     if (seq != _libraryRefreshSeq || _isDisposed) return;
 

@@ -250,7 +250,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 DropdownButtonFormField<UserAgentPreset>(
                   initialValue: settings.userAgentPreset,
                   decoration: const InputDecoration(
-                    labelText: 'User-Agent プリセット（Google ログイン対策）',
+                    labelText: 'User-Agent プリセット（Google ログイン・権限エラー対策）',
+                    helperText:
+                        'Windows 版では「デフォルト」を推奨（UA と Client Hints の不整合による権限エラーを防止）',
+                    helperMaxLines: 2,
                     border: OutlineInputBorder(),
                   ),
                   items: UserAgentPreset.values

@@ -16,12 +16,14 @@ class AiStudioJsBridge {
     required List<Map<String, String>> referenceFiles,
     required SelectorConfig selectors,
     required bool autoSubmit,
+    int extraSubmitDelayMs = 0,
   }) {
     final payloadJson = _encodeJsonForJs({
       'prompt': prompt,
       'files': referenceFiles,
       'selectors': selectors.toJson(),
       'autoSubmit': autoSubmit,
+      'extraSubmitDelayMs': extraSubmitDelayMs < 0 ? 0 : extraSubmitDelayMs,
     });
 
     return '''
@@ -119,7 +121,8 @@ try {
 
   // 3. 送信ボタンのクリック
   if (payload.autoSubmit) {
-    await new Promise((r) => setTimeout(r, sel.submitDelayMs || 650));
+    const delayMs = (sel.submitDelayMs || 650) + (payload.extraSubmitDelayMs || 0);
+    await new Promise((r) => setTimeout(r, delayMs));
     const submitBtn = findFirst(sel.submitButtonSelectors);
     if (submitBtn && !submitBtn.disabled) {
       submitBtn.click();
@@ -152,12 +155,14 @@ return JSON.stringify(report);
     required List<Map<String, String>> referenceFiles,
     required SelectorConfig selectors,
     required bool autoSubmit,
+    int extraSubmitDelayMs = 0,
   }) {
     final body = buildBroadcastFunctionBody(
       prompt: prompt,
       referenceFiles: referenceFiles,
       selectors: selectors,
       autoSubmit: autoSubmit,
+      extraSubmitDelayMs: extraSubmitDelayMs,
     );
     return '(async function() {\n$body\n})();\n';
   }

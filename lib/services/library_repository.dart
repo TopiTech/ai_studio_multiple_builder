@@ -224,6 +224,7 @@ class LibraryRepository {
     WorkspaceMode? modeFilter,
     ReviewStatus? statusFilter,
     bool favoritesOnly = false,
+    bool onlyWithImages = false,
   }) async {
     final db = await _getDb();
     final whereParts = <String>[];
@@ -236,6 +237,11 @@ class LibraryRepository {
     if (modeFilter != null) {
       whereParts.add('source_mode = ?');
       whereArgs.add(modeFilter.name);
+    }
+    if (onlyWithImages) {
+      whereParts.add(
+        'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)',
+      );
     }
 
     final sessionRows = await db.query(
@@ -282,10 +288,15 @@ class LibraryRepository {
     );
   }
 
-  Future<GenerationSession?> getLatestSession() async {
+  Future<GenerationSession?> getLatestSession({
+    bool onlyWithImages = false,
+  }) async {
     final db = await _getDb();
     final rows = await db.query(
       'sessions',
+      where: onlyWithImages
+          ? 'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)'
+          : null,
       orderBy: 'created_at DESC',
       limit: 1,
     );

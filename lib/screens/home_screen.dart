@@ -51,7 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: const Icon(Icons.photo_library_outlined),
             ),
             selectedIcon: const Icon(Icons.photo_library),
-            label: '精査ライブラリ',
+            label: '画像ライブラリ',
           ),
           const NavigationDestination(
             icon: Icon(Icons.settings_outlined),
@@ -86,7 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: const Icon(Icons.photo_library_outlined),
                       ),
                       selectedIcon: const Icon(Icons.photo_library),
-                      label: const Text('精査ライブラリ'),
+                      label: const Text('画像ライブラリ'),
                     ),
                     const NavigationRailDestination(
                       icon: Icon(Icons.settings_outlined),

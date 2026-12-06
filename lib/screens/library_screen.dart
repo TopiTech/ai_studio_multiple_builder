@@ -181,12 +181,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        '精査できる生成画像バッチがまだありません',
+                        '画像ライブラリに保存された生成画像バッチがまだありません',
                         style: theme.textTheme.titleMedium,
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'ワークスペースで4画面同時生成を実行すると、ここに自動でグループ保存されます。',
+                        'ワークスペースで画像生成を実行すると、画像ライブラリに自動でグループ保存されます。',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.outline,
                         ),

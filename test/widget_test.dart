@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
 import 'package:ai_studio_multiple_builder/models/app_settings.dart';
 import 'package:ai_studio_multiple_builder/models/generation_models.dart';
+import 'package:ai_studio_multiple_builder/screens/home_screen.dart';
 import 'package:ai_studio_multiple_builder/services/ai_studio_js_bridge.dart';
 import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
@@ -822,6 +823,14 @@ void main() {
           modelId: 'gemini-nano-banana-2.1',
           aspectRatio: '1:1',
         );
+        await repo.saveImageBytes(
+          sessionId: session.id,
+          paneIndex: 0,
+          bytes: Uint8List.fromList(List.filled(2048, 4)),
+          mimeType: 'image/png',
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-2.1',
+        );
         await controller.setLibraryFilters(searchQuery: 'other');
       });
       expect(controller.sessions, isEmpty);
@@ -837,6 +846,164 @@ void main() {
       await tester.pump();
 
       expect(find.text('Compare view prompt'), findsOneWidget);
+      controller.dispose();
+    });
+
+    test('LibraryRepository excludes empty sessions when onlyWithImages is true', () async {
+      await repo.createSession(
+        prompt: 'Text-only prompt',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.webview,
+        modelId: 'ai-studio-web',
+        aspectRatio: '1:1',
+      );
+      final withImg = await repo.createSession(
+        prompt: 'Image prompt',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.webview,
+        modelId: 'ai-studio-web',
+        aspectRatio: '1:1',
+      );
+      await repo.saveImageBytes(
+        sessionId: withImg.id,
+        paneIndex: 0,
+        bytes: Uint8List.fromList(List.filled(2048, 5)),
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.webview,
+        modelId: 'ai-studio-web',
+      );
+
+      expect((await repo.listSessions(onlyWithImages: false)).length, 2);
+      final imageOnly = await repo.listSessions(onlyWithImages: true);
+      expect(imageOnly.length, 1);
+      expect(imageOnly.first.id, withImg.id);
+
+      final latestImageOnly = await repo.getLatestSession(onlyWithImages: true);
+      expect(latestImageOnly?.id, withImg.id);
+    });
+
+    test('WorkspaceController does not create library sessions unless images are generated', () async {
+      final failingClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': 'Text only response without image'},
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(httpClient: failingClient),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+
+      // 1. WebView broadcast without any captured image creates 0 sessions.
+      await controller.broadcastPromptAndImages(prompt: '応答テスト');
+      expect(controller.sessions, isEmpty);
+      expect(controller.latestSession, isNull);
+      expect(await repo.listSessions(), isEmpty);
+
+      // 2. When a WebView image IS later captured, the session is lazily created with the prompt.
+      final imageB64 = base64Encode(Uint8List.fromList(List.filled(2048, 22)));
+      await controller.handleWebviewCapturedImage(
+        paneIndex: 0,
+        base64Data: imageB64,
+        mimeType: 'image/png',
+      );
+      expect(controller.sessions.length, 1);
+      expect(controller.sessions.first.prompt, '応答テスト');
+      expect(controller.sessions.first.images.length, 1);
+
+      // 3. API broadcast returning only text (no image) does not create a session.
+      controller.setMode(WorkspaceMode.api);
+      await controller.updateSettings(
+        controller.settings.copyWith(geminiApiKey: 'test-key'),
+      );
+      await controller.broadcastPromptAndImages(prompt: 'No image API test');
+      expect(controller.sessions.length, 1);
+      expect((await repo.listSessions()).length, 1);
+
+      controller.dispose();
+    });
+
+    test('WorkspaceController staggers WebView submit delays per account and AiStudioJsBridge embeds extraSubmitDelayMs', () {
+      expect(
+        WorkspaceController.computeWebviewExtraSubmitDelays(
+          targets: [0],
+          accountForPane: (_) => 0,
+        ),
+        {0: 0},
+      );
+
+      final singleAccDelays = WorkspaceController.computeWebviewExtraSubmitDelays(
+        targets: [0, 1, 2, 3],
+        accountForPane: (_) => 0,
+      );
+      expect(singleAccDelays[0], 0);
+      expect(singleAccDelays[1]!, greaterThan(singleAccDelays[0]!));
+      expect(singleAccDelays[2]!, greaterThan(singleAccDelays[1]!));
+      expect(singleAccDelays[3]!, greaterThan(singleAccDelays[2]!));
+
+      final dualAccDelays = WorkspaceController.computeWebviewExtraSubmitDelays(
+        targets: [0, 1, 2, 3],
+        accountForPane: (pane) => pane.isOdd ? 1 : 0,
+      );
+      // Same-account panes (0 & 2, 1 & 3) have a larger gap than cross-account (0 & 1).
+      expect(
+        dualAccDelays[2]! - dualAccDelays[0]!,
+        greaterThan(dualAccDelays[1]! - dualAccDelays[0]!),
+      );
+      expect(
+        dualAccDelays[3]! - dualAccDelays[1]!,
+        greaterThan(dualAccDelays[1]! - dualAccDelays[0]!),
+      );
+
+      final body = AiStudioJsBridge.buildBroadcastFunctionBody(
+        prompt: 'hello',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: true,
+        extraSubmitDelayMs: 1500,
+      );
+      expect(body, contains('"extraSubmitDelayMs":1500'));
+    });
+
+    testWidgets('HomeScreen displays 画像ライブラリ instead of 精査ライブラリ', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await tester.runAsync(() async {
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeScreen(controller: controller),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('画像ライブラリ'), findsOneWidget);
+      expect(find.text('精査ライブラリ'), findsNothing);
       controller.dispose();
     });
   });
