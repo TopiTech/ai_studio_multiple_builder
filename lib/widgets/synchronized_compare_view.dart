@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -219,7 +219,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     ),
                   ],
                   selected: {_viewMode},
-                  onSelectionChanged: (s) => setState(() => _viewMode = s.first),
+                  onSelectionChanged: (s) =>
+                      setState(() => _viewMode = s.first),
                 ),
                 const SizedBox(width: 8),
                 FilterChip(
@@ -353,7 +354,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       images.length,
                       (i) => DropdownMenuItem(
                         value: i,
-                        child: Text('画面 ${images[i].paneIndex + 1} (#${i + 1})'),
+                        child: Text(
+                          '画面 ${images[i].paneIndex + 1} (#${i + 1})',
+                        ),
                       ),
                     ),
                     onChanged: (v) {
@@ -368,7 +371,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       images.length,
                       (i) => DropdownMenuItem(
                         value: i,
-                        child: Text('画面 ${images[i].paneIndex + 1} (#${i + 1})'),
+                        child: Text(
+                          '画面 ${images[i].paneIndex + 1} (#${i + 1})',
+                        ),
                       ),
                     ),
                     onChanged: (v) {
@@ -413,7 +418,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               height: 44,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 itemCount: images.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 8),
                 itemBuilder: (_, i) => ChoiceChip(
@@ -564,10 +572,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 child: Image.file(
                   File(record.filePath),
                   fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => const Icon(
-                    Icons.broken_image,
-                    size: 40,
-                  ),
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.broken_image, size: 40),
                 ),
               ),
             ),

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -143,8 +143,11 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                 webController.addJavaScriptHandler(
                   handlerName: 'onImageCaptured',
                   callback: (args) async {
-                    if (args.isEmpty || args.first is! Map) return {'ok': false};
-                    final payload = Map<String, dynamic>.from(args.first as Map);
+                    if (args.isEmpty || args.first is! Map)
+                      return {'ok': false};
+                    final payload = Map<String, dynamic>.from(
+                      args.first as Map,
+                    );
                     final base64Data = payload['base64']?.toString() ?? '';
                     final mimeType =
                         payload['mimeType']?.toString() ?? 'image/png';

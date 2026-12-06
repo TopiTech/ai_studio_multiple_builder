@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -9,10 +9,7 @@ import '../models/generation_models.dart';
 import '../widgets/synchronized_compare_view.dart';
 
 class LibraryScreen extends StatefulWidget {
-  const LibraryScreen({
-    super.key,
-    required this.controller,
-  });
+  const LibraryScreen({super.key, required this.controller});
 
   final WorkspaceController controller;
 
@@ -130,9 +127,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ChoiceChip(
                       label: const Text('有料 API'),
                       selected: ctrl.libraryModeFilter == WorkspaceMode.api,
-                      onSelected: (_) => ctrl.setLibraryFilters(
-                        modeFilter: WorkspaceMode.api,
-                      ),
+                      onSelected: (_) =>
+                          ctrl.setLibraryFilters(modeFilter: WorkspaceMode.api),
                     ),
                     const SizedBox(width: 12),
                     FilterChip(
@@ -309,8 +305,9 @@ class _SessionCard extends StatelessWidget {
                                   File(img.filePath),
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) => Container(
-                                    color:
-                                        theme.colorScheme.surfaceContainerHighest,
+                                    color: theme
+                                        .colorScheme
+                                        .surfaceContainerHighest,
                                     child: const Icon(Icons.broken_image),
                                   ),
                                 ),

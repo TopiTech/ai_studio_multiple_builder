@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
@@ -196,9 +196,7 @@ class _ApiPaneCard extends StatelessWidget {
               ],
             ),
           ),
-          Expanded(
-            child: _buildBody(context, state, record),
-          ),
+          Expanded(child: _buildBody(context, state, record)),
         ],
       ),
     );
@@ -263,9 +261,8 @@ class _ApiPaneCard extends StatelessWidget {
               child: Image.file(
                 File(record.filePath),
                 fit: BoxFit.contain,
-                errorBuilder: (_, _, _) => const Center(
-                  child: Icon(Icons.broken_image, size: 36),
-                ),
+                errorBuilder: (_, _, _) =>
+                    const Center(child: Icon(Icons.broken_image, size: 36)),
               ),
             ),
             if (record.status != ReviewStatus.unreviewed)

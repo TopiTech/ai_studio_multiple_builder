@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -37,9 +37,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   void _openLatestSessionCompare() {
     final sessions = widget.controller.sessions;
     if (sessions.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('まだ保存された画像セッションがありません。')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
       return;
     }
     Navigator.of(context).push(
@@ -176,10 +176,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
 
     if (count == 1) {
-      return Padding(
-        padding: const EdgeInsets.all(8),
-        child: panes.first,
-      );
+      return Padding(padding: const EdgeInsets.all(8), child: panes.first);
     }
 
     if (isCompactWidth && !ctrl.forceGridOnCompact) {

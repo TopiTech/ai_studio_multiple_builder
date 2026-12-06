@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
@@ -178,10 +178,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  '送信対象:',
-                  style: theme.textTheme.labelMedium,
-                ),
+                Text('送信対象:', style: theme.textTheme.labelMedium),
                 for (var i = 0; i < ctrl.layout.count; i++)
                   FilterChip(
                     label: Text('画面${i + 1}'),
@@ -199,10 +196,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     underline: const SizedBox.shrink(),
                     items: _aspectRatios
                         .map(
-                          (r) => DropdownMenuItem(
-                            value: r,
-                            child: Text('比率 $r'),
-                          ),
+                          (r) =>
+                              DropdownMenuItem(value: r, child: Text('比率 $r')),
                         )
                         .toList(),
                     onChanged: (value) {

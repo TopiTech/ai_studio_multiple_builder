@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -104,10 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               if (isWide) const VerticalDivider(width: 1),
               Expanded(
-                child: IndexedStack(
-                  index: _selectedTab,
-                  children: pages,
-                ),
+                child: IndexedStack(index: _selectedTab, children: pages),
               ),
             ],
           ),

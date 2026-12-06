@@ -1,13 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({
-    super.key,
-    required this.controller,
-  });
+  const SettingsScreen({super.key, required this.controller});
 
   final WorkspaceController controller;
 
@@ -73,9 +70,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     await widget.controller.updateSettings(updated);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('設定を保存しました。')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
   }
 
   Future<void> _testConnection() async {
@@ -142,7 +139,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  initialValue: GeminiImageModelPreset.presets.any(
+                  initialValue:
+                      GeminiImageModelPreset.presets.any(
                         (p) => p.id == settings.apiModelId,
                       )
                       ? settings.apiModelId
@@ -304,10 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 TextField(
                   controller: _selectorJsonCtrl,
                   maxLines: 12,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                  ),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
                     errorText: _selectorError,
