@@ -42,6 +42,7 @@ class GeminiApiService {
   static const int maxTotalReferenceBytes = 50 * 1024 * 1024;
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
+  static final RegExp _controlCharPattern = RegExp(r'[\r\n\x00-\x1F\x7F]');
 
   void dispose() {
     if (_isDisposed) return;
@@ -134,8 +135,12 @@ class GeminiApiService {
     required String prompt,
     required List<ReferenceImageItem> referenceImages,
   }) {
-    if (apiKey.trim().isEmpty) {
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty) {
       return 'Gemini API キーが未設定です。設定画面から入力してください。';
+    }
+    if (_controlCharPattern.hasMatch(trimmedKey)) {
+      return 'Gemini API キーに無効な制御文字が含まれています。';
     }
     if (AppSettings.normalizeModelId(modelId).isEmpty) {
       return 'モデル ID が未設定です。設定画面から指定してください。';
@@ -294,26 +299,35 @@ class GeminiApiService {
         if (inlineData is Map &&
             inlineData['data'] is String &&
             imageBytes == null) {
-          try {
-            final decodedBytes = base64Decode(inlineData['data'] as String);
-            if (decodedBytes.isEmpty) {
+          final rawMime =
+              (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString();
+          final trimmedMime = rawMime?.trim().toLowerCase() ?? '';
+          final isSupportedImageMime =
+              trimmedMime.isEmpty || trimmedMime.startsWith('image/');
+          if (isSupportedImageMime) {
+            try {
+              var rawData = (inlineData['data'] as String).trim();
+              if (rawData.contains(RegExp(r'\s'))) {
+                rawData = rawData.replaceAll(RegExp(r'\s+'), '');
+              }
+              final decodedBytes = base64Decode(rawData);
+              if (decodedBytes.isEmpty) {
+                return GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: stopwatch.elapsedMilliseconds,
+                  errorMessage: 'API レスポンスの画像データが空でした。',
+                );
+              }
+              imageBytes = decodedBytes;
+            } on FormatException {
               return GeminiImageGenerationResult(
                 paneIndex: paneIndex,
                 durationMs: stopwatch.elapsedMilliseconds,
-                errorMessage: 'API レスポンスの画像データが空でした。',
+                errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。',
               );
             }
-            imageBytes = decodedBytes;
-          } on FormatException {
-            return GeminiImageGenerationResult(
-              paneIndex: paneIndex,
-              durationMs: stopwatch.elapsedMilliseconds,
-              errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。',
-            );
+            mimeType = ImageMediaUtils.sanitizeMimeType(rawMime);
           }
-          mimeType = ImageMediaUtils.sanitizeMimeType(
-            (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString(),
-          );
         }
         if (part['text'] is String) {
           if (textBuffer.isNotEmpty) textBuffer.writeln();
@@ -365,6 +379,20 @@ class GeminiApiService {
     void Function(int paneIndex)? onPaneStarted,
     FutureOr<void> Function(GeminiImageGenerationResult result)? onPaneCompleted,
   }) async {
+    if (_isDisposed) {
+      final results = <GeminiImageGenerationResult>[];
+      for (final paneIndex in paneIndices) {
+        final cancelled = GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: 0,
+          errorMessage: '処理がキャンセルされました。',
+        );
+        await onPaneCompleted?.call(cancelled);
+        results.add(cancelled);
+      }
+      return results;
+    }
+
     final validationError = _validateInputs(
       apiKey: apiKey,
       modelId: modelId,
@@ -422,6 +450,15 @@ class GeminiApiService {
             return cancelled;
           }
         }
+        if (_isDisposed) {
+          final cancelled = GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: 0,
+            errorMessage: '処理がキャンセルされました。',
+          );
+          await onPaneCompleted?.call(cancelled);
+          return cancelled;
+        }
         onPaneStarted?.call(paneIndex);
         final result = await _generateSingleImageInternal(
           paneIndex: paneIndex,
@@ -446,8 +483,12 @@ class GeminiApiService {
     if (_isDisposed) {
       return (false, '接続テストはキャンセルされました。');
     }
-    if (apiKey.trim().isEmpty) {
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty) {
       return (false, 'API キーを入力してください。');
+    }
+    if (_controlCharPattern.hasMatch(trimmedKey)) {
+      return (false, 'API キーに無効な制御文字が含まれています。');
     }
     final normalizedModelId = AppSettings.normalizeModelId(modelId);
     if (normalizedModelId.isEmpty) {
@@ -460,7 +501,7 @@ class GeminiApiService {
       final response = await _client
           .get(
             uri,
-            headers: {'x-goog-api-key': apiKey.trim()},
+            headers: {'x-goog-api-key': trimmedKey},
           )
           .timeout(const Duration(seconds: 20));
       final responseText = utf8.decode(
@@ -469,8 +510,11 @@ class GeminiApiService {
       );
       final decoded = _tryDecodeJson(responseText);
       if (response.statusCode == 200) {
+        if (decoded == null) {
+          return (false, '接続失敗: API レスポンスの JSON 解析に失敗しました。');
+        }
         final displayName =
-            decoded?['displayName']?.toString() ?? normalizedModelId;
+            decoded['displayName']?.toString() ?? normalizedModelId;
         return (true, '接続成功: $displayName');
       }
       final errorObj = decoded?['error'];

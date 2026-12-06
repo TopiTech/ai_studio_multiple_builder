@@ -32,6 +32,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   @override
+  void didUpdateWidget(covariant LibraryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _searchDebounce?.cancel();
+      if (_searchController.text != widget.controller.librarySearchQuery) {
+        _searchController.text = widget.controller.librarySearchQuery;
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _searchDebounce?.cancel();
     _searchController.dispose();

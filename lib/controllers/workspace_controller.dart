@@ -145,18 +145,22 @@ class WorkspaceController extends ChangeNotifier {
       _profileManager.environmentForAccount(accountIndexForPane(paneIndex));
 
   static bool isGoogleLoginUrl(String? url) {
-    if (url == null || url.isEmpty) return false;
-    final uri = Uri.tryParse(url);
+    if (url == null || url.trim().isEmpty) return false;
+    final uri = Uri.tryParse(url.trim());
     if (uri == null) return false;
+    if (uri.scheme.toLowerCase() != 'https') return false;
+    if (uri.hasPort && uri.port != 443) return false;
     final host = uri.host.toLowerCase();
     return host == 'accounts.google.com' ||
         host.endsWith('.accounts.google.com');
   }
 
   static bool isAiStudioUrl(String? url) {
-    if (url == null || url.isEmpty) return false;
-    final uri = Uri.tryParse(url);
+    if (url == null || url.trim().isEmpty) return false;
+    final uri = Uri.tryParse(url.trim());
     if (uri == null) return false;
+    if (uri.scheme.toLowerCase() != 'https') return false;
+    if (uri.hasPort && uri.port != 443) return false;
     return uri.host.toLowerCase() == 'aistudio.google.com';
   }
 
@@ -185,7 +189,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   bool isConfiguredAiStudioDestination(String? url) {
-    return isAiStudioUrl(url) || isAllowedAiStudioOrigin(url);
+    return isAllowedAiStudioOrigin(url);
   }
 
   bool _isBroadcasting = false;
@@ -219,7 +223,10 @@ class WorkspaceController extends ChangeNotifier {
   static const int _maxTotalWebviewRefBytes = 30 * 1024 * 1024;
   final Map<String, GenerationSession> _sessionsById = {};
   int _libraryRefreshSeq = 0;
+  int _webViewContentModeSeq = 0;
   Future<void>? _inFlightRefresh;
+  @visibleForTesting
+  bool get isRefreshingLibrary => _inFlightRefresh != null;
   bool _refreshQueued = false;
   Future<void>? _initializingFuture;
   Future<void> _settingsMutationQueue = Future<void>.value();
@@ -579,24 +586,30 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setWebViewContentMode(WebViewContentMode nextMode) async {
     if (_isDisposed) return;
     if (_webViewContentMode == nextMode) return;
+    final seq = ++_webViewContentModeSeq;
     _webViewContentMode = nextMode;
     _safeNotifyListeners();
 
     if (_mode != WorkspaceMode.webview) return;
 
     final targetUri = WebUri(activeAiStudioUrl);
-    for (var i = 0; i < _layout.count; i++) {
-      final controller = _webControllers[i];
-      if (controller == null) continue;
-      if (isGoogleLoginUrl(_paneStates[i].currentUrl)) {
-        continue;
-      }
-      try {
-        await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
-      } catch (_) {}
-    }
-    if (_isDisposed) return;
+    final visibleCount = _layout.count;
+    await Future.wait(
+      List.generate(visibleCount, (i) async {
+        if (_isDisposed || seq != _webViewContentModeSeq) return;
+        final controller = _webControllers[i];
+        if (controller == null) return;
+        if (isGoogleLoginUrl(_paneStates[i].currentUrl)) {
+          return;
+        }
+        try {
+          await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
+        } catch (_) {}
+      }),
+    );
+    if (_isDisposed || seq != _webViewContentModeSeq) return;
     for (var i = 0; i < 4; i++) {
+      if (_isDisposed || seq != _webViewContentModeSeq) return;
       if (_webControllers[i] != null) {
         await installObserverOnPane(i, forceConfigUpdate: true);
       }
@@ -746,11 +759,13 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> _syncSiblingLoginPanes({required int sourcePaneIndex}) async {
+    if (_isDisposed) return;
     final accountIndex = accountIndexForPane(sourcePaneIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
     var synced = 0;
 
     for (var i = 0; i < _layout.count; i++) {
+      if (_isDisposed) return;
       if (i == sourcePaneIndex) continue;
       if (accountIndexForPane(i) != accountIndex) continue;
       if (!isGoogleLoginUrl(_paneStates[i].currentUrl)) continue;
@@ -762,6 +777,7 @@ class WorkspaceController extends ChangeNotifier {
       } catch (_) {}
     }
 
+    if (_isDisposed) return;
     if (synced > 0) {
       _lastGlobalNotice =
           '${_settings.accountLabel(accountIndex)} のログイン完了を検知し、同じアカウントの他 $synced 画面を AI Studio へ更新しました。';
@@ -780,6 +796,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> openAccountLogin(int accountIndex) async {
+    if (_isDisposed) return;
     final targetPanes = visiblePanesForAccount(accountIndex);
     if (targetPanes.isEmpty) {
       _lastGlobalNotice =
@@ -790,21 +807,25 @@ class WorkspaceController extends ChangeNotifier {
     final loginUrl =
         'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(activeAiStudioUrl)}';
     await openUrlInPane(targetPanes.first, loginUrl);
+    if (_isDisposed) return;
     _lastGlobalNotice =
         '画面${targetPanes.first + 1} で ${_settings.accountLabel(accountIndex)} のログイン画面を開きました。ログイン完了後、同じアカウントの他画面も自動更新されます。';
     _safeNotifyListeners();
   }
 
   Future<void> reloadAccountPanes(int accountIndex) async {
+    if (_isDisposed) return;
     final targetPanes = visiblePanesForAccount(accountIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
     for (final paneIndex in targetPanes) {
+      if (_isDisposed) return;
       try {
         await _webControllers[paneIndex]?.loadUrl(
           urlRequest: URLRequest(url: aiStudioUri),
         );
       } catch (_) {}
     }
+    if (_isDisposed) return;
     if (targetPanes.isNotEmpty) {
       _lastGlobalNotice =
           '${_settings.accountLabel(accountIndex)} の ${targetPanes.length} 画面を AI Studio へ更新しました。';
@@ -813,11 +834,14 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<bool> logoutAccount(int accountIndex) async {
+    if (_isDisposed) return false;
     final cleared = await _profileManager.clearAccountCookies(accountIndex);
+    if (_isDisposed) return false;
     final targetPanes = visiblePanesForAccount(accountIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
     if (cleared) {
       for (final paneIndex in targetPanes) {
+        if (_isDisposed) return true;
         _paneWasOnLoginPage[paneIndex] = false;
         try {
           await _webControllers[paneIndex]?.loadUrl(
@@ -825,6 +849,7 @@ class WorkspaceController extends ChangeNotifier {
           );
         } catch (_) {}
       }
+      if (_isDisposed) return true;
       _lastGlobalNotice =
           '${_settings.accountLabel(accountIndex)} からログアウトしました。';
     } else {
@@ -859,8 +884,10 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> openAllPanesToAiStudio() async {
+    if (_isDisposed) return;
     final url = WebUri(activeAiStudioUrl);
     for (var i = 0; i < _layout.count; i++) {
+      if (_isDisposed) return;
       try {
         await _webControllers[i]?.loadUrl(urlRequest: URLRequest(url: url));
       } catch (_) {}
@@ -921,6 +948,7 @@ class WorkspaceController extends ChangeNotifier {
       return false;
     }
     final rejection = await _checkPaneOriginRejection(paneIndex, controller);
+    if (_isDisposed) return false;
     if (rejection != null) {
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
         lastStatusMessage: rejection == 'ログイン画面のため送信スキップ'
@@ -960,9 +988,11 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed) return 0;
     var triggered = 0;
     for (var i = 0; i < _layout.count; i++) {
+      if (_isDisposed) return triggered;
       final controller = _webControllers[i];
       if (controller == null) continue;
       final rejection = await _checkPaneOriginRejection(i, controller);
+      if (_isDisposed) return triggered;
       if (rejection != null) continue;
       try {
         final script = AiStudioJsBridge.buildImageObserverScript(
@@ -1039,11 +1069,26 @@ class WorkspaceController extends ChangeNotifier {
     return trimmed;
   }
 
+  void _replaceSessionInMemoryLists(GenerationSession updatedSession) {
+    _cacheSession(updatedSession);
+    if (_latestSession?.id == updatedSession.id) {
+      _latestSession = updatedSession;
+    }
+    final listIdx = _sessions.indexWhere((s) => s.id == updatedSession.id);
+    if (listIdx >= 0) {
+      final nextList = List<GenerationSession>.of(_sessions);
+      nextList[listIdx] = updatedSession;
+      _sessions = nextList;
+    }
+  }
+
   void _updateCachedSessionWithImage(
     String sessionId,
     GeneratedImageRecord record,
   ) {
-    final existing = _sessionsById[sessionId];
+    final existing =
+        findSessionById(sessionId) ??
+        (_latestSession?.id == sessionId ? _latestSession : null);
     if (existing != null && !existing.images.any((i) => i.id == record.id)) {
       final updatedImages = List<GeneratedImageRecord>.of(existing.images)
         ..add(record)
@@ -1051,11 +1096,7 @@ class WorkspaceController extends ChangeNotifier {
           final paneCmp = a.paneIndex.compareTo(b.paneIndex);
           return paneCmp != 0 ? paneCmp : a.createdAt.compareTo(b.createdAt);
         });
-      final updatedSession = existing.copyWith(images: updatedImages);
-      _cacheSession(updatedSession);
-      if (_latestSession?.id == sessionId) {
-        _latestSession = updatedSession;
-      }
+      _replaceSessionInMemoryLists(existing.copyWith(images: updatedImages));
     }
   }
 
@@ -1067,6 +1108,15 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return false;
     if (isAutoCapture && !effectiveAutoCaptureWebviewImages) return false;
+
+    const maxRawLength = ((_maxCapturedImageBytes * 4) ~/ 3) + 1024 * 1024;
+    if (base64Data.length > maxRawLength) {
+      _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+        lastStatusMessage: '画像サイズが上限 (50MB) を超えています',
+      );
+      _safeNotifyListeners();
+      return false;
+    }
 
     final cleanedBase64 = _normalizeCapturedBase64(base64Data);
     if (cleanedBase64.isEmpty) return false;
@@ -1234,11 +1284,13 @@ class WorkspaceController extends ChangeNotifier {
     required List<int> targets,
     required bool autoSubmit,
   }) async {
+    final refsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
     final refPayloads = <Map<String, String>>[];
     try {
       var totalBytes = 0;
-      for (final ref in _referenceImages) {
+      for (final ref in refsSnapshot) {
         final bytes = await ref.readBytes();
+        if (_isDisposed) return;
         if (bytes.isEmpty) {
           throw FormatException('参照画像「${ref.fileName}」が空です。');
         }
@@ -1260,6 +1312,7 @@ class WorkspaceController extends ChangeNotifier {
         });
       }
     } catch (e) {
+      if (_isDisposed) return;
       _lastGlobalNotice = '参照画像の読み込みに失敗しました: $e';
       _safeNotifyListeners();
       return;
@@ -1268,6 +1321,7 @@ class WorkspaceController extends ChangeNotifier {
     final activeTargets = <int>[];
     var hasAnyInitializedController = false;
     for (final paneIndex in targets) {
+      if (_isDisposed) return;
       final controller = _webControllers[paneIndex];
       if (controller == null) {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -1277,6 +1331,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       hasAnyInitializedController = true;
       final rejection = await _checkPaneOriginRejection(paneIndex, controller);
+      if (_isDisposed) return;
       if (rejection != null) {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
           lastStatusMessage: rejection,
@@ -1299,7 +1354,7 @@ class WorkspaceController extends ChangeNotifier {
     _activeWebviewSessionId = null;
     _pendingWebviewSession = _PendingWebviewSession(
       prompt: prompt,
-      referenceImagePaths: _referenceImages.map((e) => e.filePath).toList(),
+      referenceImagePaths: refsSnapshot.map((e) => e.filePath).toList(),
       aspectRatio: _settings.aspectRatio,
     );
 
@@ -1418,7 +1473,10 @@ class WorkspaceController extends ChangeNotifier {
               }
             }
           } else {
-            successCount++;
+            if (autoSubmit) {
+              unsubmittedCount++;
+            }
+            statusMsg = '注入結果を取得できませんでした';
           }
           _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
             lastStatusMessage: statusMsg,
@@ -1467,36 +1525,9 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
 
-    for (final ref in _referenceImages) {
-      if (!await File(ref.filePath).exists()) {
-        _lastGlobalNotice = '参照画像ファイルが見つかりません: ${ref.fileName}';
-        _safeNotifyListeners();
-        return;
-      }
-    }
-
-    final referencePaths = _referenceImages.map((e) => e.filePath).toList();
+    final refsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
+    final referencePaths = refsSnapshot.map((e) => e.filePath).toList();
     final aspectRatio = _settings.aspectRatio;
-    GenerationSession? createdSession;
-    Future<GenerationSession>? creatingSession;
-
-    Future<GenerationSession> ensureApiSession() {
-      if (createdSession != null) return Future.value(createdSession);
-      return creatingSession ??= () async {
-        final session = await _libraryRepository.createSession(
-          prompt: prompt,
-          referenceImagePaths: referencePaths,
-          sourceMode: WorkspaceMode.api,
-          modelId: modelId,
-          aspectRatio: aspectRatio,
-        );
-        createdSession = session;
-        _cacheSession(session);
-        _latestSession = session;
-        return session;
-      }();
-    }
-
     final staggerIntervalMs =
         (targets.length > 1 && _settings.broadcastStaggerEnabled)
         ? _settings.broadcastStaggerIntervalMs.clamp(0, 60000)
@@ -1521,14 +1552,65 @@ class WorkspaceController extends ChangeNotifier {
     }
     _safeNotifyListeners();
 
+    GenerationSession? createdSession;
+    Future<GenerationSession>? creatingSession;
+
+    Future<GenerationSession> ensureApiSession() {
+      if (createdSession != null) return Future.value(createdSession);
+      final existing = creatingSession;
+      if (existing != null) return existing;
+      late final Future<GenerationSession> future;
+      future = () async {
+        try {
+          final session = await _libraryRepository.createSession(
+            prompt: prompt,
+            referenceImagePaths: referencePaths,
+            sourceMode: WorkspaceMode.api,
+            modelId: modelId,
+            aspectRatio: aspectRatio,
+          );
+          createdSession = session;
+          _cacheSession(session);
+          return session;
+        } catch (_) {
+          if (identical(creatingSession, future)) {
+            creatingSession = null;
+          }
+          rethrow;
+        }
+      }();
+      creatingSession = future;
+      return future;
+    }
+
     var successCount = 0;
     try {
+      for (final ref in refsSnapshot) {
+        final exists = await File(ref.filePath).exists();
+        if (_isDisposed) return;
+        if (!exists) {
+          final msg = '参照画像ファイルが見つかりません: ${ref.fileName}';
+          for (final paneIndex in targets) {
+            if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex]) {
+              _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+                isApiGenerating: false,
+                apiError: msg,
+                lastStatusMessage: 'エラー',
+              );
+            }
+          }
+          _lastGlobalNotice = msg;
+          _safeNotifyListeners();
+          return;
+        }
+      }
+
       await _geminiApiService.generateParallel(
         paneIndices: targets,
         apiKey: _settings.geminiApiKey,
         modelId: modelId,
         prompt: prompt,
-        referenceImages: List.of(_referenceImages),
+        referenceImages: refsSnapshot,
         aspectRatio: aspectRatio,
         staggerIntervalMs: staggerIntervalMs,
         onPaneStarted: (paneIndex) {
@@ -1576,6 +1658,10 @@ class WorkspaceController extends ChangeNotifier {
                         '完了 (${(result.durationMs / 1000).toStringAsFixed(1)}s)',
                   );
               _updateCachedSessionWithImage(session.id, record);
+              final updatedSession = findSessionById(session.id);
+              if (updatedSession != null && updatedSession.images.isNotEmpty) {
+                _latestSession = updatedSession;
+              }
               _safeNotifyListeners();
             } catch (e) {
               if (_isDisposed ||
@@ -1754,8 +1840,12 @@ class WorkspaceController extends ChangeNotifier {
       }
     }
 
-    for (final entry in _sessionsById.entries.toList()) {
-      final session = entry.value;
+    final candidateSessions = <String, GenerationSession>{
+      for (final s in _sessions) s.id: s,
+      if (_latestSession != null) _latestSession!.id: _latestSession!,
+      ..._sessionsById,
+    };
+    for (final session in candidateSessions.values) {
       final idx = session.images.indexWhere((img) => img.id == imageId);
       if (idx >= 0) {
         final updatedImages = List<GeneratedImageRecord>.of(session.images);
@@ -1764,11 +1854,7 @@ class WorkspaceController extends ChangeNotifier {
           isFavorite: isFavorite,
           note: note,
         );
-        final updatedSession = session.copyWith(images: updatedImages);
-        _cacheSession(updatedSession);
-        if (_latestSession?.id == updatedSession.id) {
-          _latestSession = updatedSession;
-        }
+        _replaceSessionInMemoryLists(session.copyWith(images: updatedImages));
       }
     }
 

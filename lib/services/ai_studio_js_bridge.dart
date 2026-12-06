@@ -603,9 +603,19 @@ return JSON.stringify(report);
     if (!img || !img.src) return null;
     if (!img.complete) {
       await new Promise((resolve) => {
-        img.addEventListener('load', resolve, { once: true });
-        img.addEventListener('error', resolve, { once: true });
-        setTimeout(resolve, 3000);
+        let settled = false;
+        let tid = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (tid !== null) clearTimeout(tid);
+          img.removeEventListener('load', finish);
+          img.removeEventListener('error', finish);
+          resolve();
+        };
+        img.addEventListener('load', finish, { once: true });
+        img.addEventListener('error', finish, { once: true });
+        tid = setTimeout(finish, 3000);
       });
       if (!img.complete && !window.__aiStudioMultiPendingLoads.has(img)) {
         window.__aiStudioMultiPendingLoads.add(img);
@@ -657,8 +667,8 @@ return JSON.stringify(report);
         height: h
       };
     } catch (_) {
+      const canvas = document.createElement('canvas');
       try {
-        const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d');
@@ -675,6 +685,9 @@ return JSON.stringify(report);
         };
       } catch (__) {
         return null;
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     }
   }
@@ -745,10 +758,19 @@ return JSON.stringify(report);
     window.__aiStudioMultiObserverInstalled = true;
     let timer = null;
     const observer = new MutationObserver(() => {
+      const currentCfg = window.__aiStudioMultiConfig;
+      if (!currentCfg || !currentCfg.autoCaptureEnabled) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        return;
+      }
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        const currentCfg = window.__aiStudioMultiConfig;
-        if (currentCfg && currentCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
+        timer = null;
+        const latestCfg = window.__aiStudioMultiConfig;
+        if (latestCfg && latestCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
           window.__aiStudioMultiAutoScan();
         }
       }, 800);

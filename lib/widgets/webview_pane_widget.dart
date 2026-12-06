@@ -3,6 +3,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
+import 'ui_helpers.dart';
 
 class WebviewPaneWidget extends StatefulWidget {
   const WebviewPaneWidget({
@@ -20,6 +21,8 @@ class WebviewPaneWidget extends StatefulWidget {
 
 class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
   InAppWebViewController? _activeWebController;
+  WorkspaceController? _registeredOwner;
+  int? _registeredPaneIndex;
 
   void _releaseActiveController() {
     final active = _activeWebController;
@@ -27,8 +30,30 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
       try {
         active.removeJavaScriptHandler(handlerName: 'onImageCaptured');
       } catch (_) {}
-      widget.controller.unregisterWebController(widget.paneIndex, active);
+      final owner = _registeredOwner ?? widget.controller;
+      final paneIndex = _registeredPaneIndex ?? widget.paneIndex;
+      owner.unregisterWebController(paneIndex, active);
       _activeWebController = null;
+      _registeredOwner = null;
+      _registeredPaneIndex = null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant WebviewPaneWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller) ||
+        oldWidget.paneIndex != widget.paneIndex) {
+      final active = _activeWebController;
+      if (active != null) {
+        (_registeredOwner ?? oldWidget.controller).unregisterWebController(
+          _registeredPaneIndex ?? oldWidget.paneIndex,
+          active,
+        );
+        _registeredOwner = widget.controller;
+        _registeredPaneIndex = widget.paneIndex;
+        widget.controller.registerWebController(widget.paneIndex, active);
+      }
     }
   }
 
@@ -112,7 +137,11 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(6),
                     onTap: isDualAccount
-                        ? () => ctrl.togglePaneAccount(widget.paneIndex)
+                        ? () => runGuardedUiAction(
+                            context,
+                            () => ctrl.togglePaneAccount(widget.paneIndex),
+                            errorPrefix: 'アカウント切替に失敗しました',
+                          )
                         : null,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
@@ -167,9 +196,13 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   ),
                   iconSize: 16,
                   icon: const Icon(Icons.home_outlined),
-                  onPressed: () => ctrl.openUrlInPane(
-                    widget.paneIndex,
-                    ctrl.activeAiStudioUrl,
+                  onPressed: () => runGuardedUiAction(
+                    context,
+                    () => ctrl.openUrlInPane(
+                      widget.paneIndex,
+                      ctrl.activeAiStudioUrl,
+                    ),
+                    errorPrefix: 'ページの移動に失敗しました',
                   ),
                 ),
                 if (ctrl.isWebViewImageMode)
@@ -182,8 +215,13 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     ),
                     iconSize: 16,
                     icon: const Icon(Icons.download_for_offline_outlined),
-                    onPressed: () =>
-                        ctrl.manualCaptureFromPane(widget.paneIndex),
+                    onPressed: () => runGuardedUiAction(
+                      context,
+                      () async {
+                        await ctrl.manualCaptureFromPane(widget.paneIndex);
+                      },
+                      errorPrefix: '画像回収に失敗しました',
+                    ),
                   ),
                 IconButton(
                   tooltip: 'リロード',
@@ -194,7 +232,11 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   ),
                   iconSize: 16,
                   icon: const Icon(Icons.refresh),
-                  onPressed: () => ctrl.reloadPane(widget.paneIndex),
+                  onPressed: () => runGuardedUiAction(
+                    context,
+                    () => ctrl.reloadPane(widget.paneIndex),
+                    errorPrefix: 'リロードに失敗しました',
+                  ),
                 ),
               ],
             ),
@@ -233,7 +275,12 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   _releaseActiveController();
                 }
                 _activeWebController = webController;
-                ctrl.registerWebController(widget.paneIndex, webController);
+                _registeredOwner = widget.controller;
+                _registeredPaneIndex = widget.paneIndex;
+                widget.controller.registerWebController(
+                  widget.paneIndex,
+                  webController,
+                );
                 webController.addJavaScriptHandler(
                   handlerName: 'onImageCaptured',
                   callback: (List<dynamic> args) async {
@@ -241,12 +288,14 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         !identical(_activeWebController, webController)) {
                       return {'ok': false};
                     }
+                    final activeCtrl = widget.controller;
+                    final paneIndex = widget.paneIndex;
                     String? actualUrl;
                     try {
                       actualUrl = (await webController.getUrl())?.toString();
                     } catch (_) {}
                     if (actualUrl == null ||
-                        !ctrl.isAllowedAiStudioOrigin(actualUrl)) {
+                        !activeCtrl.isAllowedAiStudioOrigin(actualUrl)) {
                       return {'ok': false};
                     }
                     if (args.isEmpty) {
@@ -263,8 +312,8 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     if (base64Data.isEmpty) {
                       return {'ok': false};
                     }
-                    final saved = await ctrl.handleWebviewCapturedImage(
-                      paneIndex: widget.paneIndex,
+                    final saved = await activeCtrl.handleWebviewCapturedImage(
+                      paneIndex: paneIndex,
                       base64Data: base64Data,
                       mimeType: mimeType,
                       isAutoCapture: source == 'auto',
@@ -273,24 +322,39 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   },
                 );
               },
-              onLoadStart: (_, url) {
-                ctrl.updateWebPaneLoading(
+              onLoadStart: (webController, url) {
+                if (!mounted ||
+                    !identical(_activeWebController, webController)) {
+                  return;
+                }
+                widget.controller.updateWebPaneLoading(
                   widget.paneIndex,
                   true,
                   url: url?.toString(),
                 );
               },
-              onLoadStop: (_, url) async {
-                ctrl.updateWebPaneLoading(
+              onLoadStop: (webController, url) async {
+                if (!mounted ||
+                    !identical(_activeWebController, webController)) {
+                  return;
+                }
+                widget.controller.updateWebPaneLoading(
                   widget.paneIndex,
                   false,
                   url: url?.toString(),
                 );
-                await ctrl.installObserverOnPane(widget.paneIndex);
+                await widget.controller.installObserverOnPane(widget.paneIndex);
               },
-              onReceivedError: (_, request, error) {
+              onReceivedError: (webController, request, error) {
+                if (!mounted ||
+                    !identical(_activeWebController, webController)) {
+                  return;
+                }
                 if (request.isForMainFrame ?? true) {
-                  ctrl.updateWebPaneError(widget.paneIndex, error.description);
+                  widget.controller.updateWebPaneError(
+                    widget.paneIndex,
+                    error.description,
+                  );
                 }
               },
             ),

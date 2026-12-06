@@ -27,6 +27,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int? _pendingSliderStaggerMs;
   bool _obscureApiKey = true;
   bool _testingConnection = false;
+  bool _isSaving = false;
   String? _connectionMessage;
   bool _connectionOk = false;
   String? _selectorError;
@@ -132,6 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveAll() async {
+    if (_isSaving) return;
     final rawUrl = _aiStudioUrlCtrl.text.trim();
     final resolvedUrl = rawUrl.isEmpty
         ? AppSettings.defaultAiStudioUrl
@@ -170,6 +172,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
+    setState(() => _isSaving = true);
     final current = widget.controller.settings;
     final normalizedCustomModel = AppSettings.normalizeModelId(
       _customModelCtrl.text,
@@ -193,9 +196,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       final saved = widget.controller.settings;
       _lastSyncedSettings = saved;
+      _apiKeyCtrl.text = saved.geminiApiKey;
       _aiStudioUrlCtrl.text = saved.aiStudioUrl;
       _aiStudioImageUrlCtrl.text = saved.aiStudioImageUrl;
       _customModelCtrl.text = saved.customApiModelId;
+      _customUaCtrl.text = saved.customUserAgent;
       _account1LabelCtrl.text = saved.account1Label;
       _account2LabelCtrl.text = saved.account2Label;
       _selectorJsonCtrl.text = saved.selectorConfig.toPrettyJson();
@@ -207,6 +212,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('設定の保存に失敗しました: $e')));
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
     }
   }
 
@@ -755,8 +764,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Align(
               alignment: Alignment.centerRight,
               child: FilledButton.icon(
-                onPressed: _saveAll,
-                icon: const Icon(Icons.save),
+                onPressed: _isSaving ? null : _saveAll,
+                icon: _isSaving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.save),
                 label: const Text('設定を保存'),
               ),
             ),

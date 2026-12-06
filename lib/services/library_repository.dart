@@ -171,6 +171,7 @@ class LibraryRepository {
       },
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
+        await db.rawQuery('PRAGMA busy_timeout = 5000');
       },
       onOpen: (db) async {
         await db.execute(
@@ -369,6 +370,9 @@ class LibraryRepository {
     for (final row in sessionRows) {
       final sessionId = row['id'] as String;
       final imgs = imagesBySession[sessionId] ?? const [];
+      if (onlyWithImages && imgs.isEmpty) {
+        continue;
+      }
       if (statusFilter != null &&
           !imgs.any((img) => img.status == statusFilter)) {
         continue;
@@ -489,6 +493,8 @@ class LibraryRepository {
     }
   }
 
+  static final RegExp _safeExtPattern = RegExp(r'^\.[a-zA-Z0-9]{1,8}$');
+
   Future<_PreparedExportPlan> _prepareSessionExportPlan({
     required GenerationSession session,
     required bool pickedOnly,
@@ -508,7 +514,7 @@ class LibraryRepository {
       if (!await sourceFile.exists()) continue;
       final safeMime = ImageMediaUtils.sanitizeMimeType(img.mimeType);
       var ext = p.extension(img.filePath);
-      if (ext.isEmpty) {
+      if (!_safeExtPattern.hasMatch(ext)) {
         ext = ImageMediaUtils.extensionForMime(safeMime);
       }
       final outName =
@@ -557,14 +563,15 @@ class LibraryRepository {
     required bool pickedOnly,
     bool includeMetadataJson = true,
   }) async {
-    final targetDir = Directory(targetDirectoryPath);
-    await targetDir.create(recursive: true);
-
     final plan = await _prepareSessionExportPlan(
       session: session,
       pickedOnly: pickedOnly,
       includeMetadataJson: includeMetadataJson,
     );
+    if (plan.entries.isEmpty) return 0;
+
+    final targetDir = Directory(targetDirectoryPath);
+    await targetDir.create(recursive: true);
 
     for (final entry in plan.entries) {
       await entry.sourceFile.copy(p.join(targetDir.path, entry.outName));

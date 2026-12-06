@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -40,6 +41,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   );
   bool _isPropagatingTransform = false;
   bool _isLoadingSession = false;
+  int _loadSeq = 0;
+  bool _isExporting = false;
 
   @override
   void initState() {
@@ -57,11 +60,14 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   @override
   void didUpdateWidget(covariant SynchronizedCompareView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sessionId != widget.sessionId) {
-      _resetZoom();
-      _selectedSingleIndex = 0;
-      _compareIndexA = 0;
-      _compareIndexB = 1;
+    if (oldWidget.sessionId != widget.sessionId ||
+        !identical(oldWidget.controller, widget.controller)) {
+      if (oldWidget.sessionId != widget.sessionId) {
+        _resetZoom();
+        _selectedSingleIndex = 0;
+        _compareIndexA = 0;
+        _compareIndexB = 1;
+      }
       _loadSessionIfNeeded();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
@@ -72,20 +78,33 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   }
 
   void _loadSessionIfNeeded() {
+    final seq = ++_loadSeq;
     if (widget.controller.findSessionById(widget.sessionId) == null) {
       _isLoadingSession = true;
-      widget.controller.loadSessionById(widget.sessionId).whenComplete(() {
-        if (mounted) {
-          setState(() => _isLoadingSession = false);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
-              _focusNode.requestFocus();
-            }
-          });
-        }
-      });
+      unawaited(_loadSessionAsync(seq));
     } else {
       _isLoadingSession = false;
+    }
+  }
+
+  Future<void> _loadSessionAsync(int seq) async {
+    try {
+      await widget.controller.loadSessionById(widget.sessionId);
+    } catch (e) {
+      if (mounted && seq == _loadSeq) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('セッションの読み込みに失敗しました: $e')));
+      }
+    } finally {
+      if (mounted && seq == _loadSeq) {
+        setState(() => _isLoadingSession = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+            _focusNode.requestFocus();
+          }
+        });
+      }
     }
   }
 
@@ -140,6 +159,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     GenerationSession session, {
     required bool pickedOnly,
   }) async {
+    if (_isExporting) return;
+    _isExporting = true;
     try {
       final dirUri = await FilePicker.pickDirectory(
         dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
@@ -190,6 +211,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         context,
       ).showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
     } finally {
+      _isExporting = false;
       if (mounted) {
         _focusNode.requestFocus();
       }

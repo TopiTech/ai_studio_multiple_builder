@@ -123,6 +123,93 @@ class _ThrowingTestGeminiService extends GeminiApiService {
   }
 }
 
+class _Unit2AuditRepository extends LibraryRepository {
+  _Unit2AuditRepository({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  Completer<void>? listSessionsGate;
+  bool failNextCreateSession = false;
+
+  @override
+  Future<GenerationSession> createSession({
+    required String prompt,
+    required List<String> referenceImagePaths,
+    required WorkspaceMode sourceMode,
+    required String modelId,
+    required String aspectRatio,
+  }) async {
+    if (failNextCreateSession) {
+      failNextCreateSession = false;
+      throw StateError('Transient createSession error');
+    }
+    return super.createSession(
+      prompt: prompt,
+      referenceImagePaths: referenceImagePaths,
+      sourceMode: sourceMode,
+      modelId: modelId,
+      aspectRatio: aspectRatio,
+    );
+  }
+
+  @override
+  Future<List<GenerationSession>> listSessions({
+    String searchQuery = '',
+    WorkspaceMode? modeFilter,
+    ReviewStatus? statusFilter,
+    bool favoritesOnly = false,
+    bool onlyWithImages = false,
+    int? limit,
+  }) async {
+    final gate = listSessionsGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    return super.listSessions(
+      searchQuery: searchQuery,
+      modeFilter: modeFilter,
+      statusFilter: statusFilter,
+      favoritesOnly: favoritesOnly,
+      onlyWithImages: onlyWithImages,
+      limit: limit,
+    );
+  }
+}
+
+class _SlowSettingsService extends SettingsService {
+  Completer<void>? saveGate;
+  int saveCalls = 0;
+
+  @override
+  Future<void> save(AppSettings settings) async {
+    saveCalls++;
+    final gate = saveGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    await super.save(settings);
+  }
+}
+
+class _SessionLoadRaceRepository extends LibraryRepository {
+  _SessionLoadRaceRepository({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  final Map<String, Completer<GenerationSession?>> pendingLoads = {};
+
+  @override
+  Future<GenerationSession?> getSessionById(String sessionId) async {
+    final gate = pendingLoads[sessionId];
+    if (gate != null) {
+      return gate.future;
+    }
+    return super.getSessionById(sessionId);
+  }
+}
+
 void main() {
   group('SelectorConfig JSON', () {
     test('serializes and parses default selectors', () {
@@ -1644,7 +1731,8 @@ void main() {
           final current = controller.findSessionById(session.id);
           if (current != null &&
               current.images.isNotEmpty &&
-              current.images.first.note == 'Good composition') {
+              current.images.first.note == 'Good composition' &&
+              !controller.isRefreshingLibrary) {
             break;
           }
         }
@@ -2518,7 +2606,8 @@ void main() {
           );
           await tester.pump();
           if (controller.findSessionById(s2.id)?.images.first.status ==
-              ReviewStatus.picked) {
+                  ReviewStatus.picked &&
+              !controller.isRefreshingLibrary) {
             break;
           }
         }
@@ -2747,6 +2836,657 @@ void main() {
         await tester.binding.setSurfaceSize(null);
         FlutterError.onError = originalOnError;
       }
+    });
+  });
+
+  group('Unit 1 service layer hardening', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_unit1_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('WebViewProfileManager shares guarded future across concurrent ensureEnvironment calls during dispose', () async {
+      final completer = Completer<WebViewEnvironment?>();
+      final fakePlatform = _FakePlatformWebViewEnvironment('shared-inflight');
+      final fakeEnv = WebViewEnvironment.fromPlatform(platform: fakePlatform);
+
+      final manager = WebViewProfileManager(
+        supportsMultiAccountOverride: true,
+        environmentFactoryOverride: (_) => completer.future,
+      );
+
+      final future1 = manager.ensureEnvironment(1);
+      final future2 = manager.ensureEnvironment(1);
+      await manager.dispose();
+      completer.complete(fakeEnv);
+
+      final results = await Future.wait([future1, future2]);
+      expect(results[0], isNull);
+      expect(results[1], isNull);
+      expect(fakePlatform.disposed, isTrue);
+    });
+
+    test('GeminiApiService rejects control characters in API key, skips non-image inlineData, handles whitespace base64, and rejects HTML 200 in testConnection', () async {
+      var httpCalled = 0;
+      final sampleB64 = base64Encode(_valid1x1Png);
+      final b64WithNewlines = '${sampleB64.substring(0, 12)}\n${sampleB64.substring(12)} ';
+
+      final mockClient = MockClient((request) async {
+        httpCalled++;
+        if (request.url.path.endsWith('/v1beta/models/html-200')) {
+          return http.Response('<html><body>OK?</body></html>', 200);
+        }
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'audio/wav',
+                        'data': base64Encode([1, 2, 3, 4]),
+                      },
+                    },
+                    {
+                      'inlineData': {
+                        'mimeType': 'image/png',
+                        'data': b64WithNewlines,
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final service = GeminiApiService(httpClient: mockClient);
+
+      final badKeyRes = await service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'AIza\r\nEvil',
+        modelId: 'gemini-nano-banana-2.1',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+      );
+      expect(badKeyRes.isSuccess, isFalse);
+      expect(badKeyRes.errorMessage, contains('制御文字'));
+      expect(httpCalled, 0);
+
+      final (okBadKey, msgBadKey) = await service.testConnection(
+        apiKey: 'AIza\nBad',
+        modelId: 'gemini-nano-banana-2.1',
+      );
+      expect(okBadKey, isFalse);
+      expect(msgBadKey, contains('制御文字'));
+
+      final (okHtml, msgHtml) = await service.testConnection(
+        apiKey: 'valid-key',
+        modelId: 'html-200',
+      );
+      expect(okHtml, isFalse);
+      expect(msgHtml, contains('JSON'));
+
+      final imgRes = await service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'valid-key',
+        modelId: 'gemini-nano-banana-2.1',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+      );
+      expect(imgRes.isSuccess, isTrue);
+      expect(imgRes.imageBytes, _valid1x1Png);
+
+      service.dispose();
+      var startedAfterDispose = false;
+      final afterDispose = await service.generateParallel(
+        paneIndices: [0, 1],
+        apiKey: 'valid-key',
+        modelId: 'gemini-nano-banana-2.1',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+        onPaneStarted: (_) => startedAfterDispose = true,
+      );
+      expect(startedAfterDispose, isFalse);
+      expect(afterDispose.length, 2);
+      expect(afterDispose.every((r) => !r.isSuccess), isTrue);
+    });
+
+    test('LibraryRepository skips empty export directory creation and falls back on unsafe extension', () async {
+      final session = await repo.createSession(
+        prompt: 'Empty export test',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+        aspectRatio: '1:1',
+      );
+      await repo.saveImageBytes(
+        sessionId: session.id,
+        paneIndex: 0,
+        bytes: _valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+      );
+      final loaded = (await repo.getSessionById(session.id))!;
+
+      final emptyExportDir = Directory(p.join(tempDir.path, 'never_created'));
+      final exportedZero = await repo.exportSessionImages(
+        session: loaded,
+        targetDirectoryPath: emptyExportDir.path,
+        pickedOnly: true,
+      );
+      expect(exportedZero, 0);
+      expect(emptyExportDir.existsSync(), isFalse);
+
+      // Unsafe / overly long extension falls back to MIME extension.
+      final weirdSource = File(p.join(tempDir.path, 'weird.toolongextension123'));
+      await weirdSource.writeAsBytes(_valid1x1Png);
+      final synthetic = GenerationSession(
+        id: 'syn-ext',
+        prompt: 'Ext check',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'm',
+        aspectRatio: '1:1',
+        createdAt: DateTime(2026, 1, 1),
+        images: [
+          GeneratedImageRecord(
+            id: 'img-ext',
+            sessionId: 'syn-ext',
+            paneIndex: 0,
+            filePath: weirdSource.path,
+            mimeType: 'image/webp',
+            status: ReviewStatus.picked,
+            isFavorite: false,
+            note: '',
+            sourceMode: WorkspaceMode.api,
+            modelId: 'm',
+            createdAt: DateTime(2026, 1, 1),
+          ),
+        ],
+      );
+      final extDir = Directory(p.join(tempDir.path, 'ext_out'));
+      final exportedCount = await repo.exportSessionImages(
+        session: synthetic,
+        targetDirectoryPath: extDir.path,
+        pickedOnly: true,
+      );
+      expect(exportedCount, 1);
+      expect(extDir.listSync().any((f) => f.path.endsWith('.webp')), isTrue);
+    });
+
+    test('AiStudioJsBridge cleans up load listeners, canvas bitmaps, and idle mutation timers', () {
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+      );
+      expect(observer, contains('removeEventListener'));
+      expect(observer, contains('clearTimeout(tid)'));
+      expect(observer, contains('canvas.width = 0'));
+      expect(observer, contains('if (!currentCfg || !currentCfg.autoCaptureEnabled)'));
+    });
+  });
+
+  group('Unit 2 controller layer hardening', () {
+    late Directory tempDir;
+    late _Unit2AuditRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_unit2_');
+      repo = _Unit2AuditRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('WorkspaceController enforces HTTPS port-443 checks for Google login, AI Studio, and destination URLs', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+
+      expect(
+        WorkspaceController.isGoogleLoginUrl('http://accounts.google.com/signin'),
+        isFalse,
+      );
+      expect(
+        WorkspaceController.isGoogleLoginUrl('https://accounts.google.com:8443/signin'),
+        isFalse,
+      );
+      expect(
+        WorkspaceController.isGoogleLoginUrl('https://accounts.google.com/signin'),
+        isTrue,
+      );
+
+      expect(
+        WorkspaceController.isAiStudioUrl('http://aistudio.google.com/prompts/new_chat'),
+        isFalse,
+      );
+      expect(
+        WorkspaceController.isAiStudioUrl('https://aistudio.google.com:8443/prompts/new_chat'),
+        isFalse,
+      );
+      expect(
+        controller.isConfiguredAiStudioDestination('http://aistudio.google.com/'),
+        isFalse,
+      );
+      expect(
+        controller.isConfiguredAiStudioDestination('https://aistudio.google.com/prompts/new_chat'),
+        isTrue,
+      );
+      controller.dispose();
+    });
+
+    test('WorkspaceController updates _sessions optimistically before refreshLibrary completes', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+
+      final session = await repo.createSession(
+        prompt: 'Optimistic update check',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+        aspectRatio: '1:1',
+      );
+      final img = await repo.saveImageBytes(
+        sessionId: session.id,
+        paneIndex: 0,
+        bytes: _valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+      );
+      await controller.refreshLibrary();
+      expect(controller.sessions.length, 1);
+
+      final refreshGate = Completer<void>();
+      repo.listSessionsGate = refreshGate;
+
+      final updateFuture = controller.updateImageReview(
+        imageId: img.id,
+        status: ReviewStatus.picked,
+        isFavorite: true,
+        note: 'Fast optimistic note',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Before refreshLibrary completes, both sessions list and findSessionById already see the update.
+      expect(
+        controller.sessions.first.images.first.status,
+        ReviewStatus.picked,
+      );
+      expect(controller.sessions.first.images.first.isFavorite, isTrue);
+      expect(
+        controller.findSessionById(session.id)?.images.first.note,
+        'Fast optimistic note',
+      );
+
+      refreshGate.complete();
+      await updateFuture;
+      controller.dispose();
+    });
+
+    test('WorkspaceController retries API session creation after transient failure and guards oversized raw capture', () async {
+      final pngB64 = base64Encode(_valid1x1Png);
+      var callIdx = 0;
+      final mockClient = MockClient((request) async {
+        final idx = callIdx++;
+        if (idx == 0) {
+          // Ensure pane 0 triggers first and hits transient createSession failure.
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {
+                        'inlineData': {'mimeType': 'image/png', 'data': pngB64},
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {'mimeType': 'image/png', 'data': pngB64},
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(httpClient: mockClient),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+      controller.setMode(WorkspaceMode.api);
+      await controller.updateSettings(
+        controller.settings.copyWith(geminiApiKey: 'valid-key'),
+      );
+
+      repo.failNextCreateSession = true;
+      await controller.broadcastPromptAndImages(prompt: 'Retry session create');
+
+      // Pane 0 hit transient failure, panes 1-3 retried createSession and saved 3 images into 1 session.
+      expect(controller.sessions.length, 1);
+      expect(controller.sessions.first.images.length, 3);
+      expect(controller.latestSession?.id, controller.sessions.first.id);
+
+      // Oversized raw base64 is rejected immediately before regex allocation.
+      final oversized = 'A' * 72000000;
+      expect(
+        await controller.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: oversized,
+          mimeType: 'image/png',
+        ),
+        isFalse,
+      );
+      expect(controller.paneStates[0].lastStatusMessage, contains('50MB'));
+      controller.dispose();
+    });
+
+    test('WorkspaceController blocks duplicate regenerateSingleApiPane during async reference check and prevents 0-image latestSession', () async {
+      final refFile = File(p.join(tempDir.path, 'ref.png'));
+      await refFile.writeAsBytes(_valid1x1Png);
+
+      final apiGate = Completer<void>();
+      var httpCalls = 0;
+      final pngB64 = base64Encode(_valid1x1Png);
+      final gatedClient = MockClient((request) async {
+        httpCalls++;
+        await apiGate.future;
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {'mimeType': 'image/png', 'data': pngB64},
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(httpClient: gatedClient),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+      controller.setMode(WorkspaceMode.api);
+      await controller.updateSettings(
+        controller.settings.copyWith(geminiApiKey: 'valid-key'),
+      );
+      controller.addReferenceImages([
+        ReferenceImageItem(
+          filePath: refFile.path,
+          fileName: 'ref.png',
+          mimeType: 'image/png',
+        ),
+      ]);
+
+      final first = controller.regenerateSingleApiPane(
+        paneIndex: 0,
+        prompt: 'Single pane',
+      );
+      // Immediately fire a second call before any async I/O completes.
+      final second = controller.regenerateSingleApiPane(
+        paneIndex: 0,
+        prompt: 'Single pane duplicate',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(httpCalls, 1);
+
+      apiGate.complete();
+      await Future.wait([first, second]);
+      expect(controller.sessions.length, 1);
+
+      // Missing reference file clears isApiGenerating and does not leave a 0-image latestSession.
+      final prevLatest = controller.latestSession;
+      await refFile.delete();
+      await controller.regenerateSingleApiPane(
+        paneIndex: 0,
+        prompt: 'Missing ref',
+      );
+      expect(controller.paneStates[0].isApiGenerating, isFalse);
+      expect(controller.paneStates[0].apiError, contains('参照画像'));
+      expect(controller.latestSession?.id, prevLatest?.id);
+      controller.dispose();
+    });
+  });
+
+  group('Unit 3 UI and lifecycle hardening', () {
+    late Directory tempDir;
+    late _SessionLoadRaceRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_unit3_');
+      repo = _SessionLoadRaceRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    testWidgets('SynchronizedCompareView guards stale async session loads and surfaces load errors cleanly', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await tester.runAsync(() => controller.initialize());
+
+      final oldLoad = Completer<GenerationSession?>();
+      final newLoad = Completer<GenerationSession?>();
+      repo.pendingLoads['old-session'] = oldLoad;
+      repo.pendingLoads['new-session'] = newLoad;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SynchronizedCompareView(
+            sessionId: 'old-session',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Switch to new-session before old-session finishes loading.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SynchronizedCompareView(
+            sessionId: 'new-session',
+            controller: controller,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Old load fails late: must NOT clear loading indicator for new-session or show stale error.
+      oldLoad.completeError(StateError('Old session error'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.textContaining('Old session error'), findsNothing);
+
+      // New load fails: must stop spinner and surface SnackBar.
+      newLoad.completeError(StateError('New session error'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pumpAndSettle();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.textContaining('New session error'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('SettingsScreen prevents double save while saving and trims fields after save', (tester) async {
+      final slowSettings = _SlowSettingsService();
+      final saveGate = Completer<void>();
+      slowSettings.saveGate = saveGate;
+
+      final controller = WorkspaceController(
+        settingsService: slowSettings,
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await tester.runAsync(() => controller.initialize());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SettingsScreen(controller: controller)),
+        ),
+      );
+      await tester.pump();
+
+      // Enter API key with surrounding whitespace.
+      await tester.enterText(find.byType(TextField).first, '  AIzaTestKey  ');
+      await tester.scrollUntilVisible(
+        find.text('設定を保存'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('設定を保存'));
+      await tester.pump();
+      // Second tap while save is in flight is ignored.
+      await tester.tap(find.text('設定を保存'), warnIfMissed: false);
+      await tester.pump();
+
+      expect(slowSettings.saveCalls, 1);
+
+      saveGate.complete();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pumpAndSettle();
+
+      expect(controller.settings.geminiApiKey, 'AIzaTestKey');
+      expect(find.text('設定を保存しました。'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('LibraryScreen syncs search field on controller swap in didUpdateWidget', (tester) async {
+      final ctrl1 = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      final ctrl2 = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(() {
+        ctrl1.dispose();
+        ctrl2.dispose();
+      });
+      await tester.runAsync(() async {
+        await ctrl1.initialize();
+        await ctrl2.initialize();
+        await ctrl2.setLibraryFilters(searchQuery: 'cyberpunk');
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: LibraryScreen(controller: ctrl1)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('cyberpunk'), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: LibraryScreen(controller: ctrl2)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('cyberpunk'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   });
 }

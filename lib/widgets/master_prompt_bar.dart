@@ -56,9 +56,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       final existingPaths = widget.controller.referenceImages
           .map((e) => e.filePath)
           .toSet();
-      final newUniqueCount = items
-          .where((e) => !existingPaths.contains(e.filePath))
-          .length;
+      final uniquePickedPaths = items.map((e) => e.filePath).toSet();
+      final newUniqueCount = uniquePickedPaths.difference(existingPaths).length;
       final added = widget.controller.addReferenceImages(items);
       if (added < newUniqueCount) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -84,9 +83,13 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
   }
 
   Future<void> _send() async {
-    await widget.controller.broadcastPromptAndImages(
-      prompt: widget.promptController.text,
-      autoSubmitWebview: _autoSubmitWebview,
+    await runGuardedUiAction(
+      context,
+      () => widget.controller.broadcastPromptAndImages(
+        prompt: widget.promptController.text,
+        autoSubmitWebview: _autoSubmitWebview,
+      ),
+      errorPrefix: '送信に失敗しました',
     );
   }
 

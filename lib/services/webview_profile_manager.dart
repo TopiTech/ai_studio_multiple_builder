@@ -54,6 +54,23 @@ class WebViewProfileManager {
     return _environments[accountIndex.clamp(0, maxAccounts - 1)];
   }
 
+  Future<WebViewEnvironment?> _createAndRegisterEnvironment(
+    int normalized,
+  ) async {
+    final env = await _createEnvironment(normalized);
+    if (env != null) {
+      if (_isDisposed) {
+        try {
+          await env.dispose();
+        } catch (_) {}
+        return null;
+      }
+      _environments[normalized] = env;
+      _lastInitError = null;
+    }
+    return env;
+  }
+
   Future<WebViewEnvironment?> ensureEnvironment(int accountIndex) async {
     if (_isDisposed) return null;
     final normalized = accountIndex.clamp(0, maxAccounts - 1);
@@ -67,27 +84,15 @@ class WebViewProfileManager {
       return existing;
     }
 
-    final future = _createEnvironment(normalized);
-    _inFlight[normalized] = future;
-    try {
-      final env = await future;
-      if (env != null) {
-        if (_isDisposed) {
-          try {
-            await env.dispose();
-          } catch (_) {}
-          return null;
-        }
-        _environments[normalized] = env;
-        _lastInitError = null;
-      }
-      return env;
-    } finally {
+    late final Future<WebViewEnvironment?> future;
+    future = _createAndRegisterEnvironment(normalized).whenComplete(() {
       if (identical(_inFlight[normalized], future)) {
         final removed = _inFlight.remove(normalized);
         assert(removed != null || _isDisposed);
       }
-    }
+    });
+    _inFlight[normalized] = future;
+    return future;
   }
 
   Future<WebViewEnvironment?> _createEnvironment(int accountIndex) async {
