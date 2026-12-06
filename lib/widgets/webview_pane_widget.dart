@@ -18,25 +18,33 @@ class WebviewPaneWidget extends StatefulWidget {
   State<WebviewPaneWidget> createState() => _WebviewPaneWidgetState();
 }
 
-class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
-    with AutomaticKeepAliveClientMixin {
+class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
   InAppWebViewController? _activeWebController;
 
-  @override
-  bool get wantKeepAlive => true;
+  void _releaseActiveController() {
+    final active = _activeWebController;
+    if (active != null) {
+      try {
+        active.removeJavaScriptHandler(handlerName: 'onImageCaptured');
+      } catch (_) {}
+      widget.controller.unregisterWebController(widget.paneIndex, active);
+      _activeWebController = null;
+    }
+  }
 
   @override
   void dispose() {
-    final active = _activeWebController;
-    if (active != null) {
-      widget.controller.unregisterWebController(widget.paneIndex, active);
-    }
+    _releaseActiveController();
     super.dispose();
+  }
+
+  static bool _isAllowedNavigationScheme(String scheme) {
+    final s = scheme.toLowerCase();
+    return s == 'https' || s == 'http' || s == 'about' || s == 'blob';
   }
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
     final ctrl = widget.controller;
     final state = ctrl.paneStates[widget.paneIndex];
     final theme = Theme.of(context);
@@ -205,22 +213,50 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                 supportMultipleWindows: false,
                 mediaPlaybackRequiresUserGesture: false,
                 useHybridComposition: true,
+                useShouldOverrideUrlLoading: true,
                 userAgent: ctrl.settings.effectiveUserAgent,
               ),
+              shouldOverrideUrlLoading: (webController, navigationAction) async {
+                final uri = navigationAction.request.url;
+                if (uri == null) return NavigationActionPolicy.ALLOW;
+                final isMainFrame = navigationAction.isForMainFrame;
+                if (isMainFrame && !_isAllowedNavigationScheme(uri.scheme)) {
+                  return NavigationActionPolicy.CANCEL;
+                }
+                return NavigationActionPolicy.ALLOW;
+              },
               onWebViewCreated: (webController) {
+                if (!identical(_activeWebController, webController)) {
+                  _releaseActiveController();
+                }
                 _activeWebController = webController;
                 ctrl.registerWebController(widget.paneIndex, webController);
                 webController.addJavaScriptHandler(
                   handlerName: 'onImageCaptured',
-                  callback: (args) async {
-                    if (args.isEmpty || args.first is! Map) {
+                  callback: (List<dynamic> args) async {
+                    if (!mounted ||
+                        !identical(_activeWebController, webController)) {
                       return {'ok': false};
                     }
-                    final rawMap = args.first as Map;
-                    final base64Data = rawMap['base64']?.toString() ?? '';
+                    String? actualUrl;
+                    try {
+                      actualUrl = (await webController.getUrl())?.toString();
+                    } catch (_) {}
+                    if (actualUrl == null ||
+                        !ctrl.isAllowedAiStudioOrigin(actualUrl)) {
+                      return {'ok': false};
+                    }
+                    if (args.isEmpty) {
+                      return {'ok': false};
+                    }
+                    final firstArg = args.first;
+                    if (firstArg is! Map) {
+                      return {'ok': false};
+                    }
+                    final base64Data = firstArg['base64']?.toString() ?? '';
                     final mimeType =
-                        rawMap['mimeType']?.toString() ?? 'image/png';
-                    final source = rawMap['source']?.toString();
+                        firstArg['mimeType']?.toString() ?? 'image/png';
+                    final source = firstArg['source']?.toString();
                     if (base64Data.isEmpty) {
                       return {'ok': false};
                     }

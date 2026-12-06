@@ -6,6 +6,53 @@ import 'package:path/path.dart' as p;
 
 import 'app_settings.dart';
 
+class ImageMediaUtils {
+  static final RegExp _subtypePattern = RegExp(r'^[a-z0-9.+_-]+$');
+
+  static String sanitizeMimeType(String? raw) {
+    if (raw == null) return 'image/png';
+    final normalized = raw.trim().toLowerCase();
+    if (normalized.startsWith('image/') && normalized.length <= 64) {
+      final subtype = normalized.substring(6).split(';').first.trim();
+      if (_subtypePattern.hasMatch(subtype)) {
+        if (subtype == 'jpg') return 'image/jpeg';
+        return 'image/$subtype';
+      }
+    }
+    return 'image/png';
+  }
+
+  static String extensionForMime(String mimeType) {
+    final normalized = sanitizeMimeType(mimeType);
+    return switch (normalized) {
+      'image/jpeg' => '.jpg',
+      'image/webp' => '.webp',
+      'image/gif' => '.gif',
+      'image/bmp' => '.bmp',
+      'image/heic' => '.heic',
+      'image/heif' => '.heif',
+      'image/avif' => '.avif',
+      'image/tiff' => '.tiff',
+      _ => '.png',
+    };
+  }
+
+  static String inferMimeTypeFromPath(String filePath) {
+    final ext = p.extension(filePath).toLowerCase();
+    return switch (ext) {
+      '.jpg' || '.jpeg' => 'image/jpeg',
+      '.webp' => 'image/webp',
+      '.gif' => 'image/gif',
+      '.bmp' => 'image/bmp',
+      '.heic' => 'image/heic',
+      '.heif' => 'image/heif',
+      '.avif' => 'image/avif',
+      '.tif' || '.tiff' => 'image/tiff',
+      _ => 'image/png',
+    };
+  }
+}
+
 enum ReviewStatus {
   unreviewed('保留'),
   picked('採用'),
@@ -40,16 +87,8 @@ class ReferenceImageItem {
     return base64Encode(bytes);
   }
 
-  static String inferMimeType(String filePath) {
-    final ext = p.extension(filePath).toLowerCase();
-    return switch (ext) {
-      '.jpg' || '.jpeg' => 'image/jpeg',
-      '.webp' => 'image/webp',
-      '.gif' => 'image/gif',
-      '.bmp' => 'image/bmp',
-      _ => 'image/png',
-    };
-  }
+  static String inferMimeType(String filePath) =>
+      ImageMediaUtils.inferMimeTypeFromPath(filePath);
 }
 
 class GeneratedImageRecord {
@@ -122,22 +161,29 @@ class GeneratedImageRecord {
   };
 
   factory GeneratedImageRecord.fromDbMap(Map<String, dynamic> map) {
+    final paneIndexRaw = map['pane_index'];
+    final createdAtRaw = map['created_at'];
+    final durationRaw = map['duration_ms'];
+    final favRaw = map['is_favorite'];
+
     return GeneratedImageRecord(
       id: map['id'] as String,
       sessionId: map['session_id'] as String,
-      paneIndex: map['pane_index'] as int,
+      paneIndex: paneIndexRaw is num ? paneIndexRaw.toInt() : 0,
       filePath: map['file_path'] as String,
-      mimeType: (map['mime_type'] as String?) ?? 'image/png',
+      mimeType: ImageMediaUtils.sanitizeMimeType(map['mime_type'] as String?),
       status: ReviewStatus.fromName(map['status'] as String?),
-      isFavorite: (map['is_favorite'] as int? ?? 0) == 1,
+      isFavorite: (favRaw is num ? favRaw.toInt() : 0) == 1,
       note: (map['note'] as String?) ?? '',
       sourceMode: WorkspaceMode.values.firstWhere(
         (e) => e.name == map['source_mode'],
         orElse: () => WorkspaceMode.webview,
       ),
       modelId: (map['model_id'] as String?) ?? '',
-      createdAt: DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int),
-      durationMs: map['duration_ms'] as int?,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        createdAtRaw is num ? createdAtRaw.toInt() : 0,
+      ),
+      durationMs: durationRaw is num ? durationRaw.toInt() : null,
       captionText: map['caption_text'] as String?,
     );
   }
@@ -218,11 +264,15 @@ class GenerationSession {
       try {
         final decoded = jsonDecode(rawRefs);
         if (decoded is List) {
-          refs = decoded.whereType<String>().toList();
+          refs = decoded
+              .whereType<String>()
+              .where((e) => e.trim().isNotEmpty)
+              .toList();
         }
       } catch (_) {}
     }
 
+    final createdAtRaw = map['created_at'];
     return GenerationSession(
       id: map['id'] as String,
       prompt: (map['prompt'] as String?) ?? '',
@@ -233,7 +283,9 @@ class GenerationSession {
       ),
       modelId: (map['model_id'] as String?) ?? '',
       aspectRatio: (map['aspect_ratio'] as String?) ?? '1:1',
-      createdAt: DateTime.fromMillisecondsSinceEpoch(map['created_at'] as int),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        createdAtRaw is num ? createdAtRaw.toInt() : 0,
+      ),
       images: images,
     );
   }

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
 import 'safe_file_image.dart';
+import 'ui_helpers.dart';
 
 class ApiPaneGrid extends StatelessWidget {
   const ApiPaneGrid({
@@ -27,18 +28,11 @@ class ApiPaneGrid extends StatelessWidget {
       padding: const EdgeInsets.all(8),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final rowCount = (count / crossAxisCount).ceil();
-          final tileWidth =
-              (constraints.maxWidth - (crossAxisCount - 1) * 8) /
-              crossAxisCount;
-          final tileHeight =
-              (constraints.maxHeight - (rowCount - 1) * 8) / rowCount;
-          final rawRatio = (tileWidth > 0 && tileHeight > 0)
-              ? tileWidth / tileHeight
-              : 1.0;
-          final aspectRatio = rawRatio.isFinite
-              ? rawRatio.clamp(0.45, 2.5)
-              : 1.0;
+          final aspectRatio = computeResponsiveGridAspectRatio(
+            constraints: constraints,
+            itemCount: count,
+            crossAxisCount: crossAxisCount,
+          );
 
           return GridView.builder(
             physics: const NeverScrollableScrollPhysics(),
@@ -139,11 +133,15 @@ class _ApiPaneCard extends StatelessWidget {
                         ? Colors.green
                         : null,
                     icon: const Icon(Icons.check_circle_outline),
-                    onPressed: () => controller.updateImageReview(
-                      imageId: record.id,
-                      status: record.status == ReviewStatus.picked
-                          ? ReviewStatus.unreviewed
-                          : ReviewStatus.picked,
+                    onPressed: () => runGuardedUiAction(
+                      context,
+                      () => controller.updateImageReview(
+                        imageId: record.id,
+                        status: record.status == ReviewStatus.picked
+                            ? ReviewStatus.unreviewed
+                            : ReviewStatus.picked,
+                      ),
+                      errorPrefix: 'レビュー更新に失敗しました',
                     ),
                   ),
                   IconButton(
@@ -158,11 +156,15 @@ class _ApiPaneCard extends StatelessWidget {
                         ? theme.colorScheme.error
                         : null,
                     icon: const Icon(Icons.cancel_outlined),
-                    onPressed: () => controller.updateImageReview(
-                      imageId: record.id,
-                      status: record.status == ReviewStatus.rejected
-                          ? ReviewStatus.unreviewed
-                          : ReviewStatus.rejected,
+                    onPressed: () => runGuardedUiAction(
+                      context,
+                      () => controller.updateImageReview(
+                        imageId: record.id,
+                        status: record.status == ReviewStatus.rejected
+                            ? ReviewStatus.unreviewed
+                            : ReviewStatus.rejected,
+                      ),
+                      errorPrefix: 'レビュー更新に失敗しました',
                     ),
                   ),
                   IconButton(
@@ -177,9 +179,13 @@ class _ApiPaneCard extends StatelessWidget {
                     icon: Icon(
                       record.isFavorite ? Icons.star : Icons.star_border,
                     ),
-                    onPressed: () => controller.updateImageReview(
-                      imageId: record.id,
-                      isFavorite: !record.isFavorite,
+                    onPressed: () => runGuardedUiAction(
+                      context,
+                      () => controller.updateImageReview(
+                        imageId: record.id,
+                        isFavorite: !record.isFavorite,
+                      ),
+                      errorPrefix: 'お気に入り更新に失敗しました',
                     ),
                   ),
                 ],
@@ -194,9 +200,13 @@ class _ApiPaneCard extends StatelessWidget {
                   icon: const Icon(Icons.refresh),
                   onPressed: state.isApiGenerating
                       ? null
-                      : () => controller.regenerateSingleApiPane(
-                          paneIndex: paneIndex,
-                          prompt: promptController.text,
+                      : () => runGuardedUiAction(
+                          context,
+                          () => controller.regenerateSingleApiPane(
+                            paneIndex: paneIndex,
+                            prompt: promptController.text,
+                          ),
+                          errorPrefix: '再生成に失敗しました',
                         ),
                 ),
               ],
@@ -262,6 +272,7 @@ class _ApiPaneCard extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             InteractiveViewer(
+              key: ValueKey('api_viewer_${record.id}'),
               minScale: 1,
               maxScale: 5,
               child: Image(

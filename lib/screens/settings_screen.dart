@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
+import '../widgets/ui_helpers.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -21,6 +22,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _account2LabelCtrl;
   late final TextEditingController _selectorJsonCtrl;
 
+  late AppSettings _lastSyncedSettings;
+  int? _pendingSliderStaggerMs;
   bool _obscureApiKey = true;
   bool _testingConnection = false;
   String? _connectionMessage;
@@ -32,6 +35,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     final s = widget.controller.settings;
+    _lastSyncedSettings = s;
     _apiKeyCtrl = TextEditingController(text: s.geminiApiKey);
     _customModelCtrl = TextEditingController(text: s.customApiModelId);
     _aiStudioUrlCtrl = TextEditingController(text: s.aiStudioUrl);
@@ -41,10 +45,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _selectorJsonCtrl = TextEditingController(
       text: s.selectorConfig.toPrettyJson(),
     );
+    widget.controller.addListener(_handleExternalSettingsChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_handleExternalSettingsChange);
+      widget.controller.addListener(_handleExternalSettingsChange);
+      _handleExternalSettingsChange();
+    }
+  }
+
+  void _handleExternalSettingsChange() {
+    if (!mounted) return;
+    final next = widget.controller.settings;
+    if (next == _lastSyncedSettings) return;
+
+    void syncField(
+      TextEditingController ctrl,
+      String prevValue,
+      String nextValue,
+    ) {
+      if (ctrl.text == prevValue && prevValue != nextValue) {
+        ctrl.text = nextValue;
+      }
+    }
+
+    syncField(_apiKeyCtrl, _lastSyncedSettings.geminiApiKey, next.geminiApiKey);
+    syncField(
+      _customModelCtrl,
+      _lastSyncedSettings.customApiModelId,
+      next.customApiModelId,
+    );
+    syncField(
+      _aiStudioUrlCtrl,
+      _lastSyncedSettings.aiStudioUrl,
+      next.aiStudioUrl,
+    );
+    syncField(
+      _customUaCtrl,
+      _lastSyncedSettings.customUserAgent,
+      next.customUserAgent,
+    );
+    syncField(
+      _account1LabelCtrl,
+      _lastSyncedSettings.account1Label,
+      next.account1Label,
+    );
+    syncField(
+      _account2LabelCtrl,
+      _lastSyncedSettings.account2Label,
+      next.account2Label,
+    );
+    if (_lastSyncedSettings.selectorConfig != next.selectorConfig) {
+      final prevPretty = _lastSyncedSettings.selectorConfig.toPrettyJson();
+      final nextPretty = next.selectorConfig.toPrettyJson();
+      if (_selectorJsonCtrl.text == prevPretty && prevPretty != nextPretty) {
+        _selectorJsonCtrl.text = nextPretty;
+      }
+    }
+    _lastSyncedSettings = next;
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_handleExternalSettingsChange);
     _apiKeyCtrl.dispose();
     _customModelCtrl.dispose();
     _aiStudioUrlCtrl.dispose();
@@ -70,17 +137,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     SelectorConfig parsedSelectors;
     try {
-      parsedSelectors = SelectorConfig.tryParseJson(_selectorJsonCtrl.text);
+      parsedSelectors = SelectorConfig.tryParseStrictJson(
+        _selectorJsonCtrl.text,
+      );
       setState(() => _selectorError = null);
+    } on FormatException catch (e) {
+      setState(() => _selectorError = e.message);
+      return;
     } catch (e) {
       setState(() => _selectorError = 'JSON 構文エラー: $e');
       return;
     }
 
     final current = widget.controller.settings;
+    final normalizedCustomModel = AppSettings.normalizeModelId(
+      _customModelCtrl.text,
+    );
     final updated = current.copyWith(
       geminiApiKey: _apiKeyCtrl.text.trim(),
-      customApiModelId: _customModelCtrl.text.trim(),
+      customApiModelId: normalizedCustomModel,
       aiStudioUrl: resolvedUrl,
       customUserAgent: _customUaCtrl.text.trim(),
       account1Label: _account1LabelCtrl.text.trim().isEmpty
@@ -94,6 +169,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       await widget.controller.updateSettings(updated);
       if (!mounted) return;
+      final saved = widget.controller.settings;
+      _lastSyncedSettings = saved;
+      _aiStudioUrlCtrl.text = saved.aiStudioUrl;
+      _customModelCtrl.text = saved.customApiModelId;
+      _account1LabelCtrl.text = saved.account1Label;
+      _account2LabelCtrl.text = saved.account2Label;
+      _selectorJsonCtrl.text = saved.selectorConfig.toPrettyJson();
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
@@ -110,8 +192,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _testingConnection = true;
       _connectionMessage = null;
     });
-    final modelId = _customModelCtrl.text.trim().isNotEmpty
-        ? _customModelCtrl.text.trim()
+    final customModel = AppSettings.normalizeModelId(_customModelCtrl.text);
+    final modelId = customModel.isNotEmpty
+        ? customModel
         : widget.controller.settings.apiModelId;
     var ok = false;
     var msg = '';
@@ -144,393 +227,485 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
-    final settings = ctrl.settings;
-    final theme = Theme.of(context);
-    final effectivePresetValue =
-        GeminiImageModelPreset.presets.any((p) => p.id == settings.apiModelId)
-        ? settings.apiModelId
-        : GeminiImageModelPreset.presets.first.id;
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Text('有料 Gemini API モード設定', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: _apiKeyCtrl,
-                  obscureText: _obscureApiKey,
-                  decoration: InputDecoration(
-                    labelText: 'Gemini API キー',
-                    hintText: 'AIza...',
-                    border: const OutlineInputBorder(),
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        _obscureApiKey
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                      ),
-                      onPressed: () =>
-                          setState(() => _obscureApiKey = !_obscureApiKey),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  key: ValueKey('api_model_$effectivePresetValue'),
-                  initialValue: effectivePresetValue,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: '画像生成モデル（プリセット）',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: GeminiImageModelPreset.presets
-                      .map(
-                        (preset) => DropdownMenuItem(
-                          value: preset.id,
-                          child: Text(
-                            '${preset.displayName} (約 \$${preset.approxUsdPer1kImage}/枚)',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    if (value != null) {
-                      ctrl.updateSettings(settings.copyWith(apiModelId: value));
-                    }
-                  },
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _customModelCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'カスタムモデル ID（任意・空欄ならプリセットを使用）',
-                    hintText: '例: gemini-nano-banana-2.1',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
+    return ListenableBuilder(
+      listenable: ctrl,
+      builder: (context, _) {
+        final settings = ctrl.settings;
+        final theme = Theme.of(context);
+        final effectivePresetValue =
+            GeminiImageModelPreset.presets.any(
+              (p) => p.id == settings.apiModelId,
+            )
+            ? settings.apiModelId
+            : GeminiImageModelPreset.presets.first.id;
+        final displayedStaggerMs =
+            (_pendingSliderStaggerMs ?? settings.broadcastStaggerIntervalMs)
+                .clamp(
+                  AppSettings.minBroadcastStaggerIntervalMs,
+                  AppSettings.maxBroadcastStaggerIntervalMs,
+                );
+
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text('有料 Gemini API モード設定', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    OutlinedButton.icon(
-                      onPressed: _testingConnection ? null : _testConnection,
-                      icon: _testingConnection
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.network_check),
-                      label: const Text('API 接続テスト'),
-                    ),
-                    const SizedBox(width: 12),
-                    if (_connectionMessage != null)
-                      Expanded(
-                        child: Text(
-                          _connectionMessage!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: _connectionOk
-                                ? Colors.green
-                                : theme.colorScheme.error,
+                    TextField(
+                      controller: _apiKeyCtrl,
+                      obscureText: _obscureApiKey,
+                      decoration: InputDecoration(
+                        labelText: 'Gemini API キー',
+                        hintText: 'AIza...',
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            _obscureApiKey
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
                           ),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 20),
-        Text('一斉送信・エラー対策設定', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('一斉送信にタイムラグを入れる'),
-                  subtitle: const Text(
-                    '同時送信によるレート制限・タイムアウト等のエラーを防ぐため、画面ごとに待機時間を空けて順番に送信します（WebView / 有料 API 共通）。',
-                  ),
-                  value: settings.broadcastStaggerEnabled,
-                  onChanged: (v) => ctrl.setBroadcastStagger(enabled: v),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '送信間隔: ${AppSettings.formatBroadcastStaggerLabel(settings.broadcastStaggerIntervalMs)} (${settings.broadcastStaggerIntervalMs} ms)',
-                  style: theme.textTheme.titleSmall,
-                ),
-                Slider(
-                  min: AppSettings.minBroadcastStaggerIntervalMs.toDouble(),
-                  max: AppSettings.maxBroadcastStaggerIntervalMs.toDouble(),
-                  divisions: (AppSettings.maxBroadcastStaggerIntervalMs -
-                          AppSettings.minBroadcastStaggerIntervalMs) ~/
-                      500,
-                  value: settings.broadcastStaggerIntervalMs
-                      .clamp(
-                        AppSettings.minBroadcastStaggerIntervalMs,
-                        AppSettings.maxBroadcastStaggerIntervalMs,
-                      )
-                      .toDouble(),
-                  label: AppSettings.formatBroadcastStaggerLabel(
-                    settings.broadcastStaggerIntervalMs,
-                  ),
-                  onChanged: (v) {
-                    final rounded = ((v / 500).round() * 500).clamp(
-                      AppSettings.minBroadcastStaggerIntervalMs,
-                      AppSettings.maxBroadcastStaggerIntervalMs,
-                    );
-                    ctrl.setBroadcastStagger(intervalMs: rounded);
-                  },
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    for (final ms in AppSettings.broadcastStaggerPresetsMs)
-                      ChoiceChip(
-                        label: Text(
-                          AppSettings.formatBroadcastStaggerLabel(ms),
-                        ),
-                        selected: settings.broadcastStaggerIntervalMs == ms,
-                        onSelected: (_) => ctrl.setBroadcastStagger(
-                          enabled: true,
-                          intervalMs: ms,
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 20),
-        Text('Google AI Studio WebView 設定', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: _aiStudioUrlCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'AI Studio 初期 URL',
-                    border: const OutlineInputBorder(),
-                    errorText: _urlError,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<UserAgentPreset>(
-                  key: ValueKey('ua_preset_${settings.userAgentPreset.name}'),
-                  initialValue: settings.userAgentPreset,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'User-Agent プリセット（Google ログイン・権限エラー対策）',
-                    helperText:
-                        'Windows 版では「デフォルト」を推奨（UA と Client Hints の不整合による権限エラーを防止）',
-                    helperMaxLines: 2,
-                    border: OutlineInputBorder(),
-                  ),
-                  items: UserAgentPreset.values
-                      .map(
-                        (preset) => DropdownMenuItem(
-                          value: preset,
-                          child: Text(
-                            preset.label,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    if (value != null) {
-                      ctrl.updateSettings(
-                        settings.copyWith(userAgentPreset: value),
-                      );
-                    }
-                  },
-                ),
-                if (settings.userAgentPreset == UserAgentPreset.custom) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _customUaCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'カスタム User-Agent',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('WebView 内の生成画像を自動キャプチャ'),
-                  subtitle: const Text(
-                    'MutationObserver で新規画像を検知してローカルライブラリへ自動保存します',
-                  ),
-                  value: settings.autoCaptureWebviewImages,
-                  onChanged: (v) => ctrl.updateSettings(
-                    settings.copyWith(autoCaptureWebviewImages: v),
-                  ),
-                ),
-                const Divider(height: 24),
-                Text('同時ログインアカウント設定', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(
-                  ctrl.supportsMultiAccount
-                      ? '1アカウント共有（全画面で同じセッション）と、2アカウント同時ログイン（Windows WebView2 プロファイル分離）を切り替えられます。'
-                      : '現在のプラットフォームでは1アカウント共有モードのみ利用できます（2アカウント分離は Windows 版 WebView2 対応）。',
-                  style: theme.textTheme.bodySmall,
-                ),
-                const SizedBox(height: 10),
-                SegmentedButton<WebViewAccountMode>(
-                  segments: WebViewAccountMode.values
-                      .map(
-                        (mode) => ButtonSegment(
-                          value: mode,
-                          label: Text(mode.label),
-                        ),
-                      )
-                      .toList(),
-                  selected: {settings.webViewAccountMode},
-                  onSelectionChanged: (set) =>
-                      ctrl.setWebViewAccountMode(set.first),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _account1LabelCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'アカウント1 表示名',
-                          border: OutlineInputBorder(),
+                          onPressed: () =>
+                              setState(() => _obscureApiKey = !_obscureApiKey),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextField(
-                        controller: _account2LabelCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'アカウント2 表示名',
-                          border: OutlineInputBorder(),
-                        ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('api_model_$effectivePresetValue'),
+                      initialValue: effectivePresetValue,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: '画像生成モデル（プリセット）',
+                        border: OutlineInputBorder(),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        final ok = await ctrl.logoutAccount(0);
-                        if (!context.mounted) return;
-                        final label = ctrl.settings.accountLabel(0);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              ok
-                                  ? '$label からログアウトしました。'
-                                  : '$label の Cookie 削除に失敗しました。',
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.logout, size: 16),
-                      label: Text('${settings.accountLabel(0)} をログアウト'),
-                    ),
-                    if (ctrl.supportsMultiAccount)
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final ok = await ctrl.logoutAccount(1);
-                          if (!context.mounted) return;
-                          final label = ctrl.settings.accountLabel(1);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                ok
-                                    ? '$label からログアウトしました。'
-                                    : '$label の Cookie 削除に失敗しました。',
+                      items: GeminiImageModelPreset.presets
+                          .map(
+                            (preset) => DropdownMenuItem(
+                              value: preset.id,
+                              child: Text(
+                                '${preset.displayName} (約 \$${preset.approxUsdPer1kImage}/枚)',
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          runGuardedUiAction(
+                            context,
+                            () => ctrl.updateSettings(
+                              settings.copyWith(apiModelId: value),
+                            ),
+                            errorPrefix: 'モデルの変更に失敗しました',
                           );
-                        },
-                        icon: const Icon(Icons.logout, size: 16),
-                        label: Text('${settings.accountLabel(1)} をログアウト'),
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _customModelCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'カスタムモデル ID（任意・空欄ならプリセットを使用）',
+                        hintText: '例: gemini-nano-banana-2.1',
+                        border: OutlineInputBorder(),
                       ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _testingConnection
+                              ? null
+                              : _testConnection,
+                          icon: _testingConnection
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.network_check),
+                          label: const Text('API 接続テスト'),
+                        ),
+                        const SizedBox(width: 12),
+                        if (_connectionMessage != null)
+                          Expanded(
+                            child: Text(
+                              _connectionMessage!,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: _connectionOk
+                                    ? Colors.green
+                                    : theme.colorScheme.error,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 20),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'AI Studio DOM セレクタ定義 (JSON)',
-                style: theme.textTheme.titleLarge,
               ),
             ),
-            TextButton.icon(
-              onPressed: _resetSelectors,
-              icon: const Icon(Icons.restore),
-              label: const Text('初期値に戻す'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'AI Studio 側の UI 変更で一斉入力や画像回収が動かなくなった場合、アプリを再ビルドせずにここで CSS セレクタを調整できます。',
-                  style: theme.textTheme.bodySmall,
+            const SizedBox(height: 20),
+            Text('一斉送信・エラー対策設定', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('一斉送信にタイムラグを入れる'),
+                      subtitle: const Text(
+                        '同時送信によるレート制限・タイムアウト等のエラーを防ぐため、画面ごとに待機時間を空けて順番に送信します（WebView / 有料 API 共通）。',
+                      ),
+                      value: settings.broadcastStaggerEnabled,
+                      onChanged: (v) => runGuardedUiAction(
+                        context,
+                        () => ctrl.setBroadcastStagger(enabled: v),
+                        errorPrefix: 'タイムラグ設定の更新に失敗しました',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '送信間隔: ${AppSettings.formatBroadcastStaggerLabel(displayedStaggerMs)} ($displayedStaggerMs ms)',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    Slider(
+                      min: AppSettings.minBroadcastStaggerIntervalMs.toDouble(),
+                      max: AppSettings.maxBroadcastStaggerIntervalMs.toDouble(),
+                      divisions:
+                          (AppSettings.maxBroadcastStaggerIntervalMs -
+                              AppSettings.minBroadcastStaggerIntervalMs) ~/
+                          500,
+                      value: displayedStaggerMs.toDouble(),
+                      label: AppSettings.formatBroadcastStaggerLabel(
+                        displayedStaggerMs,
+                      ),
+                      onChanged: (v) {
+                        final rounded = ((v / 500).round() * 500).clamp(
+                          AppSettings.minBroadcastStaggerIntervalMs,
+                          AppSettings.maxBroadcastStaggerIntervalMs,
+                        );
+                        setState(() => _pendingSliderStaggerMs = rounded);
+                      },
+                      onChangeEnd: (v) {
+                        final rounded = ((v / 500).round() * 500).clamp(
+                          AppSettings.minBroadcastStaggerIntervalMs,
+                          AppSettings.maxBroadcastStaggerIntervalMs,
+                        );
+                        setState(() => _pendingSliderStaggerMs = null);
+                        runGuardedUiAction(
+                          context,
+                          () => ctrl.setBroadcastStagger(intervalMs: rounded),
+                          errorPrefix: '送信間隔の保存に失敗しました',
+                        );
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final ms in AppSettings.broadcastStaggerPresetsMs)
+                          ChoiceChip(
+                            label: Text(
+                              AppSettings.formatBroadcastStaggerLabel(ms),
+                            ),
+                            selected: displayedStaggerMs == ms,
+                            onSelected: (_) {
+                              setState(() => _pendingSliderStaggerMs = null);
+                              runGuardedUiAction(
+                                context,
+                                () => ctrl.setBroadcastStagger(
+                                  enabled: true,
+                                  intervalMs: ms,
+                                ),
+                                errorPrefix: '送信間隔の保存に失敗しました',
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _selectorJsonCtrl,
-                  maxLines: 12,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                  decoration: InputDecoration(
-                    border: const OutlineInputBorder(),
-                    errorText: _selectorError,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              'Google AI Studio WebView 設定',
+              style: theme.textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: _aiStudioUrlCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'AI Studio 初期 URL',
+                        border: const OutlineInputBorder(),
+                        errorText: _urlError,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<UserAgentPreset>(
+                      key: ValueKey(
+                        'ua_preset_${settings.userAgentPreset.name}',
+                      ),
+                      initialValue: settings.userAgentPreset,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'User-Agent プリセット（Google ログイン・権限エラー対策）',
+                        helperText:
+                            'Windows 版では「デフォルト」を推奨（UA と Client Hints の不整合による権限エラーを防止）',
+                        helperMaxLines: 2,
+                        border: OutlineInputBorder(),
+                      ),
+                      items: UserAgentPreset.values
+                          .map(
+                            (preset) => DropdownMenuItem(
+                              value: preset,
+                              child: Text(
+                                preset.label,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          runGuardedUiAction(
+                            context,
+                            () => ctrl.updateSettings(
+                              settings.copyWith(
+                                userAgentPreset: value,
+                                customUserAgent: value == UserAgentPreset.custom
+                                    ? _customUaCtrl.text.trim()
+                                    : null,
+                              ),
+                            ),
+                            errorPrefix: 'User-Agent の変更に失敗しました',
+                          );
+                        }
+                      },
+                    ),
+                    if (settings.userAgentPreset == UserAgentPreset.custom) ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _customUaCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'カスタム User-Agent',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('WebView 内の生成画像を自動キャプチャ'),
+                      subtitle: const Text(
+                        'MutationObserver で新規画像を検知してローカルライブラリへ自動保存します',
+                      ),
+                      value: settings.autoCaptureWebviewImages,
+                      onChanged: (v) => runGuardedUiAction(
+                        context,
+                        () => ctrl.updateSettings(
+                          settings.copyWith(autoCaptureWebviewImages: v),
+                        ),
+                        errorPrefix: '自動キャプチャ設定の更新に失敗しました',
+                      ),
+                    ),
+                    const Divider(height: 24),
+                    Text('同時ログインアカウント設定', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 4),
+                    Text(
+                      ctrl.supportsMultiAccount
+                          ? '1アカウント共有（全画面で同じセッション）と、2アカウント同時ログイン（Windows WebView2 プロファイル分離）を切り替えられます。'
+                          : '現在のプラットフォームでは1アカウント共有モードのみ利用できます（2アカウント分離は Windows 版 WebView2 対応）。',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<WebViewAccountMode>(
+                      segments: WebViewAccountMode.values
+                          .map(
+                            (mode) => ButtonSegment(
+                              value: mode,
+                              label: Text(mode.label),
+                            ),
+                          )
+                          .toList(),
+                      selected: {settings.webViewAccountMode},
+                      onSelectionChanged: (set) => runGuardedUiAction(
+                        context,
+                        () => ctrl.setWebViewAccountMode(set.first),
+                        errorPrefix: 'アカウントモードの切替に失敗しました',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final field1 = TextField(
+                          controller: _account1LabelCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'アカウント1 表示名',
+                            border: OutlineInputBorder(),
+                          ),
+                        );
+                        final field2 = TextField(
+                          controller: _account2LabelCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'アカウント2 表示名',
+                            border: OutlineInputBorder(),
+                          ),
+                        );
+                        if (constraints.maxWidth < 420) {
+                          return Column(
+                            children: [
+                              field1,
+                              const SizedBox(height: 12),
+                              field2,
+                            ],
+                          );
+                        }
+                        return Row(
+                          children: [
+                            Expanded(child: field1),
+                            const SizedBox(width: 12),
+                            Expanded(child: field2),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            try {
+                              final ok = await ctrl.logoutAccount(0);
+                              if (!context.mounted) return;
+                              final label = ctrl.settings.accountLabel(0);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    ok
+                                        ? '$label からログアウトしました。'
+                                        : '$label の Cookie 削除に失敗しました。',
+                                  ),
+                                ),
+                              );
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('ログアウトに失敗しました: $e')),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.logout, size: 16),
+                          label: Text('${settings.accountLabel(0)} をログアウト'),
+                        ),
+                        if (ctrl.supportsMultiAccount)
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              try {
+                                final ok = await ctrl.logoutAccount(1);
+                                if (!context.mounted) return;
+                                final label = ctrl.settings.accountLabel(1);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      ok
+                                          ? '$label からログアウトしました。'
+                                          : '$label の Cookie 削除に失敗しました。',
+                                    ),
+                                  ),
+                                );
+                              } catch (e) {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('ログアウトに失敗しました: $e')),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.logout, size: 16),
+                            label: Text('${settings.accountLabel(1)} をログアウト'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'AI Studio DOM セレクタ定義 (JSON)',
+                    style: theme.textTheme.titleLarge,
                   ),
+                ),
+                TextButton.icon(
+                  onPressed: _resetSelectors,
+                  icon: const Icon(Icons.restore),
+                  label: const Text('初期値に戻す'),
                 ),
               ],
             ),
-          ),
-        ),
-        const SizedBox(height: 20),
-        Align(
-          alignment: Alignment.centerRight,
-          child: FilledButton.icon(
-            onPressed: _saveAll,
-            icon: const Icon(Icons.save),
-            label: const Text('設定を保存'),
-          ),
-        ),
-        const SizedBox(height: 24),
-      ],
+            const SizedBox(height: 6),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'AI Studio 側の UI 変更で一斉入力や画像回収が動かなくなった場合、アプリを再ビルドせずにここで CSS セレクタを調整できます。',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _selectorJsonCtrl,
+                      maxLines: 12,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
+                      decoration: InputDecoration(
+                        border: const OutlineInputBorder(),
+                        errorText: _selectorError,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.icon(
+                onPressed: _saveAll,
+                icon: const Icon(Icons.save),
+                label: const Text('設定を保存'),
+              ),
+            ),
+            const SizedBox(height: 24),
+          ],
+        );
+      },
     );
   }
 }

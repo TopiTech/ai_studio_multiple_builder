@@ -16,101 +16,132 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedTab = 0;
+  late bool _isInitialized;
+
+  @override
+  void initState() {
+    super.initState();
+    _isInitialized = widget.controller.isInitialized;
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      _isInitialized = widget.controller.isInitialized;
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (widget.controller.isInitialized != _isInitialized && mounted) {
+      setState(() {
+        _isInitialized = widget.controller.isInitialized;
+      });
+    }
+  }
+
+  Widget _buildLibraryBadge(IconData iconData) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final count = widget.controller.sessions.length;
+        return Badge(
+          isLabelVisible: count > 0,
+          label: Text('$count'),
+          child: Icon(iconData),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.controller,
-      builder: (context, _) {
-        if (!widget.controller.isInitialized) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        }
+    if (!_isInitialized) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
 
-        final isWide = MediaQuery.of(context).size.width >= 820;
-        final pages = [
-          WorkspaceScreen(
-            controller: widget.controller,
-            onOpenSettings: () => setState(() => _selectedTab = 2),
-          ),
-          LibraryScreen(controller: widget.controller),
-          SettingsScreen(controller: widget.controller),
-        ];
+    final isWide = MediaQuery.sizeOf(context).width >= 820;
+    final pages = [
+      WorkspaceScreen(
+        controller: widget.controller,
+        onOpenSettings: () => setState(() => _selectedTab = 2),
+      ),
+      LibraryScreen(controller: widget.controller),
+      SettingsScreen(controller: widget.controller),
+    ];
 
-        Widget buildLibraryBadge(IconData iconData) {
-          return Badge(
-            isLabelVisible: widget.controller.sessions.isNotEmpty,
-            label: Text('${widget.controller.sessions.length}'),
-            child: Icon(iconData),
-          );
-        }
+    final destinations = [
+      const NavigationDestination(
+        icon: Icon(Icons.grid_view_outlined),
+        selectedIcon: Icon(Icons.grid_view),
+        label: 'ワークスペース',
+      ),
+      NavigationDestination(
+        icon: _buildLibraryBadge(Icons.photo_library_outlined),
+        selectedIcon: _buildLibraryBadge(Icons.photo_library),
+        label: '画像ライブラリ',
+      ),
+      const NavigationDestination(
+        icon: Icon(Icons.settings_outlined),
+        selectedIcon: Icon(Icons.settings),
+        label: '設定',
+      ),
+    ];
 
-        final destinations = [
-          const NavigationDestination(
-            icon: Icon(Icons.grid_view_outlined),
-            selectedIcon: Icon(Icons.grid_view),
-            label: 'ワークスペース',
-          ),
-          NavigationDestination(
-            icon: buildLibraryBadge(Icons.photo_library_outlined),
-            selectedIcon: buildLibraryBadge(Icons.photo_library),
-            label: '画像ライブラリ',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: '設定',
-          ),
-        ];
-
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('AI Studio Multiple Builder'),
-            centerTitle: false,
-          ),
-          body: Row(
-            children: [
-              if (isWide)
-                NavigationRail(
-                  selectedIndex: _selectedTab,
-                  onDestinationSelected: (i) =>
-                      setState(() => _selectedTab = i),
-                  labelType: NavigationRailLabelType.all,
-                  destinations: [
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.grid_view_outlined),
-                      selectedIcon: Icon(Icons.grid_view),
-                      label: Text('ワークスペース'),
-                    ),
-                    NavigationRailDestination(
-                      icon: buildLibraryBadge(Icons.photo_library_outlined),
-                      selectedIcon: buildLibraryBadge(Icons.photo_library),
-                      label: const Text('画像ライブラリ'),
-                    ),
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.settings_outlined),
-                      selectedIcon: Icon(Icons.settings),
-                      label: Text('設定'),
-                    ),
-                  ],
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('AI Studio Multiple Builder'),
+        centerTitle: false,
+      ),
+      body: Row(
+        children: [
+          if (isWide)
+            NavigationRail(
+              selectedIndex: _selectedTab,
+              onDestinationSelected: (i) => setState(() => _selectedTab = i),
+              labelType: NavigationRailLabelType.all,
+              destinations: [
+                const NavigationRailDestination(
+                  icon: Icon(Icons.grid_view_outlined),
+                  selectedIcon: Icon(Icons.grid_view),
+                  label: Text('ワークスペース'),
                 ),
-              if (isWide) const VerticalDivider(width: 1),
-              Expanded(
-                child: IndexedStack(index: _selectedTab, children: pages),
-              ),
-            ],
-          ),
-          bottomNavigationBar: isWide
-              ? null
-              : NavigationBar(
-                  selectedIndex: _selectedTab,
-                  onDestinationSelected: (i) =>
-                      setState(() => _selectedTab = i),
-                  destinations: destinations,
+                NavigationRailDestination(
+                  icon: _buildLibraryBadge(Icons.photo_library_outlined),
+                  selectedIcon: _buildLibraryBadge(Icons.photo_library),
+                  label: const Text('画像ライブラリ'),
                 ),
-        );
-      },
+                const NavigationRailDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings),
+                  label: Text('設定'),
+                ),
+              ],
+            ),
+          if (isWide) const VerticalDivider(width: 1),
+          Expanded(
+            child: IndexedStack(index: _selectedTab, children: pages),
+          ),
+        ],
+      ),
+      bottomNavigationBar: isWide
+          ? null
+          : NavigationBar(
+              selectedIndex: _selectedTab,
+              onDestinationSelected: (i) => setState(() => _selectedTab = i),
+              destinations: destinations,
+            ),
     );
   }
 }

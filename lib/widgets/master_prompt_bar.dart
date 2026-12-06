@@ -7,6 +7,7 @@ import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import 'safe_file_image.dart';
+import 'ui_helpers.dart';
 
 class MasterPromptBar extends StatefulWidget {
   const MasterPromptBar({
@@ -27,15 +28,6 @@ class MasterPromptBar extends StatefulWidget {
 class _MasterPromptBarState extends State<MasterPromptBar> {
   bool _autoSubmitWebview = true;
 
-  static const List<String> _aspectRatios = [
-    '1:1',
-    '16:9',
-    '9:16',
-    '4:3',
-    '3:4',
-    'auto',
-  ];
-
   Future<void> _pickReferenceImages() async {
     try {
       final files = await FilePicker.pickFiles(
@@ -54,8 +46,26 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
           ),
         );
       }
-      if (items.isNotEmpty) {
-        widget.controller.addReferenceImages(items);
+      if (!mounted) return;
+      if (items.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('選択した画像のファイルパスを取得できませんでした。')),
+        );
+        return;
+      }
+      final existingPaths = widget.controller.referenceImages
+          .map((e) => e.filePath)
+          .toSet();
+      final newUniqueCount = items
+          .where((e) => !existingPaths.contains(e.filePath))
+          .length;
+      final added = widget.controller.addReferenceImages(items);
+      if (added < newUniqueCount) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('参照画像は最大14枚までです。上限を超えた画像はスキップされました。'),
+          ),
+        );
       }
     } catch (e) {
       if (!mounted) return;
@@ -124,11 +134,11 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
               ),
             if (ctrl.referenceImages.isNotEmpty)
               SizedBox(
-                height: 62,
+                height: 68,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   itemCount: ctrl.referenceImages.length + 1,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  separatorBuilder: (_, _) => const SizedBox(width: 4),
                   itemBuilder: (context, index) {
                     if (index == ctrl.referenceImages.length) {
                       return Center(
@@ -140,41 +150,47 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       );
                     }
                     final item = ctrl.referenceImages[index];
-                    return Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Image(
-                            image: SafeFileImage(File(item.filePath)),
-                            width: 56,
-                            height: 56,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Container(
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 6, right: 6),
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image(
+                              image: SafeFileImage.thumbnail(
+                                File(item.filePath),
+                                cacheWidth: 256,
+                              ),
                               width: 56,
                               height: 56,
-                              color: theme.colorScheme.surfaceContainerHighest,
-                              child: const Icon(Icons.broken_image, size: 20),
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          top: -4,
-                          right: -4,
-                          child: InkWell(
-                            onTap: () => ctrl.removeReferenceImageAt(index),
-                            child: CircleAvatar(
-                              radius: 10,
-                              backgroundColor: theme.colorScheme.error,
-                              child: Icon(
-                                Icons.close,
-                                size: 12,
-                                color: theme.colorScheme.onError,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => Container(
+                                width: 56,
+                                height: 56,
+                                color: theme.colorScheme.surfaceContainerHighest,
+                                child: const Icon(Icons.broken_image, size: 20),
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                          Positioned(
+                            top: -6,
+                            right: -6,
+                            child: InkWell(
+                              onTap: () => ctrl.removeReferenceImageAt(index),
+                              child: CircleAvatar(
+                                radius: 10,
+                                backgroundColor: theme.colorScheme.error,
+                                child: Icon(
+                                  Icons.close,
+                                  size: 12,
+                                  color: theme.colorScheme.onError,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     );
                   },
                 ),
@@ -202,12 +218,14 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                 if (isApi) ...[
                   const SizedBox(width: 6),
                   DropdownButton<String>(
-                    value: _aspectRatios.contains(ctrl.settings.aspectRatio)
+                    value: AppSettings.supportedAspectRatios.contains(
+                          ctrl.settings.aspectRatio,
+                        )
                         ? ctrl.settings.aspectRatio
                         : '1:1',
                     isDense: true,
                     underline: const SizedBox.shrink(),
-                    items: _aspectRatios
+                    items: AppSettings.supportedAspectRatios
                         .map(
                           (r) =>
                               DropdownMenuItem(value: r, child: Text('比率 $r')),
@@ -215,8 +233,12 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         .toList(),
                     onChanged: (value) {
                       if (value != null) {
-                        ctrl.updateSettings(
-                          ctrl.settings.copyWith(aspectRatio: value),
+                        runGuardedUiAction(
+                          context,
+                          () => ctrl.updateSettings(
+                            ctrl.settings.copyWith(aspectRatio: value),
+                          ),
+                          errorPrefix: 'アスペクト比の変更に失敗しました',
                         );
                       }
                     },
@@ -237,7 +259,11 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     visualDensity: VisualDensity.compact,
                   ),
                   OutlinedButton.icon(
-                    onPressed: ctrl.manualCaptureFromVisiblePanes,
+                    onPressed: () => runGuardedUiAction(
+                      context,
+                      ctrl.manualCaptureFromVisiblePanes,
+                      errorPrefix: '画像回収に失敗しました',
+                    ),
                     icon: const Icon(Icons.photo_camera_back, size: 16),
                     label: const Text('画像回収'),
                     style: OutlinedButton.styleFrom(
@@ -253,7 +279,11 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     selected: ctrl.settings.broadcastStaggerEnabled,
                     onSelected: ctrl.isBroadcasting
                         ? null
-                        : (v) => ctrl.setBroadcastStagger(enabled: v),
+                        : (v) => runGuardedUiAction(
+                            context,
+                            () => ctrl.setBroadcastStagger(enabled: v),
+                            errorPrefix: 'タイムラグ設定の変更に失敗しました',
+                          ),
                     visualDensity: VisualDensity.compact,
                   ),
                 ),
@@ -261,9 +291,13 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                   tooltip: 'タイムラグ間隔を選択（選択すると自動で有効になります）',
                   enabled: !ctrl.isBroadcasting,
                   initialValue: ctrl.settings.broadcastStaggerIntervalMs,
-                  onSelected: (ms) => ctrl.setBroadcastStagger(
-                    enabled: true,
-                    intervalMs: ms,
+                  onSelected: (ms) => runGuardedUiAction(
+                    context,
+                    () => ctrl.setBroadcastStagger(
+                      enabled: true,
+                      intervalMs: ms,
+                    ),
+                    errorPrefix: 'タイムラグ設定の変更に失敗しました',
                   ),
                   itemBuilder: (context) => [
                     for (final ms in AppSettings.broadcastStaggerPresetsMs)
@@ -283,27 +317,31 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         ),
                       ),
                   ],
-                  child: IgnorePointer(
-                    child: OutlinedButton(
-                      onPressed: ctrl.isBroadcasting ? null : () {},
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            AppSettings.formatBroadcastStaggerLabel(
-                              ctrl.settings.broadcastStaggerIntervalMs,
-                            ),
+                  child: Focus(
+                    canRequestFocus: false,
+                    descendantsAreFocusable: false,
+                    child: IgnorePointer(
+                      child: OutlinedButton(
+                        onPressed: ctrl.isBroadcasting ? null : () {},
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
                           ),
-                          const SizedBox(width: 2),
-                          const Icon(Icons.arrow_drop_down, size: 16),
-                        ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              AppSettings.formatBroadcastStaggerLabel(
+                                ctrl.settings.broadcastStaggerIntervalMs,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            const Icon(Icons.arrow_drop_down, size: 16),
+                          ],
+                        ),
                       ),
                     ),
                   ),

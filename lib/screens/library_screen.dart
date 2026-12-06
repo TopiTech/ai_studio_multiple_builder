@@ -9,6 +9,7 @@ import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../widgets/safe_file_image.dart';
 import '../widgets/synchronized_compare_view.dart';
+import '../widgets/ui_helpers.dart';
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key, required this.controller});
@@ -41,8 +42,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 200), () {
       if (!mounted) return;
-      widget.controller.setLibraryFilters(searchQuery: value);
+      runGuardedUiAction(
+        context,
+        () => widget.controller.setLibraryFilters(searchQuery: value),
+        errorPrefix: '検索の実行に失敗しました',
+      );
     });
+  }
+
+  void _clearAllFilters() {
+    _searchDebounce?.cancel();
+    _searchController.clear();
+    runGuardedUiAction(
+      context,
+      () => widget.controller.setLibraryFilters(
+        searchQuery: '',
+        clearModeFilter: true,
+        clearStatusFilter: true,
+        favoritesOnly: false,
+      ),
+      errorPrefix: 'フィルタ解除に失敗しました',
+    );
   }
 
   Future<void> _confirmDelete(GenerationSession session) async {
@@ -81,149 +101,216 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final theme = Theme.of(context);
-    final sessions = ctrl.sessions;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+    return ListenableBuilder(
+      listenable: ctrl,
+      builder: (context, _) {
+        final sessions = ctrl.sessions;
+        final hasActiveFilter =
+            ctrl.librarySearchQuery.trim().isNotEmpty ||
+            ctrl.libraryModeFilter != null ||
+            ctrl.libraryStatusFilter != null ||
+            ctrl.libraryFavoritesOnly;
+
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: _searchController,
-                      builder: (context, value, _) => TextField(
-                        controller: _searchController,
-                        decoration: InputDecoration(
-                          prefixIcon: const Icon(Icons.search),
-                          hintText: 'プロンプトで履歴を検索...',
-                          isDense: true,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          suffixIcon: value.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear),
-                                  onPressed: () {
-                                    _searchDebounce?.cancel();
-                                    _searchController.clear();
-                                    ctrl.setLibraryFilters(searchQuery: '');
-                                  },
-                                )
-                              : null,
-                        ),
-                        onChanged: _onSearchChanged,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    tooltip: '再読み込み',
-                    icon: const Icon(Icons.refresh),
-                    onPressed: ctrl.refreshLibrary,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    ChoiceChip(
-                      label: const Text('全モード'),
-                      selected: ctrl.libraryModeFilter == null,
-                      onSelected: (_) =>
-                          ctrl.setLibraryFilters(clearModeFilter: true),
-                    ),
-                    const SizedBox(width: 6),
-                    ChoiceChip(
-                      label: const Text('WebView'),
-                      selected: ctrl.libraryModeFilter == WorkspaceMode.webview,
-                      onSelected: (_) => ctrl.setLibraryFilters(
-                        modeFilter: WorkspaceMode.webview,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    ChoiceChip(
-                      label: const Text('有料 API'),
-                      selected: ctrl.libraryModeFilter == WorkspaceMode.api,
-                      onSelected: (_) =>
-                          ctrl.setLibraryFilters(modeFilter: WorkspaceMode.api),
-                    ),
-                    const SizedBox(width: 12),
-                    FilterChip(
-                      label: const Text('採用あり'),
-                      selected: ctrl.libraryStatusFilter == ReviewStatus.picked,
-                      onSelected: (selected) => ctrl.setLibraryFilters(
-                        statusFilter: selected ? ReviewStatus.picked : null,
-                        clearStatusFilter: !selected,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    FilterChip(
-                      label: const Text('お気に入り'),
-                      avatar: const Icon(Icons.star, size: 16),
-                      selected: ctrl.libraryFavoritesOnly,
-                      onSelected: (selected) =>
-                          ctrl.setLibraryFilters(favoritesOnly: selected),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: sessions.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+                  Row(
                     children: [
-                      Icon(
-                        Icons.photo_library_outlined,
-                        size: 56,
-                        color: theme.colorScheme.outline,
+                      Expanded(
+                        child: ValueListenableBuilder<TextEditingValue>(
+                          valueListenable: _searchController,
+                          builder: (context, value, _) => TextField(
+                            controller: _searchController,
+                            decoration: InputDecoration(
+                              prefixIcon: const Icon(Icons.search),
+                              hintText: 'プロンプトで履歴を検索...',
+                              isDense: true,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              suffixIcon: value.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear),
+                                      onPressed: () {
+                                        _searchDebounce?.cancel();
+                                        _searchController.clear();
+                                        runGuardedUiAction(
+                                          context,
+                                          () => ctrl.setLibraryFilters(
+                                            searchQuery: '',
+                                          ),
+                                          errorPrefix: '検索解除に失敗しました',
+                                        );
+                                      },
+                                    )
+                                  : null,
+                            ),
+                            onChanged: _onSearchChanged,
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 12),
-                      Text(
-                        '画像ライブラリに保存された生成画像バッチがまだありません',
-                        style: theme.textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'ワークスペースで画像生成を実行すると、画像ライブラリに自動でグループ保存されます。',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.outline,
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        tooltip: '再読み込み',
+                        icon: const Icon(Icons.refresh),
+                        onPressed: () => runGuardedUiAction(
+                          context,
+                          ctrl.refreshLibrary,
+                          errorPrefix: '再読み込みに失敗しました',
                         ),
                       ),
                     ],
                   ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.all(12),
-                  itemCount: sessions.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (context, index) => _SessionCard(
-                    session: sessions[index],
-                    dateFormat: _dateFormat,
-                    onInspect: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => SynchronizedCompareView(
-                            sessionId: sessions[index].id,
-                            controller: ctrl,
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        ChoiceChip(
+                          label: const Text('全モード'),
+                          selected: ctrl.libraryModeFilter == null,
+                          onSelected: (_) => runGuardedUiAction(
+                            context,
+                            () => ctrl.setLibraryFilters(clearModeFilter: true),
+                            errorPrefix: 'フィルタ更新に失敗しました',
                           ),
                         ),
-                      );
-                    },
-                    onDelete: () => _confirmDelete(sessions[index]),
+                        const SizedBox(width: 6),
+                        ChoiceChip(
+                          label: const Text('WebView'),
+                          selected:
+                              ctrl.libraryModeFilter == WorkspaceMode.webview,
+                          onSelected: (_) => runGuardedUiAction(
+                            context,
+                            () => ctrl.setLibraryFilters(
+                              modeFilter: WorkspaceMode.webview,
+                            ),
+                            errorPrefix: 'フィルタ更新に失敗しました',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ChoiceChip(
+                          label: const Text('有料 API'),
+                          selected: ctrl.libraryModeFilter == WorkspaceMode.api,
+                          onSelected: (_) => runGuardedUiAction(
+                            context,
+                            () => ctrl.setLibraryFilters(
+                              modeFilter: WorkspaceMode.api,
+                            ),
+                            errorPrefix: 'フィルタ更新に失敗しました',
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        FilterChip(
+                          label: const Text('採用あり'),
+                          selected:
+                              ctrl.libraryStatusFilter == ReviewStatus.picked,
+                          onSelected: (selected) => runGuardedUiAction(
+                            context,
+                            () => ctrl.setLibraryFilters(
+                              statusFilter: selected
+                                  ? ReviewStatus.picked
+                                  : null,
+                              clearStatusFilter: !selected,
+                            ),
+                            errorPrefix: 'フィルタ更新に失敗しました',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          label: const Text('お気に入り'),
+                          avatar: const Icon(Icons.star, size: 16),
+                          selected: ctrl.libraryFavoritesOnly,
+                          onSelected: (selected) => runGuardedUiAction(
+                            context,
+                            () =>
+                                ctrl.setLibraryFilters(favoritesOnly: selected),
+                            errorPrefix: 'フィルタ更新に失敗しました',
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-        ),
-      ],
+                ],
+              ),
+            ),
+            Expanded(
+              child: sessions.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              hasActiveFilter
+                                  ? Icons.search_off
+                                  : Icons.photo_library_outlined,
+                              size: 56,
+                              color: theme.colorScheme.outline,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              hasActiveFilter
+                                  ? '検索・フィルタ条件に一致するバッチが見つかりません'
+                                  : '画像ライブラリに保存された生成画像バッチがまだありません',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              hasActiveFilter
+                                  ? '検索キーワードやフィルタ条件を変更するか、すべて解除してください。'
+                                  : 'ワークスペースで画像生成を実行すると、画像ライブラリに自動でグループ保存されます。',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.outline,
+                              ),
+                            ),
+                            if (hasActiveFilter) ...[
+                              const SizedBox(height: 12),
+                              OutlinedButton.icon(
+                                onPressed: _clearAllFilters,
+                                icon: const Icon(Icons.filter_alt_off),
+                                label: const Text('フィルタをすべて解除'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(12),
+                      itemCount: sessions.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final session = sessions[index];
+                        return _SessionCard(
+                          session: session,
+                          dateFormat: _dateFormat,
+                          onInspect: () {
+                            Navigator.of(context).push<void>(
+                              MaterialPageRoute<void>(
+                                builder: (_) => SynchronizedCompareView(
+                                  sessionId: session.id,
+                                  controller: ctrl,
+                                ),
+                              ),
+                            );
+                          },
+                          onDelete: () => _confirmDelete(session),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -325,7 +412,10 @@ class _SessionCard extends StatelessWidget {
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
                                 child: Image(
-                                  image: SafeFileImage(File(img.filePath)),
+                                  image: SafeFileImage.thumbnail(
+                                    File(img.filePath),
+                                    cacheWidth: 512,
+                                  ),
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) => Container(
                                     color: theme

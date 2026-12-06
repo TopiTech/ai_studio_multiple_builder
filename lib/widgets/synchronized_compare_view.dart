@@ -3,12 +3,11 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
 import 'safe_file_image.dart';
+import 'ui_helpers.dart';
 
 enum CompareViewMode { quad, sideBySide, single }
 
@@ -49,27 +48,68 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       final sourceIndex = i;
       _transformControllers[i].addListener(() {
         if (!_syncZoom || _isPropagatingTransform) return;
-        _isPropagatingTransform = true;
-        try {
-          final matrix = _transformControllers[sourceIndex].value.clone();
-          for (var j = 0; j < _transformControllers.length; j++) {
-            if (j != sourceIndex) {
-              _transformControllers[j].value = matrix.clone();
-            }
-          }
-        } finally {
-          _isPropagatingTransform = false;
+        _propagateTransformFrom(sourceIndex);
+      });
+    }
+    _loadSessionIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant SynchronizedCompareView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionId != widget.sessionId) {
+      _resetZoom();
+      _selectedSingleIndex = 0;
+      _compareIndexA = 0;
+      _compareIndexB = 1;
+      _loadSessionIfNeeded();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+          _focusNode.requestFocus();
         }
       });
     }
+  }
+
+  void _loadSessionIfNeeded() {
     if (widget.controller.findSessionById(widget.sessionId) == null) {
       _isLoadingSession = true;
       widget.controller.loadSessionById(widget.sessionId).whenComplete(() {
         if (mounted) {
           setState(() => _isLoadingSession = false);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+              _focusNode.requestFocus();
+            }
+          });
         }
       });
+    } else {
+      _isLoadingSession = false;
     }
+  }
+
+  void _propagateTransformFrom(int sourceIndex) {
+    _isPropagatingTransform = true;
+    try {
+      final matrix = _transformControllers[sourceIndex].value.clone();
+      for (var j = 0; j < _transformControllers.length; j++) {
+        if (j != sourceIndex) {
+          _transformControllers[j].value = matrix.clone();
+        }
+      }
+    } finally {
+      _isPropagatingTransform = false;
+    }
+  }
+
+  void _toggleSyncZoom() {
+    setState(() {
+      _syncZoom = !_syncZoom;
+      if (_syncZoom) {
+        _propagateTransformFrom(0);
+      }
+    });
   }
 
   @override
@@ -106,27 +146,40 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       );
       if (dirUri == null) return;
 
-      final String dirPath;
+      final int count;
+      final String destinationLabel;
       if (dirUri.isScheme('file')) {
-        dirPath = dirUri.toFilePath();
+        final dirPath = dirUri.toFilePath();
+        if (dirPath.isEmpty) return;
+        count = await widget.controller.exportSession(
+          session: session,
+          targetDirectoryPath: dirPath,
+          pickedOnly: pickedOnly,
+        );
+        destinationLabel = dirPath;
+      } else if (dirUri.isScheme('content')) {
+        count = await widget.controller.exportSessionToSaf(
+          session: session,
+          treeUri: dirUri,
+          pickedOnly: pickedOnly,
+        );
+        destinationLabel = '選択したフォルダ';
       } else {
-        final docsDir = await getApplicationDocumentsDirectory();
-        dirPath = p.join(docsDir.path, 'exports', session.id);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('未対応の出力先スキームです: ${dirUri.scheme}'),
+          ),
+        );
+        return;
       }
-      if (dirPath.isEmpty) return;
-
-      final count = await widget.controller.exportSession(
-        session: session,
-        targetDirectoryPath: dirPath,
-        pickedOnly: pickedOnly,
-      );
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             count > 0
-                ? '$count 枚の画像とメタデータを書き出しました ($dirPath)'
+                ? '$count 枚の画像とメタデータを書き出しました ($destinationLabel)'
                 : '対象の画像がありませんでした。',
           ),
         ),
@@ -136,22 +189,36 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
+    } finally {
+      if (mounted) {
+        _focusNode.requestFocus();
+      }
     }
   }
 
   Future<void> _editNote(GeneratedImageRecord record) async {
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (context) => _NoteEditDialog(
-        paneIndex: record.paneIndex,
-        initialNote: record.note,
-      ),
-    );
-    if (saved != null) {
-      await widget.controller.updateImageReview(
-        imageId: record.id,
-        note: saved,
+    try {
+      final saved = await showDialog<String>(
+        context: context,
+        builder: (context) => _NoteEditDialog(
+          paneIndex: record.paneIndex,
+          initialNote: record.note,
+        ),
       );
+      if (saved != null && mounted) {
+        await runGuardedUiAction(
+          context,
+          () => widget.controller.updateImageReview(
+            imageId: record.id,
+            note: saved,
+          ),
+          errorPrefix: 'メモの保存に失敗しました',
+        );
+      }
+    } finally {
+      if (mounted) {
+        _focusNode.requestFocus();
+      }
     }
   }
 
@@ -170,7 +237,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       return;
     }
     if (key == LogicalKeyboardKey.keyS) {
-      setState(() => _syncZoom = !_syncZoom);
+      _toggleSyncZoom();
       return;
     }
     final digitIndex = switch (key) {
@@ -182,11 +249,15 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     };
     if (digitIndex >= 0 && digitIndex < images.length) {
       final target = images[digitIndex];
-      widget.controller.updateImageReview(
-        imageId: target.id,
-        status: target.status == ReviewStatus.picked
-            ? ReviewStatus.unreviewed
-            : ReviewStatus.picked,
+      runGuardedUiAction(
+        context,
+        () => widget.controller.updateImageReview(
+          imageId: target.id,
+          status: target.status == ReviewStatus.picked
+              ? ReviewStatus.unreviewed
+              : ReviewStatus.picked,
+        ),
+        errorPrefix: '採用状態の更新に失敗しました',
       );
     }
   }
@@ -290,7 +361,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       FilterChip(
                         label: const Text('同期ズーム'),
                         selected: _syncZoom,
-                        onSelected: (v) => setState(() => _syncZoom = v),
+                        onSelected: (_) => _toggleSyncZoom(),
                       ),
                       Chip(
                         label: Text(session.sourceMode.label),
@@ -333,35 +404,52 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     switch (_viewMode) {
       case CompareViewMode.quad:
         final displayList = images.take(4).toList();
-        return Padding(
-          padding: const EdgeInsets.all(8),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final cols = displayList.length == 1 ? 1 : 2;
-              final rows = (displayList.length / cols).ceil();
-              final w = (constraints.maxWidth - (cols - 1) * 8) / cols;
-              final h = (constraints.maxHeight - (rows - 1) * 8) / rows;
-              final rawRatio = (w > 0 && h > 0) ? w / h : 1.0;
-              final aspectRatio = rawRatio.isFinite
-                  ? rawRatio.clamp(0.45, 2.5)
-                  : 1.0;
-              return GridView.builder(
-                physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: cols,
-                  crossAxisSpacing: 8,
-                  mainAxisSpacing: 8,
-                  childAspectRatio: aspectRatio,
+        return Column(
+          children: [
+            if (images.length > 4)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '先頭4枚を表示中（全${images.length}枚:「A/B」「単体」タブですべて確認できます）',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.outline,
+                    ),
+                  ),
                 ),
-                itemCount: displayList.length,
-                itemBuilder: (context, idx) => _buildInspectTile(
-                  record: displayList[idx],
-                  transformController: _transformControllers[idx],
-                  slotIndex: idx,
+              ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = displayList.length == 1 ? 1 : 2;
+                    final aspectRatio = computeResponsiveGridAspectRatio(
+                      constraints: constraints,
+                      itemCount: displayList.length,
+                      crossAxisCount: cols,
+                    );
+                    return GridView.builder(
+                      physics: const NeverScrollableScrollPhysics(),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        crossAxisSpacing: 8,
+                        mainAxisSpacing: 8,
+                        childAspectRatio: aspectRatio,
+                      ),
+                      itemCount: displayList.length,
+                      itemBuilder: (context, idx) => _buildInspectTile(
+                        record: displayList[idx],
+                        transformController: _transformControllers[idx],
+                        slotIndex: idx,
+                      ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
+              ),
+            ),
+          ],
         );
 
       case CompareViewMode.sideBySide:
@@ -540,11 +628,15 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       ? Colors.green
                       : null,
                   icon: const Icon(Icons.check_circle),
-                  onPressed: () => widget.controller.updateImageReview(
-                    imageId: record.id,
-                    status: record.status == ReviewStatus.picked
-                        ? ReviewStatus.unreviewed
-                        : ReviewStatus.picked,
+                  onPressed: () => runGuardedUiAction(
+                    context,
+                    () => widget.controller.updateImageReview(
+                      imageId: record.id,
+                      status: record.status == ReviewStatus.picked
+                          ? ReviewStatus.unreviewed
+                          : ReviewStatus.picked,
+                    ),
+                    errorPrefix: '採用状態の更新に失敗しました',
                   ),
                 ),
                 IconButton(
@@ -559,11 +651,15 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       ? theme.colorScheme.error
                       : null,
                   icon: const Icon(Icons.cancel),
-                  onPressed: () => widget.controller.updateImageReview(
-                    imageId: record.id,
-                    status: record.status == ReviewStatus.rejected
-                        ? ReviewStatus.unreviewed
-                        : ReviewStatus.rejected,
+                  onPressed: () => runGuardedUiAction(
+                    context,
+                    () => widget.controller.updateImageReview(
+                      imageId: record.id,
+                      status: record.status == ReviewStatus.rejected
+                          ? ReviewStatus.unreviewed
+                          : ReviewStatus.rejected,
+                    ),
+                    errorPrefix: '却下状態の更新に失敗しました',
                   ),
                 ),
                 IconButton(
@@ -578,9 +674,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   icon: Icon(
                     record.isFavorite ? Icons.star : Icons.star_border,
                   ),
-                  onPressed: () => widget.controller.updateImageReview(
-                    imageId: record.id,
-                    isFavorite: !record.isFavorite,
+                  onPressed: () => runGuardedUiAction(
+                    context,
+                    () => widget.controller.updateImageReview(
+                      imageId: record.id,
+                      isFavorite: !record.isFavorite,
+                    ),
+                    errorPrefix: 'お気に入り更新に失敗しました',
                   ),
                 ),
                 IconButton(

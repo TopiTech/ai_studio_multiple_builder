@@ -37,6 +37,9 @@ class WebViewProfileManager {
   final Map<int, WebViewEnvironment?> _environments = {};
   final Map<int, Future<WebViewEnvironment?>> _inFlight = {};
   bool _isDisposed = false;
+  String? _lastInitError;
+
+  String? get lastInitError => _lastInitError;
 
   bool get supportsMultiAccount =>
       _supportsMultiAccountOverride ?? (!kIsWeb && Platform.isWindows);
@@ -76,21 +79,36 @@ class WebViewProfileManager {
           return null;
         }
         _environments[normalized] = env;
+        _lastInitError = null;
       }
       return env;
     } finally {
-      _inFlight.remove(normalized);
+      if (identical(_inFlight[normalized], future)) {
+        final removed = _inFlight.remove(normalized);
+        assert(removed != null || _isDisposed);
+      }
     }
   }
 
   Future<WebViewEnvironment?> _createEnvironment(int accountIndex) async {
     if (_environmentFactoryOverride != null) {
-      return _environmentFactoryOverride(accountIndex);
+      try {
+        return await _environmentFactoryOverride(accountIndex);
+      } catch (e) {
+        _lastInitError = e.toString();
+        return null;
+      }
     }
     if (!supportsMultiAccount) {
       return null;
     }
     try {
+      final version = await WebViewEnvironment.getAvailableVersion();
+      if (version == null) {
+        _lastInitError =
+            'Microsoft Edge WebView2 Runtime が検出できませんでした。WebView2 Runtime をインストールしてください。';
+        return null;
+      }
       final supportDir = await getApplicationSupportDirectory();
       final userDataDir = p.join(
         supportDir.path,
@@ -99,7 +117,8 @@ class WebViewProfileManager {
       return await WebViewEnvironment.create(
         settings: WebViewEnvironmentSettings(userDataFolder: userDataDir),
       );
-    } catch (_) {
+    } catch (e) {
+      _lastInitError = e.toString();
       return null;
     }
   }
@@ -111,6 +130,7 @@ class WebViewProfileManager {
     if (supportsMultiAccount && env == null) {
       env = await ensureEnvironment(normalized);
     }
+    if (_isDisposed) return false;
     if (_clearCookiesOverride != null) {
       return _clearCookiesOverride(normalized, env);
     }

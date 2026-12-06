@@ -35,10 +35,25 @@ class SettingsService {
     return parts.map((e) => e!.clamp(0, 1)).toList();
   }
 
+  String? _safeGetString(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is String ? value : null;
+  }
+
+  bool? _safeGetBool(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is bool ? value : null;
+  }
+
+  int? _safeGetInt(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is int ? value : null;
+  }
+
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
     SelectorConfig selectorConfig = SelectorConfig.defaults;
-    final rawJson = prefs.getString(_kSelectorJson);
+    final rawJson = _safeGetString(prefs, _kSelectorJson);
     if (rawJson != null && rawJson.trim().isNotEmpty) {
       try {
         selectorConfig = SelectorConfig.tryParseJson(rawJson);
@@ -51,41 +66,51 @@ class SettingsService {
         ? UserAgentPreset.systemDefault
         : UserAgentPreset.desktopChrome;
 
+    final rawModelId = _safeGetString(prefs, _kApiModelId) ?? '';
+    final normalizedModelId = AppSettings.normalizeModelId(rawModelId);
+
     return AppSettings(
       defaultMode: WorkspaceMode.values.firstWhere(
-        (e) => e.name == prefs.getString(_kDefaultMode),
+        (e) => e.name == _safeGetString(prefs, _kDefaultMode),
         orElse: () => WorkspaceMode.webview,
       ),
       defaultLayout: PaneLayout.values.firstWhere(
-        (e) => e.name == prefs.getString(_kDefaultLayout),
+        (e) => e.name == _safeGetString(prefs, _kDefaultLayout),
         orElse: () => PaneLayout.quad,
       ),
       aiStudioUrl: AppSettings.normalizeAiStudioUrl(
-        prefs.getString(_kAiStudioUrl),
+        _safeGetString(prefs, _kAiStudioUrl),
       ),
-      geminiApiKey: prefs.getString(_kGeminiApiKey) ?? '',
-      apiModelId: prefs.getString(_kApiModelId) ?? 'gemini-nano-banana-2.1',
-      customApiModelId: prefs.getString(_kCustomApiModelId) ?? '',
-      aspectRatio: prefs.getString(_kAspectRatio) ?? '1:1',
+      geminiApiKey: _safeGetString(prefs, _kGeminiApiKey) ?? '',
+      apiModelId: normalizedModelId.isNotEmpty
+          ? normalizedModelId
+          : AppSettings.defaultApiModelId,
+      customApiModelId: AppSettings.normalizeModelId(
+        _safeGetString(prefs, _kCustomApiModelId) ?? '',
+      ),
+      aspectRatio: AppSettings.normalizeAspectRatio(
+        _safeGetString(prefs, _kAspectRatio),
+      ),
       userAgentPreset: UserAgentPreset.values.firstWhere(
-        (e) => e.name == prefs.getString(_kUserAgentPreset),
+        (e) => e.name == _safeGetString(prefs, _kUserAgentPreset),
         orElse: () => defaultUaPreset,
       ),
-      customUserAgent: prefs.getString(_kCustomUserAgent) ?? '',
-      autoCaptureWebviewImages: prefs.getBool(_kAutoCapture) ?? true,
+      customUserAgent: _safeGetString(prefs, _kCustomUserAgent) ?? '',
+      autoCaptureWebviewImages: _safeGetBool(prefs, _kAutoCapture) ?? true,
       selectorConfig: selectorConfig,
       webViewAccountMode: WebViewAccountMode.values.firstWhere(
-        (e) => e.name == prefs.getString(_kWebViewAccountMode),
+        (e) => e.name == _safeGetString(prefs, _kWebViewAccountMode),
         orElse: () => WebViewAccountMode.single,
       ),
       paneAccountAssignments: _parsePaneAssignments(
-        prefs.getString(_kPaneAccountAssignments),
+        _safeGetString(prefs, _kPaneAccountAssignments),
       ),
-      account1Label: prefs.getString(_kAccount1Label) ?? 'アカウント1',
-      account2Label: prefs.getString(_kAccount2Label) ?? 'アカウント2',
-      broadcastStaggerEnabled: prefs.getBool(_kBroadcastStaggerEnabled) ?? false,
+      account1Label: _safeGetString(prefs, _kAccount1Label) ?? 'アカウント1',
+      account2Label: _safeGetString(prefs, _kAccount2Label) ?? 'アカウント2',
+      broadcastStaggerEnabled:
+          _safeGetBool(prefs, _kBroadcastStaggerEnabled) ?? false,
       broadcastStaggerIntervalMs: AppSettings.normalizeBroadcastStaggerIntervalMs(
-        prefs.getInt(_kBroadcastStaggerIntervalMs) ??
+        _safeGetInt(prefs, _kBroadcastStaggerIntervalMs) ??
             AppSettings.defaultBroadcastStaggerIntervalMs,
       ),
     );
@@ -93,6 +118,7 @@ class SettingsService {
 
   Future<void> save(AppSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
+    final normalizedModelId = AppSettings.normalizeModelId(settings.apiModelId);
     await Future.wait([
       prefs.setString(_kDefaultMode, settings.defaultMode.name),
       prefs.setString(_kDefaultLayout, settings.defaultLayout.name),
@@ -101,9 +127,20 @@ class SettingsService {
         AppSettings.normalizeAiStudioUrl(settings.aiStudioUrl),
       ),
       prefs.setString(_kGeminiApiKey, settings.geminiApiKey),
-      prefs.setString(_kApiModelId, settings.apiModelId),
-      prefs.setString(_kCustomApiModelId, settings.customApiModelId),
-      prefs.setString(_kAspectRatio, settings.aspectRatio),
+      prefs.setString(
+        _kApiModelId,
+        normalizedModelId.isNotEmpty
+            ? normalizedModelId
+            : AppSettings.defaultApiModelId,
+      ),
+      prefs.setString(
+        _kCustomApiModelId,
+        AppSettings.normalizeModelId(settings.customApiModelId),
+      ),
+      prefs.setString(
+        _kAspectRatio,
+        AppSettings.normalizeAspectRatio(settings.aspectRatio),
+      ),
       prefs.setString(_kUserAgentPreset, settings.userAgentPreset.name),
       prefs.setString(_kCustomUserAgent, settings.customUserAgent),
       prefs.setBool(_kAutoCapture, settings.autoCaptureWebviewImages),

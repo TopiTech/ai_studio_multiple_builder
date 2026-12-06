@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 enum WorkspaceMode {
   webview,
   api;
@@ -233,11 +235,112 @@ class SelectorConfig {
     }
     return SelectorConfig.fromJson(decoded);
   }
+
+  static const Set<String> _knownKeys = {
+    'promptInputSelectors',
+    'submitButtonSelectors',
+    'fileInputSelectors',
+    'dropTargetSelectors',
+    'generatedImageSelectors',
+    'minImageDimension',
+    'submitDelayMs',
+  };
+
+  static SelectorConfig tryParseStrictJson(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('ルート JSON はオブジェクト ({...}) である必要があります。');
+    }
+    for (final key in decoded.keys) {
+      if (!_knownKeys.contains(key)) {
+        throw FormatException('不明なキーが含まれています: "$key"');
+      }
+    }
+
+    List<String> requireStringList(String key) {
+      if (!decoded.containsKey(key)) {
+        throw FormatException('必須キー "$key" が不足しています。');
+      }
+      final value = decoded[key];
+      if (value is! List) {
+        throw FormatException('"$key" は文字列の配列である必要があります。');
+      }
+      final items = <String>[];
+      for (final item in value) {
+        if (item is! String || item.trim().isEmpty) {
+          throw FormatException('"$key" には空でない文字列のみ指定してください。');
+        }
+        items.add(item.trim());
+      }
+      if (items.isEmpty) {
+        throw FormatException('"$key" は1つ以上のセレクタを指定してください。');
+      }
+      return items;
+    }
+
+    int requireIntInRange(String key, int min, int max) {
+      if (!decoded.containsKey(key)) {
+        throw FormatException('必須キー "$key" が不足しています。');
+      }
+      final value = decoded[key];
+      if (value is! num || !value.isFinite) {
+        throw FormatException('"$key" は有効な数値である必要があります。');
+      }
+      final rounded = value.round();
+      if (rounded < min || rounded > max) {
+        throw FormatException('"$key" は $min〜$max の範囲で指定してください。');
+      }
+      return rounded;
+    }
+
+    return SelectorConfig(
+      promptInputSelectors: requireStringList('promptInputSelectors'),
+      submitButtonSelectors: requireStringList('submitButtonSelectors'),
+      fileInputSelectors: requireStringList('fileInputSelectors'),
+      dropTargetSelectors: requireStringList('dropTargetSelectors'),
+      generatedImageSelectors: requireStringList('generatedImageSelectors'),
+      minImageDimension: requireIntInRange('minImageDimension', 32, 4096),
+      submitDelayMs: requireIntInRange('submitDelayMs', 100, 5000),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is SelectorConfig &&
+        listEquals(promptInputSelectors, other.promptInputSelectors) &&
+        listEquals(submitButtonSelectors, other.submitButtonSelectors) &&
+        listEquals(fileInputSelectors, other.fileInputSelectors) &&
+        listEquals(dropTargetSelectors, other.dropTargetSelectors) &&
+        listEquals(generatedImageSelectors, other.generatedImageSelectors) &&
+        minImageDimension == other.minImageDimension &&
+        submitDelayMs == other.submitDelayMs;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(promptInputSelectors),
+    Object.hashAll(submitButtonSelectors),
+    Object.hashAll(fileInputSelectors),
+    Object.hashAll(dropTargetSelectors),
+    Object.hashAll(generatedImageSelectors),
+    minImageDimension,
+    submitDelayMs,
+  );
 }
 
 class AppSettings {
   static const String defaultAiStudioUrl =
       'https://aistudio.google.com/prompts/new_chat';
+  static const String defaultApiModelId = 'gemini-nano-banana-2.1';
+  static const List<String> supportedAspectRatios = [
+    '1:1',
+    '16:9',
+    '9:16',
+    '4:3',
+    '3:4',
+    'auto',
+  ];
   static const List<int> defaultPaneAccountAssignments = [0, 1, 0, 1];
   static const int defaultBroadcastStaggerIntervalMs = 2000;
   static const int minBroadcastStaggerIntervalMs = 500;
@@ -253,8 +356,23 @@ class AppSettings {
     15000,
   ];
 
+  static final RegExp _controlOrWhitespacePattern = RegExp(r'[\x00-\x20\x7F]');
+
   static int normalizeBroadcastStaggerIntervalMs(int raw) {
     return raw.clamp(minBroadcastStaggerIntervalMs, maxBroadcastStaggerIntervalMs);
+  }
+
+  static String normalizeAspectRatio(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    return supportedAspectRatios.contains(trimmed) ? trimmed : '1:1';
+  }
+
+  static String normalizeModelId(String raw) {
+    var trimmed = raw.trim();
+    if (trimmed.startsWith('models/')) {
+      trimmed = trimmed.substring('models/'.length).trim();
+    }
+    return trimmed;
   }
 
   static String formatBroadcastStaggerLabel(int ms) {
@@ -266,11 +384,18 @@ class AppSettings {
 
   static bool isValidAiStudioUrl(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return false;
+    if (trimmed.isEmpty || _controlOrWhitespacePattern.hasMatch(trimmed)) {
+      return false;
+    }
     final uri = Uri.tryParse(trimmed);
     if (uri == null) return false;
     final scheme = uri.scheme.toLowerCase();
-    return (scheme == 'https' || scheme == 'http') && uri.host.isNotEmpty;
+    if ((scheme != 'https' && scheme != 'http') || uri.host.isEmpty) {
+      return false;
+    }
+    if (uri.userInfo.isNotEmpty) return false;
+    if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
+    return true;
   }
 
   static String normalizeAiStudioUrl(String? raw) {
@@ -328,9 +453,12 @@ class AppSettings {
   final bool broadcastStaggerEnabled;
   final int broadcastStaggerIntervalMs;
 
-  String get effectiveApiModelId => customApiModelId.trim().isNotEmpty
-      ? customApiModelId.trim()
-      : apiModelId;
+  String get effectiveApiModelId {
+    final custom = normalizeModelId(customApiModelId);
+    if (custom.isNotEmpty) return custom;
+    final preset = normalizeModelId(apiModelId);
+    return preset.isNotEmpty ? preset : defaultApiModelId;
+  }
 
   String? get effectiveUserAgent => userAgentPreset.resolve(customUserAgent);
 
@@ -392,4 +520,48 @@ class AppSettings {
       ),
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is AppSettings &&
+        defaultMode == other.defaultMode &&
+        defaultLayout == other.defaultLayout &&
+        aiStudioUrl == other.aiStudioUrl &&
+        geminiApiKey == other.geminiApiKey &&
+        apiModelId == other.apiModelId &&
+        customApiModelId == other.customApiModelId &&
+        aspectRatio == other.aspectRatio &&
+        userAgentPreset == other.userAgentPreset &&
+        customUserAgent == other.customUserAgent &&
+        autoCaptureWebviewImages == other.autoCaptureWebviewImages &&
+        selectorConfig == other.selectorConfig &&
+        webViewAccountMode == other.webViewAccountMode &&
+        listEquals(paneAccountAssignments, other.paneAccountAssignments) &&
+        account1Label == other.account1Label &&
+        account2Label == other.account2Label &&
+        broadcastStaggerEnabled == other.broadcastStaggerEnabled &&
+        broadcastStaggerIntervalMs == other.broadcastStaggerIntervalMs;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    defaultMode,
+    defaultLayout,
+    aiStudioUrl,
+    geminiApiKey,
+    apiModelId,
+    customApiModelId,
+    aspectRatio,
+    userAgentPreset,
+    customUserAgent,
+    autoCaptureWebviewImages,
+    selectorConfig,
+    webViewAccountMode,
+    Object.hashAll(paneAccountAssignments),
+    account1Label,
+    account2Label,
+    broadcastStaggerEnabled,
+    broadcastStaggerIntervalMs,
+  );
 }

@@ -101,7 +101,14 @@ function readInputValue(el) {
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
     return (el.value || '').trim();
   }
-  return (el.textContent || '').trim();
+  const raw = typeof el.innerText === 'string' && el.innerText.length > 0
+    ? el.innerText
+    : (el.textContent || '');
+  return raw.replace(/\\r\\n/g, '\\n').trim();
+}
+
+function normalizeTextForCompare(text) {
+  return String(text || '').replace(/\\r\\n/g, '\\n').replace(/\\s+/g, '');
 }
 
 function unwrapButtonElement(el) {
@@ -304,6 +311,19 @@ function base64ToFile(base64, filename, mimeType) {
   return new File([bytes], filename, { type: mimeType });
 }
 
+function findFileInput(inputEl) {
+  const container = findPromptContainer(inputEl);
+  if (container) {
+    for (const s of sel.fileInputSelectors) {
+      try {
+        const el = container.querySelector(s);
+        if (el) return el;
+      } catch (_) {}
+    }
+  }
+  return findFirst(sel.fileInputSelectors, false);
+}
+
 const report = {
   filesInjected: 0,
   promptInjected: false,
@@ -321,7 +341,7 @@ try {
       dt.items.add(base64ToFile(f.base64, f.name, f.mimeType));
     }
 
-    const fileInput = findFirst(sel.fileInputSelectors, false);
+    const fileInput = findFileInput(findPromptInput());
     if (fileInput) {
       fileInput.files = dt.files;
       fileInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -385,7 +405,10 @@ try {
           document.execCommand && document.execCommand('insertText', false, payload.prompt)
         );
       } catch (_) {}
-      if (!insertedByCommand || readInputValue(inputEl) !== payload.prompt.trim()) {
+      if (
+        !insertedByCommand ||
+        normalizeTextForCompare(readInputValue(inputEl)) !== normalizeTextForCompare(payload.prompt)
+      ) {
         inputEl.textContent = payload.prompt;
         inputEl.dispatchEvent(new InputEvent('input', {
           bubbles: true,
@@ -407,6 +430,7 @@ try {
     const activeInput = findPromptInput();
     const beforePromptVal = readInputValue(activeInput);
     const beforeTurnCount = document.querySelectorAll('ms-chat-turn').length;
+    const beforeStopCount = document.querySelectorAll('button[aria-label*="Stop" i], ms-stop-button').length;
 
     const maxEnableWaitMs = (Array.isArray(payload.files) && payload.files.length > 0) ? 6000 : 2500;
     const enableWaitStart = Date.now();
@@ -422,7 +446,7 @@ try {
       if (beforePromptVal && curVal.length === 0) return true;
       if (beforePromptVal && curVal !== beforePromptVal && curVal.length < beforePromptVal.length) return true;
       if (document.querySelectorAll('ms-chat-turn').length > beforeTurnCount) return true;
-      if (document.querySelector('button[aria-label*="Stop" i], ms-stop-button')) return true;
+      if (document.querySelectorAll('button[aria-label*="Stop" i], ms-stop-button').length > beforeStopCount) return true;
       if (clickedBtn) {
         if (!document.contains(clickedBtn) || !isVisible(clickedBtn)) return true;
         const curText = getCleanButtonText(clickedBtn).toLowerCase();
@@ -459,7 +483,7 @@ try {
         const targetInput = findPromptInput();
         if (targetInput && !didSubmissionStart(submitBtn)) {
           dispatchEnterShortcut(targetInput, prefersCtrl);
-          if (await waitForSubmissionStart(submitBtn, 450)) {
+          if (await waitForSubmissionStart(submitBtn, 600)) {
             report.submitted = true;
             report.submitMethod = 'keyboard.fallback';
           } else {
@@ -480,12 +504,12 @@ try {
       const targetInput = findPromptInput();
       if (targetInput) {
         dispatchEnterShortcut(targetInput, true);
-        if (await waitForSubmissionStart(null, 400)) {
+        if (await waitForSubmissionStart(null, 600)) {
           report.submitted = true;
           report.submitMethod = 'keyboard.ctrl_enter';
         } else {
           dispatchEnterShortcut(targetInput, false);
-          if (await waitForSubmissionStart(null, 400)) {
+          if (await waitForSubmissionStart(null, 600)) {
             report.submitted = true;
             report.submitMethod = 'keyboard.enter';
           } else {
@@ -550,6 +574,20 @@ return JSON.stringify(report);
   if (!window.__aiStudioMultiInFlight) {
     window.__aiStudioMultiInFlight = new Set();
   }
+  if (!window.__aiStudioMultiPendingLoads) {
+    window.__aiStudioMultiPendingLoads = new WeakSet();
+  }
+
+  function rememberCapturedKey(key) {
+    const set = window.__aiStudioMultiCaptured;
+    if (set.has(key)) return;
+    set.add(key);
+    while (set.size > 500) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
 
   function hashKey(str) {
     if (!str || str.length <= 256) return str;
@@ -569,9 +607,19 @@ return JSON.stringify(report);
         img.addEventListener('error', resolve, { once: true });
         setTimeout(resolve, 3000);
       });
+      if (!img.complete && !window.__aiStudioMultiPendingLoads.has(img)) {
+        window.__aiStudioMultiPendingLoads.add(img);
+        img.addEventListener('load', () => {
+          const currentCfg = window.__aiStudioMultiConfig;
+          if (currentCfg && currentCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
+            window.__aiStudioMultiAutoScan();
+          }
+        }, { once: true });
+        return null;
+      }
     }
-    const w = img.naturalWidth || img.width || 0;
-    const h = img.naturalHeight || img.height || 0;
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
     if (w < minDim || h < minDim) return null;
 
     if (img.src.startsWith('data:image/')) {
@@ -589,7 +637,8 @@ return JSON.stringify(report);
     }
 
     try {
-      const resp = await fetch(img.src);
+      const fetchOpts = img.src.startsWith('blob:') ? undefined : { credentials: 'include' };
+      const resp = await fetch(img.src, fetchOpts);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const blob = await resp.blob();
       const dataUrl = await new Promise((resolve, reject) => {
@@ -630,7 +679,7 @@ return JSON.stringify(report);
     }
   }
 
-  async function scanAndReport(forceAll) {
+  async function scanAndReportInternal(forceAll) {
     const cfg = window.__aiStudioMultiConfig;
     if (!cfg || !Array.isArray(cfg.selectors)) return 0;
 
@@ -649,7 +698,7 @@ return JSON.stringify(report);
       const preW = img.naturalWidth || 0;
       const preH = img.naturalHeight || 0;
       const preKey = srcKey + '|' + preW + 'x' + preH;
-      if (!forceAll && preW > 0 && preH > 0 && window.__aiStudioMultiCaptured.has(preKey)) {
+      if (preW > 0 && preH > 0 && window.__aiStudioMultiCaptured.has(preKey)) {
         continue;
       }
       if (window.__aiStudioMultiInFlight.has(srcKey)) continue;
@@ -658,7 +707,7 @@ return JSON.stringify(report);
         const data = await extractImageAsBase64(img, cfg.minDim);
         if (!data) continue;
         const finalKey = srcKey + '|' + data.width + 'x' + data.height;
-        if (!forceAll && window.__aiStudioMultiCaptured.has(finalKey)) continue;
+        if (window.__aiStudioMultiCaptured.has(finalKey)) continue;
         if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
           const res = await window.flutter_inappwebview.callHandler('onImageCaptured', {
             paneIndex: cfg.paneIndex,
@@ -669,7 +718,7 @@ return JSON.stringify(report);
             source: forceAll ? 'manual' : 'auto'
           });
           if (res && res.ok === true) {
-            window.__aiStudioMultiCaptured.add(finalKey);
+            rememberCapturedKey(finalKey);
             sent++;
           }
         }
@@ -680,8 +729,17 @@ return JSON.stringify(report);
     return sent;
   }
 
-  window.__aiStudioMultiManualScan = () => scanAndReport(true);
-  window.__aiStudioMultiAutoScan = () => scanAndReport(false);
+  function enqueueScan(forceAll) {
+    const prev = window.__aiStudioMultiScanQueue || Promise.resolve(0);
+    const next = prev
+      .catch(() => 0)
+      .then(() => scanAndReportInternal(forceAll));
+    window.__aiStudioMultiScanQueue = next;
+    return next;
+  }
+
+  window.__aiStudioMultiManualScan = () => enqueueScan(true);
+  window.__aiStudioMultiAutoScan = () => enqueueScan(false);
 
   if (!window.__aiStudioMultiObserverInstalled && document.body) {
     window.__aiStudioMultiObserverInstalled = true;

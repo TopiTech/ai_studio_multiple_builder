@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -10,11 +11,46 @@ import 'package:uuid/uuid.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 
+typedef SafFileWriter = Future<void> Function({
+  required Uri treeUri,
+  required String fileName,
+  required String mimeType,
+  required Uint8List bytes,
+});
+
+class _PreparedExportPlan {
+  const _PreparedExportPlan({
+    required this.entries,
+    required this.metadataJsonBytes,
+    required this.metadataFileName,
+  });
+
+  final List<_ExportFileEntry> entries;
+  final Uint8List? metadataJsonBytes;
+  final String metadataFileName;
+}
+
+class _ExportFileEntry {
+  const _ExportFileEntry({
+    required this.sourceFile,
+    required this.outName,
+    required this.mimeType,
+  });
+
+  final File sourceFile;
+  final String outName;
+  final String mimeType;
+}
+
 class LibraryRepository {
   LibraryRepository({
     this.databasePathOverride,
     this.storageDirOverride,
   });
+
+  static const MethodChannel _safExportChannel = MethodChannel(
+    'com.topitech.ai_studio_multiple_builder/saf_export',
+  );
 
   final String? databasePathOverride;
   final Directory? storageDirOverride;
@@ -22,11 +58,13 @@ class LibraryRepository {
   Database? _db;
   Future<Database>? _openingDb;
   int _openEpoch = 0;
+  bool _isClosed = false;
 
   static bool _ffiInitialized = false;
 
   static void ensureInitialized() {
     if (!_ffiInitialized &&
+        !kIsWeb &&
         (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
@@ -35,13 +73,16 @@ class LibraryRepository {
   }
 
   Future<Database> _getDb() async {
+    if (_isClosed) {
+      throw StateError('LibraryRepository is closed');
+    }
     final epoch = _openEpoch;
     final current = _db;
     if (current != null && current.isOpen) return current;
     final inFlight = _openingDb;
     if (inFlight != null) {
       final db = await inFlight;
-      if (epoch != _openEpoch || !db.isOpen) {
+      if (_isClosed || epoch != _openEpoch || !db.isOpen) {
         throw StateError('LibraryRepository was closed while opening');
       }
       return db;
@@ -60,7 +101,7 @@ class LibraryRepository {
 
   Future<Database> _openDbForEpoch(int epoch) async {
     final db = await _openDbInternal();
-    if (epoch != _openEpoch) {
+    if (_isClosed || epoch != _openEpoch) {
       if (db.isOpen) {
         try {
           await db.close();
@@ -211,13 +252,33 @@ class LibraryRepository {
     String? captionText,
   }) async {
     RangeError.checkNotNegative(paneIndex, 'paneIndex');
+    if (bytes.isEmpty) {
+      throw ArgumentError.value(
+        bytes.length,
+        'bytes',
+        'Image bytes must not be empty',
+      );
+    }
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
     final sessionDir = _resolveSessionDir(rootDir, sessionId);
+
+    final existingSession = await db.query(
+      'sessions',
+      columns: ['id'],
+      where: 'id = ?',
+      whereArgs: [sessionId],
+      limit: 1,
+    );
+    if (existingSession.isEmpty) {
+      throw StateError('Session not found: $sessionId');
+    }
+
     await sessionDir.create(recursive: true);
 
+    final safeMimeType = ImageMediaUtils.sanitizeMimeType(mimeType);
     final id = _uuid.v4();
-    final ext = _extensionForMime(mimeType);
+    final ext = ImageMediaUtils.extensionForMime(safeMimeType);
     final filePath = p.join(sessionDir.path, 'pane_${paneIndex + 1}_$id$ext');
     final file = File(filePath);
     await file.writeAsBytes(bytes, flush: true);
@@ -227,7 +288,7 @@ class LibraryRepository {
       sessionId: sessionId,
       paneIndex: paneIndex,
       filePath: filePath,
-      mimeType: mimeType,
+      mimeType: safeMimeType,
       status: ReviewStatus.unreviewed,
       isFavorite: false,
       note: '',
@@ -260,6 +321,7 @@ class LibraryRepository {
     ReviewStatus? statusFilter,
     bool favoritesOnly = false,
     bool onlyWithImages = false,
+    int? limit,
   }) async {
     final db = await _getDb();
     final whereParts = <String>[];
@@ -294,7 +356,8 @@ class LibraryRepository {
       'sessions',
       where: whereParts.isEmpty ? null : whereParts.join(' AND '),
       whereArgs: whereArgs.isEmpty ? null : whereArgs,
-      orderBy: 'created_at DESC',
+      orderBy: 'created_at DESC, rowid DESC',
+      limit: limit,
     );
 
     if (sessionRows.isEmpty) return [];
@@ -343,7 +406,7 @@ class LibraryRepository {
       where: onlyWithImages
           ? 'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)'
           : null,
-      orderBy: 'created_at DESC',
+      orderBy: 'created_at DESC, rowid DESC',
       limit: 1,
     );
     if (rows.isEmpty) return null;
@@ -371,7 +434,7 @@ class LibraryRepository {
         'images',
         where: 'session_id IN ($placeholders)',
         whereArgs: chunk,
-        orderBy: 'pane_index ASC, created_at ASC',
+        orderBy: 'pane_index ASC, created_at ASC, rowid ASC',
       );
       for (final row in imageRows) {
         final record = GeneratedImageRecord.fromDbMap(row);
@@ -407,9 +470,85 @@ class LibraryRepository {
     final rootDir = await _getImagesRootDir();
     final sessionDir = _resolveSessionDir(rootDir, sessionId);
     await db.delete('sessions', where: 'id = ?', whereArgs: [sessionId]);
-    if (await sessionDir.exists()) {
-      await sessionDir.delete(recursive: true);
+    await _deleteDirectoryWithRetry(sessionDir);
+  }
+
+  Future<void> _deleteDirectoryWithRetry(Directory dir) async {
+    const retryDelaysMs = [50, 100];
+    for (var attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      if (!await dir.exists()) return;
+      try {
+        await dir.delete(recursive: true);
+        return;
+      } on FileSystemException {
+        if (attempt >= retryDelaysMs.length) rethrow;
+        await Future<void>.delayed(
+          Duration(milliseconds: retryDelaysMs[attempt]),
+        );
+      }
     }
+  }
+
+  Future<_PreparedExportPlan> _prepareSessionExportPlan({
+    required GenerationSession session,
+    required bool pickedOnly,
+    required bool includeMetadataJson,
+  }) async {
+    final targets = pickedOnly
+        ? session.images.where((e) => e.status == ReviewStatus.picked).toList()
+        : session.images;
+
+    final entries = <_ExportFileEntry>[];
+    final exportedItems = <Map<String, dynamic>>[];
+    final timestamp = session.createdAt.millisecondsSinceEpoch;
+
+    for (var i = 0; i < targets.length; i++) {
+      final img = targets[i];
+      final sourceFile = File(img.filePath);
+      if (!await sourceFile.exists()) continue;
+      final safeMime = ImageMediaUtils.sanitizeMimeType(img.mimeType);
+      var ext = p.extension(img.filePath);
+      if (ext.isEmpty) {
+        ext = ImageMediaUtils.extensionForMime(safeMime);
+      }
+      final outName =
+          'aistudio_${timestamp}_pane${img.paneIndex + 1}_${i + 1}$ext';
+      entries.add(
+        _ExportFileEntry(
+          sourceFile: sourceFile,
+          outName: outName,
+          mimeType: safeMime,
+        ),
+      );
+      exportedItems.add({
+        ...img.toExportJson(),
+        'exportedFileName': outName,
+      });
+    }
+
+    Uint8List? metadataJsonBytes;
+    final metadataFileName = 'aistudio_${timestamp}_metadata.json';
+    if (includeMetadataJson && entries.isNotEmpty) {
+      final payload = {
+        'sessionId': session.id,
+        'prompt': session.prompt,
+        'sourceMode': session.sourceMode.name,
+        'modelId': session.modelId,
+        'aspectRatio': session.aspectRatio,
+        'createdAt': session.createdAt.toIso8601String(),
+        'exportedCount': entries.length,
+        'images': exportedItems,
+      };
+      metadataJsonBytes = Uint8List.fromList(
+        utf8.encode(const JsonEncoder.withIndent('  ').convert(payload)),
+      );
+    }
+
+    return _PreparedExportPlan(
+      entries: entries,
+      metadataJsonBytes: metadataJsonBytes,
+      metadataFileName: metadataFileName,
+    );
   }
 
   Future<int> exportSessionImages({
@@ -421,56 +560,77 @@ class LibraryRepository {
     final targetDir = Directory(targetDirectoryPath);
     await targetDir.create(recursive: true);
 
-    final targets = pickedOnly
-        ? session.images.where((e) => e.status == ReviewStatus.picked).toList()
-        : session.images;
+    final plan = await _prepareSessionExportPlan(
+      session: session,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
 
-    final exportedItems = <Map<String, dynamic>>[];
-    for (var i = 0; i < targets.length; i++) {
-      final img = targets[i];
-      final sourceFile = File(img.filePath);
-      if (!await sourceFile.exists()) continue;
-      var ext = p.extension(img.filePath);
-      if (ext.isEmpty) {
-        ext = _extensionForMime(img.mimeType);
-      }
-      final timestamp = session.createdAt.millisecondsSinceEpoch;
-      final outName =
-          'aistudio_${timestamp}_pane${img.paneIndex + 1}_${i + 1}$ext';
-      await sourceFile.copy(p.join(targetDir.path, outName));
-      exportedItems.add({
-        ...img.toExportJson(),
-        'exportedFileName': outName,
-      });
+    for (final entry in plan.entries) {
+      await entry.sourceFile.copy(p.join(targetDir.path, entry.outName));
     }
-    final exportedCount = exportedItems.length;
 
-    if (includeMetadataJson && exportedCount > 0) {
-      final metaFile = File(
-        p.join(
-          targetDir.path,
-          'aistudio_${session.createdAt.millisecondsSinceEpoch}_metadata.json',
-        ),
-      );
-      final payload = {
-        'sessionId': session.id,
-        'prompt': session.prompt,
-        'sourceMode': session.sourceMode.name,
-        'modelId': session.modelId,
-        'aspectRatio': session.aspectRatio,
-        'createdAt': session.createdAt.toIso8601String(),
-        'exportedCount': exportedCount,
-        'images': exportedItems,
-      };
-      await metaFile.writeAsString(
-        const JsonEncoder.withIndent('  ').convert(payload),
+    if (plan.metadataJsonBytes != null) {
+      final metaFile = File(p.join(targetDir.path, plan.metadataFileName));
+      await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
+    }
+
+    return plan.entries.length;
+  }
+
+  Future<int> exportSessionImagesToSaf({
+    required GenerationSession session,
+    required Uri treeUri,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) async {
+    final plan = await _prepareSessionExportPlan(
+      session: session,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
+    if (plan.entries.isEmpty) return 0;
+
+    final writer = safWriter ?? _writeSafFileViaPlatformChannel;
+    for (final entry in plan.entries) {
+      final bytes = await entry.sourceFile.readAsBytes();
+      await writer(
+        treeUri: treeUri,
+        fileName: entry.outName,
+        mimeType: entry.mimeType,
+        bytes: bytes,
       );
     }
 
-    return exportedCount;
+    if (plan.metadataJsonBytes != null) {
+      await writer(
+        treeUri: treeUri,
+        fileName: plan.metadataFileName,
+        mimeType: 'application/json',
+        bytes: plan.metadataJsonBytes!,
+      );
+    }
+
+    return plan.entries.length;
+  }
+
+  static Future<void> _writeSafFileViaPlatformChannel({
+    required Uri treeUri,
+    required String fileName,
+    required String mimeType,
+    required Uint8List bytes,
+  }) async {
+    await _safExportChannel.invokeMethod<void>('writeDocumentToTree', {
+      'treeUri': treeUri.toString(),
+      'fileName': fileName,
+      'mimeType': mimeType,
+      'bytes': bytes,
+    });
   }
 
   Future<void> close() async {
+    _isClosed = true;
     _openEpoch++;
     final inFlight = _openingDb;
     if (inFlight != null) {
@@ -483,14 +643,5 @@ class LibraryRepository {
     if (db != null && db.isOpen) {
       await db.close();
     }
-  }
-
-  static String _extensionForMime(String mimeType) {
-    return switch (mimeType.toLowerCase()) {
-      'image/jpeg' || 'image/jpg' => '.jpg',
-      'image/webp' => '.webp',
-      'image/gif' => '.gif',
-      _ => '.png',
-    };
   }
 }

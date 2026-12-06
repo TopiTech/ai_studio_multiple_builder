@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
 import 'package:ai_studio_multiple_builder/models/app_settings.dart';
@@ -17,7 +16,9 @@ import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
 import 'package:ai_studio_multiple_builder/widgets/api_pane_grid.dart';
 import 'package:ai_studio_multiple_builder/widgets/master_prompt_bar.dart';
+import 'package:ai_studio_multiple_builder/widgets/safe_file_image.dart';
 import 'package:ai_studio_multiple_builder/widgets/synchronized_compare_view.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -25,6 +26,32 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+
+Future<void> _deleteTempDirWithRetry(Directory dir) async {
+  for (var i = 0; i < 4; i++) {
+    if (!await dir.exists()) return;
+    try {
+      await dir.delete(recursive: true);
+      return;
+    } on FileSystemException {
+      if (i == 3) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 30 * (i + 1)));
+    }
+  }
+}
+
+class _ThrowingDeleteDirectoryRepo extends LibraryRepository {
+  _ThrowingDeleteDirectoryRepo({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  @override
+  Future<void> deleteSession(String sessionId) async {
+    await super.deleteSession(sessionId);
+    throw const FileSystemException('Simulated file lock on delete');
+  }
+}
 
 final Uint8List _valid1x1Png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -217,9 +244,7 @@ void main() {
 
     tearDown(() async {
       await repo.close();
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      await _deleteTempDirWithRetry(tempDir);
     });
 
     test('creates session, saves 4 images, updates review, and exports picked', () async {
@@ -295,9 +320,7 @@ void main() {
 
     tearDown(() async {
       await repo.close();
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      await _deleteTempDirWithRetry(tempDir);
     });
 
     test('AppSettings resolves single and dual pane accounts', () {
@@ -464,9 +487,7 @@ void main() {
 
     tearDown(() async {
       await repo.close();
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      await _deleteTempDirWithRetry(tempDir);
     });
 
     test('AppSettings validates and normalizes AI Studio URLs', () {
@@ -1085,9 +1106,7 @@ void main() {
 
     tearDown(() async {
       await repo.close();
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      await _deleteTempDirWithRetry(tempDir);
     });
 
     test('SelectorConfig handles NaN and Infinity safely without throwing', () {
@@ -1773,9 +1792,7 @@ void main() {
 
     tearDown(() async {
       await repo.close();
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      await _deleteTempDirWithRetry(tempDir);
     });
 
     test('AppSettings and SettingsService persist and clamp broadcast stagger options', () async {
@@ -1981,6 +1998,536 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.binding.setSurfaceSize(null);
         FlutterError.onError = originalOnError;
+      }
+    });
+  });
+
+  group('Comprehensive audit & regression tests', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_audit_test_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('ImageMediaUtils, SelectorConfig strict parser, AppSettings validation, and SettingsService resilience', () async {
+      expect(ImageMediaUtils.sanitizeMimeType('image/jpg'), 'image/jpeg');
+      expect(
+        ImageMediaUtils.sanitizeMimeType('IMAGE/WEBP; charset=utf-8'),
+        'image/webp',
+      );
+      expect(ImageMediaUtils.sanitizeMimeType('text/javascript'), 'image/png');
+      expect(ImageMediaUtils.extensionForMime('image/heic'), '.heic');
+      expect(ImageMediaUtils.extensionForMime('image/avif'), '.avif');
+      expect(ImageMediaUtils.inferMimeTypeFromPath('photo.HEIC'), 'image/heic');
+
+      expect(
+        AppSettings.isValidAiStudioUrl('https://user:pass@aistudio.google.com'),
+        isFalse,
+      );
+      expect(
+        AppSettings.isValidAiStudioUrl('https://aistudio.google.com\n/evil'),
+        isFalse,
+      );
+      expect(
+        AppSettings.normalizeModelId('models/gemini-3.1-flash-image'),
+        'gemini-3.1-flash-image',
+      );
+      expect(
+        const AppSettings(
+          customApiModelId: 'models/gemini-3-pro-image',
+        ).effectiveApiModelId,
+        'gemini-3-pro-image',
+      );
+
+      final strictOk = SelectorConfig.tryParseStrictJson(
+        SelectorConfig.defaults.toPrettyJson(),
+      );
+      expect(strictOk, equals(SelectorConfig.defaults));
+
+      expect(
+        () => SelectorConfig.tryParseStrictJson('{"unknownKey": []}'),
+        throwsFormatException,
+      );
+      expect(
+        () => SelectorConfig.tryParseStrictJson('{"promptInputSelectors": []}'),
+        throwsFormatException,
+      );
+      final badTypeJson = SelectorConfig.defaults.toJson()
+        ..['minImageDimension'] = '200';
+      expect(
+        () => SelectorConfig.tryParseStrictJson(jsonEncode(badTypeJson)),
+        throwsFormatException,
+      );
+      final outOfRangeJson = SelectorConfig.defaults.toJson()
+        ..['submitDelayMs'] = 99999;
+      expect(
+        () => SelectorConfig.tryParseStrictJson(jsonEncode(outOfRangeJson)),
+        throwsFormatException,
+      );
+
+      // Corrupted SharedPreferences value types fall back cleanly instead of throwing.
+      SharedPreferences.setMockInitialValues({
+        'auto_capture_webview_images': 'not-a-bool',
+        'broadcast_stagger_interval_ms': 'not-an-int',
+        'aspect_ratio': '999:1',
+        'api_model_id': 'models/gemini-3.1-flash-image',
+      });
+      final loaded = await SettingsService().load();
+      expect(loaded.autoCaptureWebviewImages, isTrue);
+      expect(
+        loaded.broadcastStaggerIntervalMs,
+        AppSettings.defaultBroadcastStaggerIntervalMs,
+      );
+      expect(loaded.aspectRatio, '1:1');
+      expect(loaded.apiModelId, 'gemini-3.1-flash-image');
+    });
+
+    test('LibraryRepository rejects post-close access, empty bytes, supports SAF export, and deterministic ordering', () async {
+      final session = await repo.createSession(
+        prompt: 'SAF test',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+        aspectRatio: '16:9',
+      );
+
+      await expectLater(
+        repo.saveImageBytes(
+          sessionId: session.id,
+          paneIndex: 0,
+          bytes: Uint8List(0),
+          mimeType: 'image/png',
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-2.1',
+        ),
+        throwsArgumentError,
+      );
+
+      final saved = await repo.saveImageBytes(
+        sessionId: session.id,
+        paneIndex: 0,
+        bytes: _valid1x1Png,
+        mimeType: 'image/webp; charset=utf-8',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+      );
+      expect(saved.filePath, endsWith('.webp'));
+      expect(saved.mimeType, 'image/webp');
+
+      await repo.updateImageReview(imageId: saved.id, status: ReviewStatus.picked);
+      final loadedSession = await repo.getSessionById(session.id);
+      expect(loadedSession, isNotNull);
+
+      final writtenSafFiles = <String, (String mimeType, Uint8List bytes)>{};
+      final safCount = await repo.exportSessionImagesToSaf(
+        session: loadedSession!,
+        treeUri: Uri.parse('content://com.android.externalstorage.documents/tree/primary%3ADownload'),
+        pickedOnly: true,
+        safWriter: ({
+          required Uri treeUri,
+          required String fileName,
+          required String mimeType,
+          required Uint8List bytes,
+        }) async {
+          writtenSafFiles[fileName] = (mimeType, bytes);
+        },
+      );
+      expect(safCount, 1);
+      expect(writtenSafFiles.length, 2);
+      expect(
+        writtenSafFiles.keys.any((name) => name.endsWith('.webp')),
+        isTrue,
+      );
+      expect(
+        writtenSafFiles.keys.any((name) => name.endsWith('_metadata.json')),
+        isTrue,
+      );
+
+      final secondSession = await repo.createSession(
+        prompt: 'Second session',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+        aspectRatio: '1:1',
+      );
+      await repo.saveImageBytes(
+        sessionId: secondSession.id,
+        paneIndex: 0,
+        bytes: _valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+      );
+      final limited = await repo.listSessions(limit: 1);
+      expect(limited.length, 1);
+      expect(limited.first.id, secondSession.id);
+
+      await repo.close();
+      await expectLater(repo.listSessions(), throwsStateError);
+    });
+
+    test('GeminiApiService ignores thinking draft parts, normalizes model prefix, sanitizes MIME, and cancels stagger on dispose', () async {
+      final draftBytes = Uint8List.fromList([1, 2, 3, 4]);
+      final finalBytes = Uint8List.fromList([9, 8, 7, 6, 5]);
+      var requestCount = 0;
+
+      final mockClient = MockClient((request) async {
+        requestCount++;
+        expect(
+          request.url.path,
+          endsWith('/v1beta/models/gemini-3-pro-image:generateContent'),
+        );
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'thought': true, 'text': 'Internal thinking draft...'},
+                    {
+                      'thought': true,
+                      'inlineData': {
+                        'mimeType': 'image/png',
+                        'data': base64Encode(draftBytes),
+                      },
+                    },
+                    {'text': 'Final answer caption'},
+                    {
+                      'inlineData': {
+                        'mimeType': 'IMAGE/JPEG; charset=utf-8',
+                        'data': base64Encode(finalBytes),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final service = GeminiApiService(httpClient: mockClient);
+      final res = await service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'k',
+        modelId: 'models/gemini-3-pro-image',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+      );
+      expect(res.isSuccess, isTrue);
+      expect(res.imageBytes, finalBytes);
+      expect(res.mimeType, 'image/jpeg');
+      expect(res.captionText, 'Final answer caption');
+
+      // Missing API key does NOT wait for staggerIntervalMs.
+      final sw = Stopwatch()..start();
+      final fastErr = await service.generateParallel(
+        paneIndices: [0, 1, 2, 3],
+        apiKey: '',
+        modelId: 'gemini-3-pro-image',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+        staggerIntervalMs: 5000,
+      );
+      sw.stop();
+      expect(fastErr.length, 4);
+      expect(fastErr.every((r) => !r.isSuccess), isTrue);
+      expect(sw.elapsedMilliseconds, lessThan(500));
+
+      // Disposing cancels long stagger timers immediately without sending requests.
+      requestCount = 0;
+      final cancelFuture = service.generateParallel(
+        paneIndices: [0, 1],
+        apiKey: 'k',
+        modelId: 'gemini-3-pro-image',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+        staggerIntervalMs: 10000,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      service.dispose();
+      final cancelResults = await cancelFuture;
+      expect(requestCount, 1);
+      expect(cancelResults[1].isSuccess, isFalse);
+      expect(cancelResults[1].errorMessage, contains('キャンセル'));
+    });
+
+    test('AiStudioJsBridge serializes scans, filters broken images, scopes fileInput, and checks beforeStopCount', () {
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+      );
+      expect(observer, contains('window.__aiStudioMultiScanQueue'));
+      expect(observer, contains('window.__aiStudioMultiPendingLoads'));
+      expect(observer, contains('rememberCapturedKey'));
+      expect(observer, contains('const w = img.naturalWidth || 0;'));
+      expect(observer, isNot(contains('img.naturalWidth || img.width')));
+
+      final body = AiStudioJsBridge.buildBroadcastFunctionBody(
+        prompt: 'line1\nline2',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: true,
+      );
+      expect(body, contains('function findFileInput'));
+      expect(body, contains('normalizeTextForCompare'));
+      expect(body, contains('beforeStopCount'));
+    });
+
+    test('WorkspaceController enforces strict origins, serializes settings, syncs delete failures, and limits ref images', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+
+      expect(
+        controller.isAllowedAiStudioOrigin('http://aistudio.google.com/'),
+        isFalse,
+      );
+      expect(
+        controller.isAllowedAiStudioOrigin('https://aistudio.google.com/'),
+        isTrue,
+      );
+      await controller.updateSettings(
+        controller.settings.copyWith(aiStudioUrl: 'http://localhost:8080'),
+      );
+      expect(
+        controller.isAllowedAiStudioOrigin('http://localhost:8080/app'),
+        isTrue,
+      );
+      expect(
+        controller.isAllowedAiStudioOrigin('http://localhost:9090/app'),
+        isFalse,
+      );
+
+      // Concurrent settings mutations serialize in order without clobbering.
+      await Future.wait([
+        controller.updateSettings(
+          controller.settings.copyWith(customApiModelId: 'first-model'),
+        ),
+        controller.updateSettings(
+          controller.settings.copyWith(customApiModelId: 'second-model'),
+        ),
+      ]);
+      expect(controller.settings.customApiModelId, 'second-model');
+
+      // Reference image 14-item cap returns exact added count.
+      final refs = List.generate(
+        16,
+        (i) => ReferenceImageItem(
+          filePath: p.join(tempDir.path, 'ref_$i.png'),
+          fileName: 'ref_$i.png',
+          mimeType: 'image/png',
+        ),
+      );
+      expect(controller.addReferenceImages(refs), 14);
+      expect(controller.referenceImages.length, 14);
+      expect(controller.addReferenceImages([refs[15]]), 0);
+
+      // WebView capture normalizes data URL prefix + whitespace.
+      final imgB64 = base64Encode(Uint8List.fromList(List.filled(1500, 1)));
+      final ok = await controller.handleWebviewCapturedImage(
+        paneIndex: 0,
+        base64Data: 'data:image/png;base64,\n$imgB64 ',
+        mimeType: 'image/png',
+      );
+      expect(ok, isTrue);
+      expect(controller.sessions.length, 1);
+
+      // openUrlInPane blocks unsafe schemes.
+      await controller.openUrlInPane(0, 'javascript:alert(1)');
+      expect(controller.paneStates[0].lastStatusMessage, contains('ブロック'));
+
+      controller.dispose();
+
+      // deleteSession keeps controller cache synchronized even if file deletion throws.
+      final throwingRepo = _ThrowingDeleteDirectoryRepo(
+        databasePathOverride: p.join(tempDir.path, 'throw_del.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'throw_del_images')),
+      );
+      final ctrl2 = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: throwingRepo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await ctrl2.initialize();
+      final s = await throwingRepo.createSession(
+        prompt: 'Delete sync check',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'm',
+        aspectRatio: '1:1',
+      );
+      await throwingRepo.saveImageBytes(
+        sessionId: s.id,
+        paneIndex: 0,
+        bytes: _valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'm',
+      );
+      await ctrl2.refreshLibrary();
+      expect(ctrl2.sessions.length, 1);
+
+      await expectLater(ctrl2.deleteSession(s.id), throwsA(isA<FileSystemException>()));
+      expect(ctrl2.sessions, isEmpty);
+      expect(ctrl2.findSessionById(s.id), isNull);
+      ctrl2.dispose();
+      await throwingRepo.close();
+    });
+
+    testWidgets('LibraryScreen filter reset, SettingsScreen strict validation, SafeFileImage thumbnail, and CompareView shortcuts', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+
+      late GenerationSession s1;
+      late GenerationSession s2;
+      await tester.runAsync(() async {
+        await controller.initialize();
+        s1 = await repo.createSession(
+          prompt: 'First cat',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-2.1',
+          aspectRatio: '1:1',
+        );
+        await repo.saveImageBytes(
+          sessionId: s1.id,
+          paneIndex: 0,
+          bytes: _valid1x1Png,
+          mimeType: 'image/png',
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-2.1',
+        );
+        s2 = await repo.createSession(
+          prompt: 'Second dog',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-2.1',
+          aspectRatio: '1:1',
+        );
+        await repo.saveImageBytes(
+          sessionId: s2.id,
+          paneIndex: 0,
+          bytes: _valid1x1Png,
+          mimeType: 'image/png',
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-2.1',
+        );
+        await controller.setLibraryFilters(searchQuery: 'no-such-match');
+      });
+
+      final thumbProvider = SafeFileImage.thumbnail(
+        File(p.join(tempDir.path, 'dummy.png')),
+        cacheWidth: 256,
+      );
+      expect(thumbProvider, isA<ResizeImage>());
+
+      try {
+        // 1. LibraryScreen empty filter state shows reset button and restores sessions.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: LibraryScreen(controller: controller)),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('フィルタをすべて解除'), findsOneWidget);
+        await tester.tap(find.text('フィルタをすべて解除'));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
+        );
+        await tester.pump();
+        expect(controller.sessions.length, 2);
+
+        // 2. SettingsScreen rejects invalid strict selector JSON on save.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: SettingsScreen(controller: controller)),
+          ),
+        );
+        await tester.pump();
+        await tester.scrollUntilVisible(
+          find.text('設定を保存'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        final selectorField = find.byType(TextField).last;
+        await tester.enterText(selectorField, '{"unknownKey": [1]}');
+        await tester.tap(find.text('設定を保存'));
+        await tester.pump();
+        expect(find.textContaining('不明なキー'), findsOneWidget);
+
+        // 3. SynchronizedCompareView didUpdateWidget switches session and [1] toggles pick.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SynchronizedCompareView(
+              sessionId: s1.id,
+              controller: controller,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('First cat'), findsOneWidget);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SynchronizedCompareView(
+              sessionId: s2.id,
+              controller: controller,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Second dog'), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+        for (var i = 0; i < 30; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (controller.findSessionById(s2.id)?.images.first.status ==
+              ReviewStatus.picked) {
+            break;
+          }
+        }
+        expect(
+          controller.findSessionById(s2.id)?.images.first.status,
+          ReviewStatus.picked,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
       }
     });
   });

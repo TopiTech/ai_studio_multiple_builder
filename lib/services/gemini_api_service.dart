@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 
 class GeminiImageGenerationResult {
@@ -33,14 +34,80 @@ class GeminiApiService {
 
   final http.Client _client;
   final bool _ownsClient;
+  bool _isDisposed = false;
+  final Set<Timer> _activeTimers = {};
+  final Set<void Function()> _cancelWaiters = {};
 
+  static const int maxSingleReferenceBytes = 20 * 1024 * 1024;
+  static const int maxTotalReferenceBytes = 50 * 1024 * 1024;
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
 
   void dispose() {
+    if (_isDisposed) return;
+    _isDisposed = true;
+    for (final timer in _activeTimers.toList()) {
+      timer.cancel();
+    }
+    _activeTimers.clear();
+    for (final cancel in _cancelWaiters.toList()) {
+      cancel();
+    }
+    _cancelWaiters.clear();
     if (_ownsClient) {
       _client.close();
     }
+  }
+
+  Future<bool> _delayCancellable(int delayMs) {
+    if (delayMs <= 0) return Future<bool>.value(!_isDisposed);
+    if (_isDisposed) return Future<bool>.value(false);
+    final done = Completer<bool>();
+    late final Timer timer;
+    void onDisposeCancel() {
+      _cancelWaiters.remove(onDisposeCancel);
+      _activeTimers.remove(timer);
+      timer.cancel();
+      if (!done.isCompleted) done.complete(false);
+    }
+
+    timer = Timer(Duration(milliseconds: delayMs), () {
+      _activeTimers.remove(timer);
+      _cancelWaiters.remove(onDisposeCancel);
+      if (!done.isCompleted) done.complete(!_isDisposed);
+    });
+    _activeTimers.add(timer);
+    _cancelWaiters.add(onDisposeCancel);
+    return done.future;
+  }
+
+  Future<List<Map<String, dynamic>>> _encodeReferenceParts(
+    List<ReferenceImageItem> referenceImages,
+  ) async {
+    final encoded = <Map<String, dynamic>>[];
+    var totalBytes = 0;
+    for (final ref in referenceImages) {
+      final bytes = await ref.readBytes();
+      if (bytes.isEmpty) {
+        throw FormatException('参照画像「${ref.fileName}」が空です。');
+      }
+      if (bytes.length > maxSingleReferenceBytes) {
+        throw FormatException(
+          '参照画像「${ref.fileName}」がサイズ上限 (20MB) を超えています。',
+        );
+      }
+      totalBytes += bytes.length;
+      if (totalBytes > maxTotalReferenceBytes) {
+        throw const FormatException('参照画像の合計サイズが上限 (50MB) を超えています。');
+      }
+      encoded.add({
+        'inlineData': {
+          'mimeType': ImageMediaUtils.sanitizeMimeType(ref.mimeType),
+          'data': base64Encode(bytes),
+        },
+      });
+    }
+    return encoded;
   }
 
   Future<GeminiImageGenerationResult> generateSingleImage({
@@ -61,6 +128,24 @@ class GeminiApiService {
     );
   }
 
+  String? _validateInputs({
+    required String apiKey,
+    required String modelId,
+    required String prompt,
+    required List<ReferenceImageItem> referenceImages,
+  }) {
+    if (apiKey.trim().isEmpty) {
+      return 'Gemini API キーが未設定です。設定画面から入力してください。';
+    }
+    if (AppSettings.normalizeModelId(modelId).isEmpty) {
+      return 'モデル ID が未設定です。設定画面から指定してください。';
+    }
+    if (prompt.trim().isEmpty && referenceImages.isEmpty) {
+      return 'プロンプトまたは参照画像を入力してください。';
+    }
+    return null;
+  }
+
   Future<GeminiImageGenerationResult> _generateSingleImageInternal({
     required int paneIndex,
     required String apiKey,
@@ -71,22 +156,31 @@ class GeminiApiService {
     List<Map<String, dynamic>>? preEncodedReferenceParts,
   }) async {
     final stopwatch = Stopwatch()..start();
-    if (apiKey.trim().isEmpty) {
+    if (_isDisposed) {
       stopwatch.stop();
       return GeminiImageGenerationResult(
         paneIndex: paneIndex,
         durationMs: stopwatch.elapsedMilliseconds,
-        errorMessage: 'Gemini API キーが未設定です。設定画面から入力してください。',
+        errorMessage: '処理がキャンセルされました。',
       );
     }
-    if (modelId.trim().isEmpty) {
+
+    final validationError = _validateInputs(
+      apiKey: apiKey,
+      modelId: modelId,
+      prompt: prompt,
+      referenceImages: referenceImages,
+    );
+    if (validationError != null) {
       stopwatch.stop();
       return GeminiImageGenerationResult(
         paneIndex: paneIndex,
         durationMs: stopwatch.elapsedMilliseconds,
-        errorMessage: 'モデル ID が未設定です。設定画面から指定してください。',
+        errorMessage: validationError,
       );
     }
+
+    final normalizedModelId = AppSettings.normalizeModelId(modelId);
 
     try {
       final parts = <Map<String, dynamic>>[];
@@ -97,28 +191,20 @@ class GeminiApiService {
       if (preEncodedReferenceParts != null) {
         parts.addAll(preEncodedReferenceParts);
       } else {
-        for (final ref in referenceImages) {
-          final base64Data = await ref.readBase64();
-          parts.add({
-            'inlineData': {
-              'mimeType': ref.mimeType,
-              'data': base64Data,
-            },
-          });
-        }
+        parts.addAll(await _encodeReferenceParts(referenceImages));
       }
 
-      if (parts.isEmpty) {
+      if (_isDisposed) {
         stopwatch.stop();
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
-          errorMessage: 'プロンプトまたは参照画像を入力してください。',
+          errorMessage: '処理がキャンセルされました。',
         );
       }
 
       final uri = Uri.parse(
-        '$_baseUrl/${Uri.encodeComponent(modelId.trim())}:generateContent',
+        '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}:generateContent',
       );
 
       final body = <String, dynamic>{
@@ -200,6 +286,10 @@ class GeminiApiService {
 
       for (final part in responseParts) {
         if (part is! Map) continue;
+        // Skip model intermediate thinking parts (rough drafts / thought logs)
+        // returned by Gemini 3 / Nano Banana thinking models.
+        if (part['thought'] == true) continue;
+
         final inlineData = part['inlineData'] ?? part['inline_data'];
         if (inlineData is Map &&
             inlineData['data'] is String &&
@@ -221,9 +311,9 @@ class GeminiApiService {
               errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。',
             );
           }
-          mimeType =
-              (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString() ??
-              'image/png';
+          mimeType = ImageMediaUtils.sanitizeMimeType(
+            (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString(),
+          );
         }
         if (part['text'] is String) {
           if (textBuffer.isNotEmpty) textBuffer.writeln();
@@ -275,22 +365,30 @@ class GeminiApiService {
     void Function(int paneIndex)? onPaneStarted,
     FutureOr<void> Function(GeminiImageGenerationResult result)? onPaneCompleted,
   }) async {
+    final validationError = _validateInputs(
+      apiKey: apiKey,
+      modelId: modelId,
+      prompt: prompt,
+      referenceImages: referenceImages,
+    );
+    if (validationError != null) {
+      final results = <GeminiImageGenerationResult>[];
+      for (final paneIndex in paneIndices) {
+        final result = GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: 0,
+          errorMessage: validationError,
+        );
+        await onPaneCompleted?.call(result);
+        results.add(result);
+      }
+      return results;
+    }
+
     List<Map<String, dynamic>>? preEncodedReferenceParts;
-    if (referenceImages.isNotEmpty &&
-        apiKey.trim().isNotEmpty &&
-        modelId.trim().isNotEmpty) {
+    if (referenceImages.isNotEmpty) {
       try {
-        final encoded = <Map<String, dynamic>>[];
-        for (final ref in referenceImages) {
-          final base64Data = await ref.readBase64();
-          encoded.add({
-            'inlineData': {
-              'mimeType': ref.mimeType,
-              'data': base64Data,
-            },
-          });
-        }
-        preEncodedReferenceParts = encoded;
+        preEncodedReferenceParts = await _encodeReferenceParts(referenceImages);
       } catch (e) {
         final results = <GeminiImageGenerationResult>[];
         for (final paneIndex in paneIndices) {
@@ -313,7 +411,16 @@ class GeminiApiService {
       final delayMs = order * safeStaggerMs;
       futures.add(() async {
         if (delayMs > 0) {
-          await Future<void>.delayed(Duration(milliseconds: delayMs));
+          final shouldProceed = await _delayCancellable(delayMs);
+          if (!shouldProceed) {
+            final cancelled = GeminiImageGenerationResult(
+              paneIndex: paneIndex,
+              durationMs: 0,
+              errorMessage: '処理がキャンセルされました。',
+            );
+            await onPaneCompleted?.call(cancelled);
+            return cancelled;
+          }
         }
         onPaneStarted?.call(paneIndex);
         final result = await _generateSingleImageInternal(
@@ -336,15 +443,19 @@ class GeminiApiService {
     required String apiKey,
     required String modelId,
   }) async {
+    if (_isDisposed) {
+      return (false, '接続テストはキャンセルされました。');
+    }
     if (apiKey.trim().isEmpty) {
       return (false, 'API キーを入力してください。');
     }
-    if (modelId.trim().isEmpty) {
+    final normalizedModelId = AppSettings.normalizeModelId(modelId);
+    if (normalizedModelId.isEmpty) {
       return (false, 'モデル ID を入力してください。');
     }
     try {
       final uri = Uri.parse(
-        '$_baseUrl/${Uri.encodeComponent(modelId.trim())}',
+        '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}',
       );
       final response = await _client
           .get(
@@ -359,7 +470,7 @@ class GeminiApiService {
       final decoded = _tryDecodeJson(responseText);
       if (response.statusCode == 200) {
         final displayName =
-            decoded?['displayName']?.toString() ?? modelId.trim();
+            decoded?['displayName']?.toString() ?? normalizedModelId;
         return (true, '接続成功: $displayName');
       }
       final errorObj = decoded?['error'];

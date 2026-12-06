@@ -1,0 +1,35 @@
+import 'package:material_ui/material_ui.dart';
+
+/// Computes a safe, finite `childAspectRatio` for responsive grids.
+double computeResponsiveGridAspectRatio({
+  required BoxConstraints constraints,
+  required int itemCount,
+  required int crossAxisCount,
+  double spacing = 8.0,
+}) {
+  final safeCount = itemCount < 1 ? 1 : itemCount;
+  final safeCols = crossAxisCount < 1 ? 1 : crossAxisCount;
+  final rows = (safeCount / safeCols).ceil();
+  final tileWidth = (constraints.maxWidth - (safeCols - 1) * spacing) / safeCols;
+  final tileHeight = (constraints.maxHeight - (rows - 1) * spacing) / rows;
+  final rawRatio = (tileWidth > 0 && tileHeight > 0)
+      ? tileWidth / tileHeight
+      : 1.0;
+  return rawRatio.isFinite ? rawRatio.clamp(0.45, 2.5) : 1.0;
+}
+
+/// Runs an asynchronous UI action and surfaces errors via a SnackBar.
+Future<void> runGuardedUiAction(
+  BuildContext context,
+  Future<void> Function() action, {
+  required String errorPrefix,
+}) async {
+  try {
+    await action();
+  } catch (e) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$errorPrefix: $e')),
+    );
+  }
+}
