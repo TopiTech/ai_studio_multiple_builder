@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
+import '../widgets/safe_file_image.dart';
 import '../widgets/synchronized_compare_view.dart';
 
 class LibraryScreen extends StatefulWidget {
@@ -65,7 +66,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
     );
     if (ok == true) {
-      await widget.controller.deleteSession(session.id);
+      try {
+        await widget.controller.deleteSession(session.id);
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('セッションの削除に失敗しました: $e')));
+      }
     }
   }
 
@@ -247,14 +255,17 @@ class _SessionCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Chip(
                     label: Text(session.sourceMode.label),
                     visualDensity: VisualDensity.compact,
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 260),
                     child: Text(
                       '${session.modelId} • ${dateFormat.format(session.createdAt)}',
                       maxLines: 1,
@@ -263,17 +274,14 @@ class _SessionCard extends StatelessWidget {
                     ),
                   ),
                   if (session.pickedCount > 0)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Chip(
-                        avatar: const Icon(
-                          Icons.check_circle,
-                          size: 16,
-                          color: Colors.green,
-                        ),
-                        label: Text('採用 ${session.pickedCount}'),
-                        visualDensity: VisualDensity.compact,
+                    Chip(
+                      avatar: const Icon(
+                        Icons.check_circle,
+                        size: 16,
+                        color: Colors.green,
                       ),
+                      label: Text('採用 ${session.pickedCount}'),
+                      visualDensity: VisualDensity.compact,
                     ),
                   FilledButton.tonalIcon(
                     onPressed: onInspect,
@@ -316,8 +324,8 @@ class _SessionCard extends StatelessWidget {
                             children: [
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
-                                child: Image.file(
-                                  File(img.filePath),
+                                child: Image(
+                                  image: SafeFileImage(File(img.filePath)),
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) => Container(
                                     color: theme

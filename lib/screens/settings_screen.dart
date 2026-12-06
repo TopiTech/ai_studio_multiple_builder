@@ -91,11 +91,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : _account2LabelCtrl.text.trim(),
       selectorConfig: parsedSelectors,
     );
-    await widget.controller.updateSettings(updated);
-    if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
+    try {
+      await widget.controller.updateSettings(updated);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('設定の保存に失敗しました: $e')));
+    }
   }
 
   Future<void> _testConnection() async {
@@ -106,16 +113,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final modelId = _customModelCtrl.text.trim().isNotEmpty
         ? _customModelCtrl.text.trim()
         : widget.controller.settings.apiModelId;
-    final (ok, msg) = await widget.controller.testApiConnection(
-      apiKey: _apiKeyCtrl.text.trim(),
-      modelId: modelId,
-    );
-    if (!mounted) return;
-    setState(() {
-      _testingConnection = false;
-      _connectionOk = ok;
-      _connectionMessage = msg;
-    });
+    var ok = false;
+    var msg = '';
+    try {
+      (ok, msg) = await widget.controller.testApiConnection(
+        apiKey: _apiKeyCtrl.text.trim(),
+        modelId: modelId,
+      );
+    } catch (e) {
+      ok = false;
+      msg = '接続エラー: $e';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _testingConnection = false;
+          _connectionOk = ok;
+          _connectionMessage = msg;
+        });
+      }
+    }
   }
 
   void _resetSelectors() {
@@ -130,6 +146,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final ctrl = widget.controller;
     final settings = ctrl.settings;
     final theme = Theme.of(context);
+    final effectivePresetValue =
+        GeminiImageModelPreset.presets.any((p) => p.id == settings.apiModelId)
+        ? settings.apiModelId
+        : GeminiImageModelPreset.presets.first.id;
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -162,12 +182,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  initialValue:
-                      GeminiImageModelPreset.presets.any(
-                        (p) => p.id == settings.apiModelId,
-                      )
-                      ? settings.apiModelId
-                      : GeminiImageModelPreset.presets.first.id,
+                  key: ValueKey('api_model_$effectivePresetValue'),
+                  initialValue: effectivePresetValue,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: '画像生成モデル（プリセット）',
                     border: OutlineInputBorder(),
@@ -178,6 +195,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           value: preset.id,
                           child: Text(
                             '${preset.displayName} (約 \$${preset.approxUsdPer1kImage}/枚)',
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       )
@@ -248,7 +266,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<UserAgentPreset>(
+                  key: ValueKey('ua_preset_${settings.userAgentPreset.name}'),
                   initialValue: settings.userAgentPreset,
+                  isExpanded: true,
                   decoration: const InputDecoration(
                     labelText: 'User-Agent プリセット（Google ログイン・権限エラー対策）',
                     helperText:
@@ -260,7 +280,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       .map(
                         (preset) => DropdownMenuItem(
                           value: preset,
-                          child: Text(preset.label),
+                          child: Text(
+                            preset.label,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       )
                       .toList(),
@@ -350,12 +373,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onPressed: () async {
                         final ok = await ctrl.logoutAccount(0);
                         if (!context.mounted) return;
+                        final label = ctrl.settings.accountLabel(0);
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
                               ok
-                                  ? '${settings.accountLabel(0)} からログアウトしました。'
-                                  : '${settings.accountLabel(0)} の Cookie 削除に失敗しました。',
+                                  ? '$label からログアウトしました。'
+                                  : '$label の Cookie 削除に失敗しました。',
                             ),
                           ),
                         );
@@ -368,12 +392,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         onPressed: () async {
                           final ok = await ctrl.logoutAccount(1);
                           if (!context.mounted) return;
+                          final label = ctrl.settings.accountLabel(1);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
                                 ok
-                                    ? '${settings.accountLabel(1)} からログアウトしました。'
-                                    : '${settings.accountLabel(1)} の Cookie 削除に失敗しました。',
+                                    ? '$label からログアウトしました。'
+                                    : '$label の Cookie 削除に失敗しました。',
                               ),
                             ),
                           );

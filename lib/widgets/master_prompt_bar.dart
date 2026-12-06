@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
+import 'safe_file_image.dart';
 
 class MasterPromptBar extends StatefulWidget {
   const MasterPromptBar({
@@ -144,8 +145,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       children: [
                         ClipRRect(
                           borderRadius: BorderRadius.circular(8),
-                          child: Image.file(
-                            File(item.filePath),
+                          child: Image(
+                            image: SafeFileImage(File(item.filePath)),
                             width: 56,
                             height: 56,
                             fit: BoxFit.cover,

@@ -36,6 +36,7 @@ class WebViewProfileManager {
 
   final Map<int, WebViewEnvironment?> _environments = {};
   final Map<int, Future<WebViewEnvironment?>> _inFlight = {};
+  bool _isDisposed = false;
 
   bool get supportsMultiAccount =>
       _supportsMultiAccountOverride ?? (!kIsWeb && Platform.isWindows);
@@ -51,6 +52,7 @@ class WebViewProfileManager {
   }
 
   Future<WebViewEnvironment?> ensureEnvironment(int accountIndex) async {
+    if (_isDisposed) return null;
     final normalized = accountIndex.clamp(0, maxAccounts - 1);
     if (_environments.containsKey(normalized) &&
         _environments[normalized] != null) {
@@ -67,6 +69,12 @@ class WebViewProfileManager {
     try {
       final env = await future;
       if (env != null) {
+        if (_isDisposed) {
+          try {
+            await env.dispose();
+          } catch (_) {}
+          return null;
+        }
         _environments[normalized] = env;
       }
       return env;
@@ -97,6 +105,7 @@ class WebViewProfileManager {
   }
 
   Future<bool> clearAccountCookies(int accountIndex) async {
+    if (_isDisposed) return false;
     final normalized = accountIndex.clamp(0, maxAccounts - 1);
     var env = _environments[normalized];
     if (supportsMultiAccount && env == null) {
@@ -119,6 +128,7 @@ class WebViewProfileManager {
   }
 
   Future<void> dispose() async {
+    _isDisposed = true;
     final envs = _environments.values.whereType<WebViewEnvironment>().toList();
     _environments.clear();
     _inFlight.clear();

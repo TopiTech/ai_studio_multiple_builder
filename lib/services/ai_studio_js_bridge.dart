@@ -30,14 +30,28 @@ class AiStudioJsBridge {
 const payload = $payloadJson;
 const sel = payload.selectors;
 
-function findFirst(list) {
+function isVisible(el) {
+  if (!el) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function findFirst(list, preferVisible = false) {
+  let fallback = null;
   for (const s of list) {
     try {
-      const el = document.querySelector(s);
-      if (el) return el;
+      const matches = document.querySelectorAll(s);
+      for (const el of matches) {
+        if (!fallback) fallback = el;
+        if (!preferVisible || isVisible(el)) return el;
+      }
     } catch (_) {}
   }
-  return null;
+  return fallback;
 }
 
 function base64ToFile(base64, filename, mimeType) {
@@ -64,14 +78,14 @@ try {
       dt.items.add(base64ToFile(f.base64, f.name, f.mimeType));
     }
 
-    const fileInput = findFirst(sel.fileInputSelectors);
+    const fileInput = findFirst(sel.fileInputSelectors, false);
     if (fileInput) {
       fileInput.files = dt.files;
       fileInput.dispatchEvent(new Event('input', { bubbles: true }));
       fileInput.dispatchEvent(new Event('change', { bubbles: true }));
       report.filesInjected = dt.files.length;
     } else {
-      const dropTarget = findFirst(sel.dropTargetSelectors) || document.body;
+      const dropTarget = findFirst(sel.dropTargetSelectors, true) || document.body;
       const dropEvent = new DragEvent('drop', {
         bubbles: true,
         cancelable: true,
@@ -85,7 +99,7 @@ try {
 
   // 2. プロンプトテキストの注入
   if (payload.prompt && payload.prompt.length > 0) {
-    const inputEl = findFirst(sel.promptInputSelectors);
+    const inputEl = findFirst(sel.promptInputSelectors, true);
     if (!inputEl) {
       report.error = 'プロンプト入力欄が見つかりませんでした';
       return JSON.stringify(report);
@@ -123,12 +137,12 @@ try {
   if (payload.autoSubmit) {
     const delayMs = (sel.submitDelayMs || 650) + (payload.extraSubmitDelayMs || 0);
     await new Promise((r) => setTimeout(r, delayMs));
-    const submitBtn = findFirst(sel.submitButtonSelectors);
-    if (submitBtn && !submitBtn.disabled) {
+    const submitBtn = findFirst(sel.submitButtonSelectors, true);
+    if (submitBtn && !submitBtn.disabled && submitBtn.getAttribute('aria-disabled') !== 'true') {
       submitBtn.click();
       report.submitted = true;
     } else {
-      const inputEl = findFirst(sel.promptInputSelectors);
+      const inputEl = findFirst(sel.promptInputSelectors, true);
       if (inputEl) {
         inputEl.dispatchEvent(new KeyboardEvent('keydown', {
           key: 'Enter',
@@ -171,11 +185,13 @@ return JSON.stringify(report);
   static String buildImageObserverScript({
     required int paneIndex,
     required SelectorConfig selectors,
+    bool autoCaptureEnabled = true,
   }) {
     final configJson = _encodeJsonForJs({
       'paneIndex': paneIndex,
       'selectors': selectors.generatedImageSelectors,
       'minDim': selectors.minImageDimension,
+      'autoCaptureEnabled': autoCaptureEnabled,
     });
 
     return '''
@@ -186,6 +202,16 @@ return JSON.stringify(report);
   }
   if (!window.__aiStudioMultiInFlight) {
     window.__aiStudioMultiInFlight = new Set();
+  }
+
+  function hashKey(str) {
+    if (!str || str.length <= 256) return str;
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return str.length + ':' + str.slice(0, 64) + ':' + str.slice(-64) + ':' + (h >>> 0).toString(16);
   }
 
   async function extractImageAsBase64(img, minDim) {
@@ -205,7 +231,8 @@ return JSON.stringify(report);
       const idx = img.src.indexOf(',');
       if (idx === -1) return null;
       const header = img.src.substring(0, idx);
-      const mimeMatch = header.match(/data:(image\\/[^;]+)/);
+      if (!header.toLowerCase().includes(';base64')) return null;
+      const mimeMatch = header.match(/data:(image\\/[^;]+)/i);
       return {
         base64: img.src.substring(idx + 1),
         mimeType: mimeMatch ? mimeMatch[1] : 'image/png',
@@ -271,32 +298,36 @@ return JSON.stringify(report);
     for (const img of matched) {
       const src = img && img.src ? img.src : '';
       if (!src) continue;
+      const srcKey = hashKey(src);
       const preW = img.naturalWidth || 0;
       const preH = img.naturalHeight || 0;
-      const preKey = src + '|' + preW + 'x' + preH;
+      const preKey = srcKey + '|' + preW + 'x' + preH;
       if (!forceAll && preW > 0 && preH > 0 && window.__aiStudioMultiCaptured.has(preKey)) {
         continue;
       }
-      if (window.__aiStudioMultiInFlight.has(src)) continue;
-      window.__aiStudioMultiInFlight.add(src);
+      if (window.__aiStudioMultiInFlight.has(srcKey)) continue;
+      window.__aiStudioMultiInFlight.add(srcKey);
       try {
         const data = await extractImageAsBase64(img, cfg.minDim);
         if (!data) continue;
-        const finalKey = src + '|' + data.width + 'x' + data.height;
+        const finalKey = srcKey + '|' + data.width + 'x' + data.height;
         if (!forceAll && window.__aiStudioMultiCaptured.has(finalKey)) continue;
-        window.__aiStudioMultiCaptured.add(finalKey);
         if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
-          await window.flutter_inappwebview.callHandler('onImageCaptured', {
+          const res = await window.flutter_inappwebview.callHandler('onImageCaptured', {
             paneIndex: cfg.paneIndex,
             base64: data.base64,
             mimeType: data.mimeType,
             width: data.width,
-            height: data.height
+            height: data.height,
+            source: forceAll ? 'manual' : 'auto'
           });
-          sent++;
+          if (res && res.ok === true) {
+            window.__aiStudioMultiCaptured.add(finalKey);
+            sent++;
+          }
         }
       } finally {
-        window.__aiStudioMultiInFlight.delete(src);
+        window.__aiStudioMultiInFlight.delete(srcKey);
       }
     }
     return sent;
@@ -305,25 +336,24 @@ return JSON.stringify(report);
   window.__aiStudioMultiManualScan = () => scanAndReport(true);
   window.__aiStudioMultiAutoScan = () => scanAndReport(false);
 
-  if (!window.__aiStudioMultiObserverInstalled) {
+  if (!window.__aiStudioMultiObserverInstalled && document.body) {
     window.__aiStudioMultiObserverInstalled = true;
     let timer = null;
     const observer = new MutationObserver(() => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
-        if (window.__aiStudioMultiAutoScan) {
+        const currentCfg = window.__aiStudioMultiConfig;
+        if (currentCfg && currentCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
           window.__aiStudioMultiAutoScan();
         }
       }, 800);
     });
-    if (document.body) {
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['src']
-      });
-    }
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src']
+    });
   }
   return 'installed';
 })();

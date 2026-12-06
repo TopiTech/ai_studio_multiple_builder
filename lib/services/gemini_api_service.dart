@@ -167,9 +167,17 @@ class GeminiApiService {
         );
       }
 
-      final candidates = decoded?['candidates'];
+      if (decoded == null) {
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage: 'API レスポンスの JSON 解析に失敗しました。',
+        );
+      }
+
+      final candidates = decoded['candidates'];
       if (candidates is! List || candidates.isEmpty) {
-        final feedback = decoded?['promptFeedback'];
+        final feedback = decoded['promptFeedback'];
         final blockReason = (feedback is Map ? feedback['blockReason'] : null)
             ?.toString();
         return GeminiImageGenerationResult(
@@ -197,7 +205,15 @@ class GeminiApiService {
             inlineData['data'] is String &&
             imageBytes == null) {
           try {
-            imageBytes = base64Decode(inlineData['data'] as String);
+            final decodedBytes = base64Decode(inlineData['data'] as String);
+            if (decodedBytes.isEmpty) {
+              return GeminiImageGenerationResult(
+                paneIndex: paneIndex,
+                durationMs: stopwatch.elapsedMilliseconds,
+                errorMessage: 'API レスポンスの画像データが空でした。',
+              );
+            }
+            imageBytes = decodedBytes;
           } on FormatException {
             return GeminiImageGenerationResult(
               paneIndex: paneIndex,

@@ -31,6 +31,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     super.dispose();
   }
 
+  void _openSessionCompare(String sessionId) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SynchronizedCompareView(
+          sessionId: sessionId,
+          controller: widget.controller,
+        ),
+      ),
+    );
+  }
+
   void _openLatestSessionCompare() {
     final latest = widget.controller.latestSession;
     if (latest == null) {
@@ -39,14 +50,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       ).showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
       return;
     }
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => SynchronizedCompareView(
-          sessionId: latest.id,
-          controller: widget.controller,
-        ),
-      ),
-    );
+    _openSessionCompare(latest.id);
   }
 
   @override
@@ -153,11 +157,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             color: theme.colorScheme.secondaryContainer,
-            child: Text(
-              ctrl.lastGlobalNotice!,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSecondaryContainer,
-              ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    ctrl.lastGlobalNotice!,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '閉じる',
+                  iconSize: 16,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  icon: Icon(
+                    Icons.close,
+                    color: theme.colorScheme.onSecondaryContainer,
+                  ),
+                  onPressed: ctrl.clearGlobalNotice,
+                ),
+              ],
             ),
           ),
         Expanded(
@@ -165,7 +189,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ? ApiPaneGrid(
                   controller: ctrl,
                   promptController: _promptController,
-                  onInspectLatestSession: _openLatestSessionCompare,
+                  onInspectSession: _openSessionCompare,
                 )
               : _buildWebviewArea(isCompactWidth),
         ),

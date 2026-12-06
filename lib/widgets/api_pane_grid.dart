@@ -4,18 +4,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
+import 'safe_file_image.dart';
 
 class ApiPaneGrid extends StatelessWidget {
   const ApiPaneGrid({
     super.key,
     required this.controller,
     required this.promptController,
-    required this.onInspectLatestSession,
+    required this.onInspectSession,
   });
 
   final WorkspaceController controller;
   final TextEditingController promptController;
-  final VoidCallback onInspectLatestSession;
+  final void Function(String sessionId) onInspectSession;
 
   @override
   Widget build(BuildContext context) {
@@ -52,7 +53,7 @@ class ApiPaneGrid extends StatelessWidget {
               paneIndex: index,
               controller: controller,
               promptController: promptController,
-              onInspectLatestSession: onInspectLatestSession,
+              onInspectSession: onInspectSession,
             ),
           );
         },
@@ -66,13 +67,13 @@ class _ApiPaneCard extends StatelessWidget {
     required this.paneIndex,
     required this.controller,
     required this.promptController,
-    required this.onInspectLatestSession,
+    required this.onInspectSession,
   });
 
   final int paneIndex;
   final WorkspaceController controller;
   final TextEditingController promptController;
-  final VoidCallback onInspectLatestSession;
+  final void Function(String sessionId) onInspectSession;
 
   @override
   Widget build(BuildContext context) {
@@ -256,15 +257,15 @@ class _ApiPaneCard extends StatelessWidget {
 
     if (record != null) {
       return InkWell(
-        onTap: onInspectLatestSession,
+        onTap: () => onInspectSession(record.sessionId),
         child: Stack(
           fit: StackFit.expand,
           children: [
             InteractiveViewer(
               minScale: 1,
               maxScale: 5,
-              child: Image.file(
-                File(record.filePath),
+              child: Image(
+                image: SafeFileImage(File(record.filePath)),
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) =>
                     const Center(child: Icon(Icons.broken_image, size: 36)),

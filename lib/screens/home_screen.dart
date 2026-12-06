@@ -38,6 +38,14 @@ class _HomeScreenState extends State<HomeScreen> {
           SettingsScreen(controller: widget.controller),
         ];
 
+        Widget buildLibraryBadge(IconData iconData) {
+          return Badge(
+            isLabelVisible: widget.controller.sessions.isNotEmpty,
+            label: Text('${widget.controller.sessions.length}'),
+            child: Icon(iconData),
+          );
+        }
+
         final destinations = [
           const NavigationDestination(
             icon: Icon(Icons.grid_view_outlined),
@@ -45,12 +53,8 @@ class _HomeScreenState extends State<HomeScreen> {
             label: 'ワークスペース',
           ),
           NavigationDestination(
-            icon: Badge(
-              isLabelVisible: widget.controller.sessions.isNotEmpty,
-              label: Text('${widget.controller.sessions.length}'),
-              child: const Icon(Icons.photo_library_outlined),
-            ),
-            selectedIcon: const Icon(Icons.photo_library),
+            icon: buildLibraryBadge(Icons.photo_library_outlined),
+            selectedIcon: buildLibraryBadge(Icons.photo_library),
             label: '画像ライブラリ',
           ),
           const NavigationDestination(
@@ -80,12 +84,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       label: Text('ワークスペース'),
                     ),
                     NavigationRailDestination(
-                      icon: Badge(
-                        isLabelVisible: widget.controller.sessions.isNotEmpty,
-                        label: Text('${widget.controller.sessions.length}'),
-                        child: const Icon(Icons.photo_library_outlined),
-                      ),
-                      selectedIcon: const Icon(Icons.photo_library),
+                      icon: buildLibraryBadge(Icons.photo_library_outlined),
+                      selectedIcon: buildLibraryBadge(Icons.photo_library),
                       label: const Text('画像ライブラリ'),
                     ),
                     const NavigationRailDestination(

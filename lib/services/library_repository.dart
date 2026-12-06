@@ -21,6 +21,7 @@ class LibraryRepository {
   final _uuid = const Uuid();
   Database? _db;
   Future<Database>? _openingDb;
+  int _openEpoch = 0;
 
   static bool _ffiInitialized = false;
 
@@ -34,21 +35,41 @@ class LibraryRepository {
   }
 
   Future<Database> _getDb() async {
-    if (_db != null && _db!.isOpen) return _db!;
+    final epoch = _openEpoch;
+    final current = _db;
+    if (current != null && current.isOpen) return current;
     final inFlight = _openingDb;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      final db = await inFlight;
+      if (epoch != _openEpoch || !db.isOpen) {
+        throw StateError('LibraryRepository was closed while opening');
+      }
+      return db;
+    }
 
-    final future = _openDbInternal();
+    final future = _openDbForEpoch(epoch);
     _openingDb = future;
     try {
-      final db = await future;
-      _db = db;
-      return db;
+      return await future;
     } finally {
       if (identical(_openingDb, future)) {
         _openingDb = null;
       }
     }
+  }
+
+  Future<Database> _openDbForEpoch(int epoch) async {
+    final db = await _openDbInternal();
+    if (epoch != _openEpoch) {
+      if (db.isOpen) {
+        try {
+          await db.close();
+        } catch (_) {}
+      }
+      throw StateError('LibraryRepository was closed while opening');
+    }
+    _db = db;
+    return db;
   }
 
   Future<Database> _openDbInternal() async {
@@ -100,11 +121,21 @@ class LibraryRepository {
           'CREATE INDEX idx_images_session_id ON images(session_id)',
         );
         await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_images_session_status_fav '
+          'ON images(session_id, status, is_favorite)',
+        );
+        await db.execute(
           'CREATE INDEX idx_sessions_created_at ON sessions(created_at DESC)',
         );
       },
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
+      },
+      onOpen: (db) async {
+        await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_images_session_status_fav '
+          'ON images(session_id, status, is_favorite)',
+        );
       },
     );
   }
@@ -179,6 +210,7 @@ class LibraryRepository {
     int? durationMs,
     String? captionText,
   }) async {
+    RangeError.checkNotNegative(paneIndex, 'paneIndex');
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
     final sessionDir = _resolveSessionDir(rootDir, sessionId);
@@ -213,6 +245,9 @@ class LibraryRepository {
         if (await file.exists()) {
           await file.delete();
         }
+        if (await sessionDir.exists() && await sessionDir.list().isEmpty) {
+          await sessionDir.delete();
+        }
       } catch (_) {}
       rethrow;
     }
@@ -241,6 +276,17 @@ class LibraryRepository {
     if (onlyWithImages) {
       whereParts.add(
         'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)',
+      );
+    }
+    if (statusFilter != null) {
+      whereParts.add(
+        'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id AND images.status = ?)',
+      );
+      whereArgs.add(statusFilter.name);
+    }
+    if (favoritesOnly) {
+      whereParts.add(
+        'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id AND images.is_favorite = 1)',
       );
     }
 
@@ -384,7 +430,10 @@ class LibraryRepository {
       final img = targets[i];
       final sourceFile = File(img.filePath);
       if (!await sourceFile.exists()) continue;
-      final ext = p.extension(img.filePath);
+      var ext = p.extension(img.filePath);
+      if (ext.isEmpty) {
+        ext = _extensionForMime(img.mimeType);
+      }
       final timestamp = session.createdAt.millisecondsSinceEpoch;
       final outName =
           'aistudio_${timestamp}_pane${img.paneIndex + 1}_${i + 1}$ext';
@@ -422,10 +471,18 @@ class LibraryRepository {
   }
 
   Future<void> close() async {
-    if (_db != null && _db!.isOpen) {
-      await _db!.close();
+    _openEpoch++;
+    final inFlight = _openingDb;
+    if (inFlight != null) {
+      try {
+        await inFlight;
+      } catch (_) {}
     }
+    final db = _db;
     _db = null;
+    if (db != null && db.isOpen) {
+      await db.close();
+    }
   }
 
   static String _extensionForMime(String mimeType) {

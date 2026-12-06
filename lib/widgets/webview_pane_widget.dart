@@ -216,20 +216,21 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                     if (args.isEmpty || args.first is! Map) {
                       return {'ok': false};
                     }
-                    final payload = Map<String, dynamic>.from(
-                      args.first as Map,
-                    );
-                    final base64Data = payload['base64']?.toString() ?? '';
+                    final rawMap = args.first as Map;
+                    final base64Data = rawMap['base64']?.toString() ?? '';
                     final mimeType =
-                        payload['mimeType']?.toString() ?? 'image/png';
-                    if (base64Data.isNotEmpty) {
-                      await ctrl.handleWebviewCapturedImage(
-                        paneIndex: widget.paneIndex,
-                        base64Data: base64Data,
-                        mimeType: mimeType,
-                      );
+                        rawMap['mimeType']?.toString() ?? 'image/png';
+                    final source = rawMap['source']?.toString();
+                    if (base64Data.isEmpty) {
+                      return {'ok': false};
                     }
-                    return {'ok': true};
+                    final saved = await ctrl.handleWebviewCapturedImage(
+                      paneIndex: widget.paneIndex,
+                      base64Data: base64Data,
+                      mimeType: mimeType,
+                      isAutoCapture: source == 'auto',
+                    );
+                    return {'ok': saved};
                   },
                 );
               },

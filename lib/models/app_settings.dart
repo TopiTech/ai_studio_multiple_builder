@@ -175,6 +175,14 @@ class SelectorConfig {
       return fallback;
     }
 
+    int parseIntClamped(String key, int fallback, int min, int max) {
+      final raw = json[key];
+      if (raw is num && raw.isFinite) {
+        return raw.round().clamp(min, max);
+      }
+      return fallback;
+    }
+
     return SelectorConfig(
       promptInputSelectors: parseList(
         'promptInputSelectors',
@@ -196,12 +204,18 @@ class SelectorConfig {
         'generatedImageSelectors',
         defaults.generatedImageSelectors,
       ),
-      minImageDimension: (json['minImageDimension'] is num)
-          ? (json['minImageDimension'] as num).round().clamp(32, 4096)
-          : defaults.minImageDimension,
-      submitDelayMs: (json['submitDelayMs'] is num)
-          ? (json['submitDelayMs'] as num).round().clamp(100, 5000)
-          : defaults.submitDelayMs,
+      minImageDimension: parseIntClamped(
+        'minImageDimension',
+        defaults.minImageDimension,
+        32,
+        4096,
+      ),
+      submitDelayMs: parseIntClamped(
+        'submitDelayMs',
+        defaults.submitDelayMs,
+        100,
+        5000,
+      ),
     );
   }
 

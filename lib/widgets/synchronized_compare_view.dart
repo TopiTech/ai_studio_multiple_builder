@@ -1,11 +1,14 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
+import 'safe_file_image.dart';
 
 enum CompareViewMode { quad, sideBySide, single }
 
@@ -37,6 +40,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     (_) => TransformationController(),
   );
   bool _isPropagatingTransform = false;
+  bool _isLoadingSession = false;
 
   @override
   void initState() {
@@ -59,7 +63,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       });
     }
     if (widget.controller.findSessionById(widget.sessionId) == null) {
-      widget.controller.loadSessionById(widget.sessionId);
+      _isLoadingSession = true;
+      widget.controller.loadSessionById(widget.sessionId).whenComplete(() {
+        if (mounted) {
+          setState(() => _isLoadingSession = false);
+        }
+      });
     }
   }
 
@@ -92,11 +101,19 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     required bool pickedOnly,
   }) async {
     try {
-      // ignore: deprecated_member_use
-      final dirPath = await FilePicker.getDirectoryPath(
+      final dirUri = await FilePicker.pickDirectory(
         dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
       );
-      if (dirPath == null || dirPath.isEmpty) return;
+      if (dirUri == null) return;
+
+      final String dirPath;
+      if (dirUri.isScheme('file')) {
+        dirPath = dirUri.toFilePath();
+      } else {
+        final docsDir = await getApplicationDocumentsDirectory();
+        dirPath = p.join(docsDir.path, 'exports', session.id);
+      }
+      if (dirPath.isEmpty) return;
 
       final count = await widget.controller.exportSession(
         session: session,
@@ -123,32 +140,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   }
 
   Future<void> _editNote(GeneratedImageRecord record) async {
-    final textCtrl = TextEditingController(text: record.note);
     final saved = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('画面 ${record.paneIndex + 1} の精査メモ'),
-        content: TextField(
-          controller: textCtrl,
-          maxLines: 4,
-          decoration: const InputDecoration(
-            hintText: '例: 指の描写が自然、ロゴ文字に軽微な崩れあり 等',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('キャンセル'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, textCtrl.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
+      builder: (context) => _NoteEditDialog(
+        paneIndex: record.paneIndex,
+        initialNote: record.note,
       ),
     );
-    textCtrl.dispose();
     if (saved != null) {
       await widget.controller.updateImageReview(
         imageId: record.id,
@@ -202,7 +200,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         if (session == null) {
           return Scaffold(
             appBar: AppBar(title: const Text('精査ビュー')),
-            body: const Center(child: Text('セッションが見つかりません。')),
+            body: Center(
+              child: _isLoadingSession
+                  ? const CircularProgressIndicator()
+                  : const Text('セッションが見つかりません。'),
+            ),
           );
         }
 
@@ -221,34 +223,6 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 overflow: TextOverflow.ellipsis,
               ),
               actions: [
-                SegmentedButton<CompareViewMode>(
-                  segments: const [
-                    ButtonSegment(
-                      value: CompareViewMode.quad,
-                      icon: Icon(Icons.grid_view, size: 16),
-                      label: Text('4枚'),
-                    ),
-                    ButtonSegment(
-                      value: CompareViewMode.sideBySide,
-                      icon: Icon(Icons.compare, size: 16),
-                      label: Text('A/B'),
-                    ),
-                    ButtonSegment(
-                      value: CompareViewMode.single,
-                      icon: Icon(Icons.crop_square, size: 16),
-                      label: Text('単体'),
-                    ),
-                  ],
-                  selected: {_viewMode},
-                  onSelectionChanged: (s) =>
-                      setState(() => _viewMode = s.first),
-                ),
-                const SizedBox(width: 8),
-                FilterChip(
-                  label: const Text('同期ズーム'),
-                  selected: _syncZoom,
-                  onSelected: (v) => setState(() => _syncZoom = v),
-                ),
                 IconButton(
                   tooltip: 'ズームをリセット (Z)',
                   icon: const Icon(Icons.center_focus_strong),
@@ -287,10 +261,37 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   ),
                   color: theme.colorScheme.surfaceContainerLow,
                   child: Wrap(
-                    spacing: 12,
-                    runSpacing: 4,
+                    spacing: 10,
+                    runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      SegmentedButton<CompareViewMode>(
+                        segments: const [
+                          ButtonSegment(
+                            value: CompareViewMode.quad,
+                            icon: Icon(Icons.grid_view, size: 16),
+                            label: Text('4枚'),
+                          ),
+                          ButtonSegment(
+                            value: CompareViewMode.sideBySide,
+                            icon: Icon(Icons.compare, size: 16),
+                            label: Text('A/B'),
+                          ),
+                          ButtonSegment(
+                            value: CompareViewMode.single,
+                            icon: Icon(Icons.crop_square, size: 16),
+                            label: Text('単体'),
+                          ),
+                        ],
+                        selected: {_viewMode},
+                        onSelectionChanged: (s) =>
+                            setState(() => _viewMode = s.first),
+                      ),
+                      FilterChip(
+                        label: const Text('同期ズーム'),
+                        selected: _syncZoom,
+                        onSelected: (v) => setState(() => _syncZoom = v),
+                      ),
                       Chip(
                         label: Text(session.sourceMode.label),
                         visualDensity: VisualDensity.compact,
@@ -370,40 +371,52 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
+              child: Wrap(
+                spacing: 16,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text('左 (A): '),
-                  DropdownButton<int>(
-                    value: idxA,
-                    items: List.generate(
-                      images.length,
-                      (i) => DropdownMenuItem(
-                        value: i,
-                        child: Text(
-                          '画面 ${images[i].paneIndex + 1} (#${i + 1})',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('左 (A): '),
+                      DropdownButton<int>(
+                        value: idxA,
+                        items: List.generate(
+                          images.length,
+                          (i) => DropdownMenuItem(
+                            value: i,
+                            child: Text(
+                              '画面 ${images[i].paneIndex + 1} (#${i + 1})',
+                            ),
+                          ),
                         ),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _compareIndexA = v);
+                        },
                       ),
-                    ),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _compareIndexA = v);
-                    },
+                    ],
                   ),
-                  const SizedBox(width: 20),
-                  const Text('右 (B): '),
-                  DropdownButton<int>(
-                    value: idxB,
-                    items: List.generate(
-                      images.length,
-                      (i) => DropdownMenuItem(
-                        value: i,
-                        child: Text(
-                          '画面 ${images[i].paneIndex + 1} (#${i + 1})',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('右 (B): '),
+                      DropdownButton<int>(
+                        value: idxB,
+                        items: List.generate(
+                          images.length,
+                          (i) => DropdownMenuItem(
+                            value: i,
+                            child: Text(
+                              '画面 ${images[i].paneIndex + 1} (#${i + 1})',
+                            ),
+                          ),
                         ),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _compareIndexB = v);
+                        },
                       ),
-                    ),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _compareIndexB = v);
-                    },
+                    ],
                   ),
                 ],
               ),
@@ -594,8 +607,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               minScale: 1.0,
               maxScale: 8.0,
               child: Center(
-                child: Image.file(
-                  File(record.filePath),
+                child: Image(
+                  image: SafeFileImage(File(record.filePath)),
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) =>
                       const Icon(Icons.broken_image, size: 40),
@@ -617,6 +630,60 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _NoteEditDialog extends StatefulWidget {
+  const _NoteEditDialog({
+    required this.paneIndex,
+    required this.initialNote,
+  });
+
+  final int paneIndex;
+  final String initialNote;
+
+  @override
+  State<_NoteEditDialog> createState() => _NoteEditDialogState();
+}
+
+class _NoteEditDialogState extends State<_NoteEditDialog> {
+  late final TextEditingController _textCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _textCtrl = TextEditingController(text: widget.initialNote);
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('画面 ${widget.paneIndex + 1} の精査メモ'),
+      content: TextField(
+        controller: _textCtrl,
+        maxLines: 4,
+        decoration: const InputDecoration(
+          hintText: '例: 指の描写が自然、ロゴ文字に軽微な崩れあり 等',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('キャンセル'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _textCtrl.text.trim()),
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

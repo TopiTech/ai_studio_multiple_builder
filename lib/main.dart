@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'controllers/workspace_controller.dart';
-import 'models/app_settings.dart';
 import 'screens/home_screen.dart';
 import 'services/gemini_api_service.dart';
 import 'services/library_repository.dart';
@@ -22,11 +21,6 @@ Future<void> main() async {
     profileManager: profileManager,
   );
   await controller.initialize();
-
-  if (controller.settings.webViewAccountMode == WebViewAccountMode.dual &&
-      profileManager.supportsMultiAccount) {
-    await profileManager.ensureEnvironment(1);
-  }
 
   runApp(AiStudioMultipleBuilderApp(controller: controller));
 }
