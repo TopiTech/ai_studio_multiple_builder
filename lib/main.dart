@@ -1,58 +1,43 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import 'controllers/workspace_controller.dart';
+import 'models/app_settings.dart';
 import 'screens/home_screen.dart';
 import 'services/gemini_api_service.dart';
 import 'services/library_repository.dart';
 import 'services/settings_service.dart';
+import 'services/webview_profile_manager.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   LibraryRepository.ensureInitialized();
 
-  WebViewEnvironment? webViewEnvironment;
-  if (!kIsWeb && Platform.isWindows) {
-    try {
-      final supportDir = await getApplicationSupportDirectory();
-      final userDataDir = p.join(supportDir.path, 'webview2_shared_profile');
-      webViewEnvironment = await WebViewEnvironment.create(
-        settings: WebViewEnvironmentSettings(userDataFolder: userDataDir),
-      );
-    } catch (_) {
-      webViewEnvironment = null;
-    }
-  }
+  final profileManager = WebViewProfileManager();
+  await profileManager.ensureEnvironment(0);
 
   final controller = WorkspaceController(
     settingsService: SettingsService(),
     libraryRepository: LibraryRepository(),
     geminiApiService: GeminiApiService(),
+    profileManager: profileManager,
   );
   await controller.initialize();
 
-  runApp(
-    AiStudioMultipleBuilderApp(
-      controller: controller,
-      webViewEnvironment: webViewEnvironment,
-    ),
-  );
+  if (controller.settings.webViewAccountMode == WebViewAccountMode.dual &&
+      profileManager.supportsMultiAccount) {
+    await profileManager.ensureEnvironment(1);
+  }
+
+  runApp(AiStudioMultipleBuilderApp(controller: controller));
 }
 
 class AiStudioMultipleBuilderApp extends StatelessWidget {
   const AiStudioMultipleBuilderApp({
     super.key,
     required this.controller,
-    this.webViewEnvironment,
   });
 
   final WorkspaceController controller;
-  final WebViewEnvironment? webViewEnvironment;
 
   @override
   Widget build(BuildContext context) {
@@ -70,10 +55,7 @@ class AiStudioMultipleBuilderApp extends StatelessWidget {
         useMaterial3: true,
         brightness: Brightness.dark,
       ),
-      home: HomeScreen(
-        controller: controller,
-        webViewEnvironment: webViewEnvironment,
-      ),
+      home: HomeScreen(controller: controller),
     );
   }
 }

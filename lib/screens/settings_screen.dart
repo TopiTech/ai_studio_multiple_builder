@@ -17,6 +17,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _customModelCtrl;
   late final TextEditingController _aiStudioUrlCtrl;
   late final TextEditingController _customUaCtrl;
+  late final TextEditingController _account1LabelCtrl;
+  late final TextEditingController _account2LabelCtrl;
   late final TextEditingController _selectorJsonCtrl;
 
   bool _obscureApiKey = true;
@@ -33,6 +35,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _customModelCtrl = TextEditingController(text: s.customApiModelId);
     _aiStudioUrlCtrl = TextEditingController(text: s.aiStudioUrl);
     _customUaCtrl = TextEditingController(text: s.customUserAgent);
+    _account1LabelCtrl = TextEditingController(text: s.account1Label);
+    _account2LabelCtrl = TextEditingController(text: s.account2Label);
     _selectorJsonCtrl = TextEditingController(
       text: s.selectorConfig.toPrettyJson(),
     );
@@ -44,6 +48,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _customModelCtrl.dispose();
     _aiStudioUrlCtrl.dispose();
     _customUaCtrl.dispose();
+    _account1LabelCtrl.dispose();
+    _account2LabelCtrl.dispose();
     _selectorJsonCtrl.dispose();
     super.dispose();
   }
@@ -66,6 +72,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ? 'https://aistudio.google.com/prompts/new_chat'
           : _aiStudioUrlCtrl.text.trim(),
       customUserAgent: _customUaCtrl.text.trim(),
+      account1Label: _account1LabelCtrl.text.trim().isEmpty
+          ? 'アカウント1'
+          : _account1LabelCtrl.text.trim(),
+      account2Label: _account2LabelCtrl.text.trim().isEmpty
+          ? 'アカウント2'
+          : _account2LabelCtrl.text.trim(),
       selectorConfig: parsedSelectors,
     );
     await widget.controller.updateSettings(updated);
@@ -266,6 +278,91 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (v) => ctrl.updateSettings(
                     settings.copyWith(autoCaptureWebviewImages: v),
                   ),
+                ),
+                const Divider(height: 24),
+                Text('同時ログインアカウント設定', style: theme.textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  ctrl.supportsMultiAccount
+                      ? '1アカウント共有（全画面で同じセッション）と、2アカウント同時ログイン（Windows WebView2 プロファイル分離）を切り替えられます。'
+                      : '現在のプラットフォームでは1アカウント共有モードのみ利用できます（2アカウント分離は Windows 版 WebView2 対応）。',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 10),
+                SegmentedButton<WebViewAccountMode>(
+                  segments: WebViewAccountMode.values
+                      .map(
+                        (mode) => ButtonSegment(
+                          value: mode,
+                          label: Text(mode.label),
+                        ),
+                      )
+                      .toList(),
+                  selected: {settings.webViewAccountMode},
+                  onSelectionChanged: (set) =>
+                      ctrl.setWebViewAccountMode(set.first),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _account1LabelCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'アカウント1 表示名',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _account2LabelCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'アカウント2 表示名',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        await ctrl.logoutAccount(0);
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              '${settings.accountLabel(0)} からログアウトしました。',
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.logout, size: 16),
+                      label: Text('${settings.accountLabel(0)} をログアウト'),
+                    ),
+                    if (ctrl.supportsMultiAccount)
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await ctrl.logoutAccount(1);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                '${settings.accountLabel(1)} からログアウトしました。',
+                              ),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.logout, size: 16),
+                        label: Text('${settings.accountLabel(1)} をログアウト'),
+                      ),
+                  ],
                 ),
               ],
             ),

@@ -181,7 +181,13 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                 Text('送信対象:', style: theme.textTheme.labelMedium),
                 for (var i = 0; i < ctrl.layout.count; i++)
                   FilterChip(
-                    label: Text('画面${i + 1}'),
+                    label: Text(
+                      !isApi &&
+                              ctrl.settings.webViewAccountMode ==
+                                  WebViewAccountMode.dual
+                          ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
+                          : '画面${i + 1}',
+                    ),
                     selected: ctrl.targetPanes[i],
                     onSelected: (_) => ctrl.toggleTargetPane(i),
                     visualDensity: VisualDensity.compact,

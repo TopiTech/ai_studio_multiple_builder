@@ -2,15 +2,33 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
 import 'package:ai_studio_multiple_builder/models/app_settings.dart';
 import 'package:ai_studio_multiple_builder/models/generation_models.dart';
 import 'package:ai_studio_multiple_builder/services/ai_studio_js_bridge.dart';
 import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
+import 'package:ai_studio_multiple_builder/services/settings_service.dart';
+import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakePlatformWebViewEnvironment extends PlatformWebViewEnvironment {
+  _FakePlatformWebViewEnvironment(this._id)
+    : super.implementation(const PlatformWebViewEnvironmentCreationParams());
+
+  final String _id;
+
+  @override
+  String get id => _id;
+
+  @override
+  Future<void> dispose() async {}
+}
 
 void main() {
   group('SelectorConfig JSON', () {
@@ -193,6 +211,175 @@ void main() {
       expect(exportedCount, 1);
       final files = exportDir.listSync();
       expect(files.length, 2); // 1 PNG + 1 metadata.json
+    });
+  });
+
+  group('Multi-account WebView support', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_multi_acc_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('AppSettings resolves single and dual pane accounts', () {
+      const single = AppSettings(
+        webViewAccountMode: WebViewAccountMode.single,
+        paneAccountAssignments: [0, 1, 0, 1],
+      );
+      for (var i = 0; i < 4; i++) {
+        expect(single.accountIndexForPane(i), 0);
+      }
+
+      const dual = AppSettings(
+        webViewAccountMode: WebViewAccountMode.dual,
+        paneAccountAssignments: [0, 1, 0, 1],
+        account1Label: 'Main',
+        account2Label: 'Sub',
+      );
+      expect(dual.accountIndexForPane(0), 0);
+      expect(dual.accountIndexForPane(1), 1);
+      expect(dual.accountIndexForPane(2), 0);
+      expect(dual.accountIndexForPane(3), 1);
+      expect(dual.accountLabel(0), 'Main');
+      expect(dual.accountLabel(1), 'Sub');
+    });
+
+    test('SettingsService persists dual account settings', () async {
+      final service = SettingsService();
+      const saved = AppSettings(
+        webViewAccountMode: WebViewAccountMode.dual,
+        paneAccountAssignments: [0, 0, 1, 1],
+        account1Label: '仕事用',
+        account2Label: '個人用',
+      );
+      await service.save(saved);
+      final loaded = await service.load();
+
+      expect(loaded.webViewAccountMode, WebViewAccountMode.dual);
+      expect(loaded.paneAccountAssignments, [0, 0, 1, 1]);
+      expect(loaded.account1Label, '仕事用');
+      expect(loaded.account2Label, '個人用');
+    });
+
+    test(
+      'WorkspaceController switches between 1 and 2 accounts and toggles panes',
+      () async {
+        final fakeEnv0 = WebViewEnvironment.fromPlatform(
+          platform: _FakePlatformWebViewEnvironment('env0'),
+        );
+        final fakeEnv1 = WebViewEnvironment.fromPlatform(
+          platform: _FakePlatformWebViewEnvironment('env1'),
+        );
+        var clearedAccount = -1;
+
+        final profileManager = WebViewProfileManager(
+          supportsMultiAccountOverride: true,
+          initialEnvironments: {0: fakeEnv0},
+          environmentFactoryOverride: (idx) async =>
+              idx == 1 ? fakeEnv1 : fakeEnv0,
+          clearCookiesOverride: (idx, env) async {
+            clearedAccount = idx;
+            return true;
+          },
+        );
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: profileManager,
+        );
+        await controller.initialize();
+
+        expect(
+          controller.settings.webViewAccountMode,
+          WebViewAccountMode.single,
+        );
+        expect(controller.accountIndexForPane(1), 0);
+        expect(controller.visiblePanesForAccount(0), [0, 1, 2, 3]);
+
+        await controller.setWebViewAccountMode(WebViewAccountMode.dual);
+        expect(
+          controller.settings.webViewAccountMode,
+          WebViewAccountMode.dual,
+        );
+        expect(controller.accountIndexForPane(0), 0);
+        expect(controller.accountIndexForPane(1), 1);
+        expect(controller.visiblePanesForAccount(0), [0, 2]);
+        expect(controller.visiblePanesForAccount(1), [1, 3]);
+        expect(
+          identical(controller.webViewEnvironmentForPane(0), fakeEnv0),
+          isTrue,
+        );
+        expect(
+          identical(controller.webViewEnvironmentForPane(1), fakeEnv1),
+          isTrue,
+        );
+
+        await controller.togglePaneAccount(1);
+        expect(controller.accountIndexForPane(1), 0);
+        expect(controller.visiblePanesForAccount(0), [0, 1, 2]);
+
+        await controller.logoutAccount(1);
+        expect(clearedAccount, 1);
+      },
+    );
+
+    test(
+      'WorkspaceController blocks dual mode when platform lacks support',
+      () async {
+        final profileManager = WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        );
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: profileManager,
+        );
+        await controller.initialize();
+
+        await controller.setWebViewAccountMode(WebViewAccountMode.dual);
+        expect(
+          controller.settings.webViewAccountMode,
+          WebViewAccountMode.single,
+        );
+        expect(controller.lastGlobalNotice, contains('Windows'));
+      },
+    );
+
+    test('URL helpers distinguish Google login and AI Studio URLs', () {
+      expect(
+        WorkspaceController.isGoogleLoginUrl(
+          'https://accounts.google.com/v3/signin/identifier',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceController.isAiStudioUrl(
+          'https://aistudio.google.com/prompts/new_chat',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceController.isGoogleLoginUrl(
+          'https://aistudio.google.com/prompts/new_chat',
+        ),
+        isFalse,
+      );
     });
   });
 }

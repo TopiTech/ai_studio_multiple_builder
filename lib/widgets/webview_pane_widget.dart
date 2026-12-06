@@ -2,18 +2,17 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
+import '../models/app_settings.dart';
 
 class WebviewPaneWidget extends StatefulWidget {
   const WebviewPaneWidget({
     super.key,
     required this.paneIndex,
     required this.controller,
-    this.webViewEnvironment,
   });
 
   final int paneIndex;
   final WorkspaceController controller;
-  final WebViewEnvironment? webViewEnvironment;
 
   @override
   State<WebviewPaneWidget> createState() => _WebviewPaneWidgetState();
@@ -21,8 +20,19 @@ class WebviewPaneWidget extends StatefulWidget {
 
 class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
     with AutomaticKeepAliveClientMixin {
+  InAppWebViewController? _activeWebController;
+
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void dispose() {
+    final active = _activeWebController;
+    if (active != null) {
+      widget.controller.unregisterWebController(widget.paneIndex, active);
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,12 +40,34 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
     final ctrl = widget.controller;
     final state = ctrl.paneStates[widget.paneIndex];
     final theme = Theme.of(context);
+    final isDualAccount =
+        ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+    final accountIndex = ctrl.accountIndexForPane(widget.paneIndex);
+    final accountLabel = ctrl.settings.accountLabel(accountIndex);
+    final webViewEnvironment = ctrl.webViewEnvironmentForPane(widget.paneIndex);
+    final isLoginPage = WorkspaceController.isGoogleLoginUrl(state.currentUrl);
+
+    final badgeBg = accountIndex == 0
+        ? theme.colorScheme.primaryContainer
+        : theme.colorScheme.tertiaryContainer;
+    final badgeFg = accountIndex == 0
+        ? theme.colorScheme.onPrimaryContainer
+        : theme.colorScheme.onTertiaryContainer;
+
+    final statusText = state.lastStatusMessage ??
+        (isLoginPage
+            ? 'ログイン待ち ($accountLabel)'
+            : (state.currentUrl.isEmpty
+                ? 'Google AI Studio'
+                : state.currentUrl));
 
     return Container(
       decoration: BoxDecoration(
         border: Border.all(
           color: ctrl.targetPanes[widget.paneIndex]
-              ? theme.colorScheme.primary.withValues(alpha: 0.65)
+              ? (accountIndex == 0
+                    ? theme.colorScheme.primary.withValues(alpha: 0.65)
+                    : theme.colorScheme.tertiary.withValues(alpha: 0.75))
               : theme.dividerColor,
           width: ctrl.targetPanes[widget.paneIndex] ? 1.5 : 1,
         ),
@@ -53,7 +85,9 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                 CircleAvatar(
                   radius: 10,
                   backgroundColor: ctrl.targetPanes[widget.paneIndex]
-                      ? theme.colorScheme.primary
+                      ? (accountIndex == 0
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.tertiary)
                       : theme.colorScheme.outline,
                   child: Text(
                     '${widget.paneIndex + 1}',
@@ -63,12 +97,43 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                   ),
                 ),
                 const SizedBox(width: 6),
+                Tooltip(
+                  message: isDualAccount
+                      ? '$accountLabel（クリックでアカウント1/2を切替）'
+                      : '$accountLabel（1アカウント共有モード）',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: isDualAccount
+                        ? () => ctrl.togglePaneAccount(widget.paneIndex)
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: badgeBg,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 88),
+                        child: Text(
+                          accountLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: badgeFg,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    state.lastStatusMessage ??
-                        (state.currentUrl.isEmpty
-                            ? 'Google AI Studio'
-                            : state.currentUrl),
+                    statusText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelSmall,
@@ -124,7 +189,10 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
           ),
           Expanded(
             child: InAppWebView(
-              webViewEnvironment: widget.webViewEnvironment,
+              key: ValueKey(
+                'inappwebview-${widget.paneIndex}-acc-$accountIndex',
+              ),
+              webViewEnvironment: webViewEnvironment,
               initialUrlRequest: URLRequest(
                 url: WebUri(ctrl.settings.aiStudioUrl),
               ),
@@ -139,12 +207,14 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget>
                 userAgent: ctrl.settings.effectiveUserAgent,
               ),
               onWebViewCreated: (webController) {
+                _activeWebController = webController;
                 ctrl.registerWebController(widget.paneIndex, webController);
                 webController.addJavaScriptHandler(
                   handlerName: 'onImageCaptured',
                   callback: (args) async {
-                    if (args.isEmpty || args.first is! Map)
+                    if (args.isEmpty || args.first is! Map) {
                       return {'ok': false};
+                    }
                     final payload = Map<String, dynamic>.from(
                       args.first as Map,
                     );

@@ -14,6 +14,21 @@ class SettingsService {
   static const _kCustomUserAgent = 'custom_user_agent';
   static const _kAutoCapture = 'auto_capture_webview_images';
   static const _kSelectorJson = 'selector_config_json';
+  static const _kWebViewAccountMode = 'webview_account_mode';
+  static const _kPaneAccountAssignments = 'pane_account_assignments';
+  static const _kAccount1Label = 'account1_label';
+  static const _kAccount2Label = 'account2_label';
+
+  List<int> _parsePaneAssignments(String? raw) {
+    if (raw == null || raw.trim().isEmpty) {
+      return AppSettings.defaultPaneAccountAssignments;
+    }
+    final parts = raw.split(',').map((e) => int.tryParse(e.trim())).toList();
+    if (parts.length != 4 || parts.any((e) => e == null)) {
+      return AppSettings.defaultPaneAccountAssignments;
+    }
+    return parts.map((e) => e!.clamp(0, 1)).toList();
+  }
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -50,6 +65,15 @@ class SettingsService {
       customUserAgent: prefs.getString(_kCustomUserAgent) ?? '',
       autoCaptureWebviewImages: prefs.getBool(_kAutoCapture) ?? true,
       selectorConfig: selectorConfig,
+      webViewAccountMode: WebViewAccountMode.values.firstWhere(
+        (e) => e.name == prefs.getString(_kWebViewAccountMode),
+        orElse: () => WebViewAccountMode.single,
+      ),
+      paneAccountAssignments: _parsePaneAssignments(
+        prefs.getString(_kPaneAccountAssignments),
+      ),
+      account1Label: prefs.getString(_kAccount1Label) ?? 'アカウント1',
+      account2Label: prefs.getString(_kAccount2Label) ?? 'アカウント2',
     );
   }
 
@@ -67,6 +91,13 @@ class SettingsService {
       prefs.setString(_kCustomUserAgent, settings.customUserAgent),
       prefs.setBool(_kAutoCapture, settings.autoCaptureWebviewImages),
       prefs.setString(_kSelectorJson, settings.selectorConfig.toPrettyJson()),
+      prefs.setString(_kWebViewAccountMode, settings.webViewAccountMode.name),
+      prefs.setString(
+        _kPaneAccountAssignments,
+        settings.paneAccountAssignments.map((e) => e.clamp(0, 1)).join(','),
+      ),
+      prefs.setString(_kAccount1Label, settings.account1Label),
+      prefs.setString(_kAccount2Label, settings.account2Label),
     ]);
   }
 }

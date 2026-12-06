@@ -9,6 +9,7 @@ import '../services/ai_studio_js_bridge.dart';
 import '../services/gemini_api_service.dart';
 import '../services/library_repository.dart';
 import '../services/settings_service.dart';
+import '../services/webview_profile_manager.dart';
 
 class PaneRuntimeState {
   const PaneRuntimeState({
@@ -58,13 +59,16 @@ class WorkspaceController extends ChangeNotifier {
     required SettingsService settingsService,
     required LibraryRepository libraryRepository,
     required GeminiApiService geminiApiService,
+    WebViewProfileManager? profileManager,
   }) : _settingsService = settingsService,
        _libraryRepository = libraryRepository,
-       _geminiApiService = geminiApiService;
+       _geminiApiService = geminiApiService,
+       _profileManager = profileManager ?? WebViewProfileManager();
 
   final SettingsService _settingsService;
   final LibraryRepository _libraryRepository;
   final GeminiApiService _geminiApiService;
+  final WebViewProfileManager _profileManager;
 
   AppSettings _settings = const AppSettings();
   AppSettings get settings => _settings;
@@ -89,11 +93,35 @@ class WorkspaceController extends ChangeNotifier {
       List.unmodifiable(_referenceImages);
 
   final List<InAppWebViewController?> _webControllers = List.filled(4, null);
+  final List<bool> _paneWasOnLoginPage = List.filled(4, false);
   final List<PaneRuntimeState> _paneStates = List.generate(
     4,
     (index) => PaneRuntimeState(index: index),
   );
   List<PaneRuntimeState> get paneStates => List.unmodifiable(_paneStates);
+
+  bool get supportsMultiAccount => _profileManager.supportsMultiAccount;
+
+  int accountIndexForPane(int paneIndex) =>
+      _settings.accountIndexForPane(paneIndex);
+
+  WebViewEnvironment? webViewEnvironmentForPane(int paneIndex) =>
+      _profileManager.environmentForAccount(accountIndexForPane(paneIndex));
+
+  static bool isGoogleLoginUrl(String? url) {
+    if (url == null || url.isEmpty) return false;
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    return uri.host == 'accounts.google.com' ||
+        uri.host.endsWith('.accounts.google.com');
+  }
+
+  static bool isAiStudioUrl(String? url) {
+    if (url == null || url.isEmpty) return false;
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    return uri.host == 'aistudio.google.com';
+  }
 
   bool _isBroadcasting = false;
   bool get isBroadcasting => _isBroadcasting;
@@ -124,6 +152,12 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> initialize() async {
     _settings = await _settingsService.load();
+    if (_settings.webViewAccountMode == WebViewAccountMode.dual &&
+        !_profileManager.supportsMultiAccount) {
+      _settings = _settings.copyWith(
+        webViewAccountMode: WebViewAccountMode.single,
+      );
+    }
     _mode = _settings.defaultMode;
     _layout = _settings.defaultLayout;
     await refreshLibrary();
@@ -132,7 +166,95 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> updateSettings(AppSettings updated) async {
+    final normalized =
+        (updated.webViewAccountMode == WebViewAccountMode.dual &&
+            !_profileManager.supportsMultiAccount)
+        ? updated.copyWith(webViewAccountMode: WebViewAccountMode.single)
+        : updated;
+
+    if (normalized.webViewAccountMode == WebViewAccountMode.dual) {
+      await _profileManager.ensureEnvironment(1);
+    }
+
+    final previous = _settings;
+    _settings = normalized;
+    _resetChangedAccountPanes(previous, normalized);
+    await _settingsService.save(normalized);
+    notifyListeners();
+  }
+
+  void _resetChangedAccountPanes(AppSettings previous, AppSettings next) {
+    for (var i = 0; i < 4; i++) {
+      if (previous.accountIndexForPane(i) != next.accountIndexForPane(i)) {
+        _webControllers[i] = null;
+        _paneWasOnLoginPage[i] = false;
+        _paneStates[i] = PaneRuntimeState(index: i);
+      }
+    }
+  }
+
+  Future<void> setWebViewAccountMode(WebViewAccountMode accountMode) async {
+    if (accountMode == WebViewAccountMode.dual &&
+        !_profileManager.supportsMultiAccount) {
+      _lastGlobalNotice =
+          '2アカウント同時ログイン（セッション分離）は Windows 版 WebView2 で利用できます。';
+      notifyListeners();
+      return;
+    }
+    if (_settings.webViewAccountMode == accountMode) return;
+
+    if (accountMode == WebViewAccountMode.dual) {
+      final env1 = await _profileManager.ensureEnvironment(1);
+      if (env1 == null) {
+        _lastGlobalNotice = 'アカウント2用の WebView2 プロファイル初期化に失敗しました。';
+        notifyListeners();
+        return;
+      }
+    }
+
+    final previous = _settings;
+    final updated = _settings.copyWith(webViewAccountMode: accountMode);
     _settings = updated;
+    _resetChangedAccountPanes(previous, updated);
+    await _settingsService.save(updated);
+    _lastGlobalNotice = accountMode == WebViewAccountMode.dual
+        ? '2アカウント同時ログインモードに切り替えました。各画面のバッジからアカウント1/2を切り替えられます。'
+        : '1アカウント共有モードに切り替えました。全画面で同じアカウントを使用します。';
+    notifyListeners();
+  }
+
+  Future<void> togglePaneAccount(int paneIndex) async {
+    if (_settings.webViewAccountMode != WebViewAccountMode.dual) return;
+    if (paneIndex < 0 || paneIndex >= 4) return;
+    final nextAssignments = List<int>.of(_settings.paneAccountAssignments);
+    final nextAccount = nextAssignments[paneIndex] == 0 ? 1 : 0;
+    if (nextAccount == 1) {
+      final env1 = await _profileManager.ensureEnvironment(1);
+      if (env1 == null) {
+        _lastGlobalNotice = 'アカウント2用の WebView2 プロファイル初期化に失敗しました。';
+        notifyListeners();
+        return;
+      }
+    }
+    nextAssignments[paneIndex] = nextAccount;
+    final previous = _settings;
+    final updated = _settings.copyWith(paneAccountAssignments: nextAssignments);
+    _settings = updated;
+    _resetChangedAccountPanes(previous, updated);
+    await _settingsService.save(updated);
+    notifyListeners();
+  }
+
+  Future<void> setPaneAccountAssignments(List<int> assignments) async {
+    if (assignments.length != 4) return;
+    final normalized = assignments.map((e) => e.clamp(0, 1)).toList();
+    if (normalized.contains(1) && _profileManager.supportsMultiAccount) {
+      await _profileManager.ensureEnvironment(1);
+    }
+    final previous = _settings;
+    final updated = _settings.copyWith(paneAccountAssignments: normalized);
+    _settings = updated;
+    _resetChangedAccountPanes(previous, updated);
     await _settingsService.save(updated);
     notifyListeners();
   }
@@ -196,11 +318,112 @@ class WorkspaceController extends ChangeNotifier {
     _webControllers[paneIndex] = controller;
   }
 
+  void unregisterWebController(
+    int paneIndex,
+    InAppWebViewController controller,
+  ) {
+    if (identical(_webControllers[paneIndex], controller)) {
+      _webControllers[paneIndex] = null;
+    }
+  }
+
   void updateWebPaneLoading(int paneIndex, bool loading, {String? url}) {
+    final effectiveUrl = url ?? _paneStates[paneIndex].currentUrl;
+    if (url != null && isGoogleLoginUrl(url)) {
+      _paneWasOnLoginPage[paneIndex] = true;
+    }
+
     _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
       isWebLoading: loading,
-      currentUrl: url ?? _paneStates[paneIndex].currentUrl,
+      currentUrl: effectiveUrl,
     );
+    notifyListeners();
+
+    if (!loading &&
+        isAiStudioUrl(effectiveUrl) &&
+        _paneWasOnLoginPage[paneIndex]) {
+      _paneWasOnLoginPage[paneIndex] = false;
+      _syncSiblingLoginPanes(sourcePaneIndex: paneIndex);
+    }
+  }
+
+  Future<void> _syncSiblingLoginPanes({required int sourcePaneIndex}) async {
+    final accountIndex = accountIndexForPane(sourcePaneIndex);
+    final aiStudioUri = WebUri(_settings.aiStudioUrl);
+    var synced = 0;
+
+    for (var i = 0; i < _layout.count; i++) {
+      if (i == sourcePaneIndex) continue;
+      if (accountIndexForPane(i) != accountIndex) continue;
+      if (!isGoogleLoginUrl(_paneStates[i].currentUrl)) continue;
+      final controller = _webControllers[i];
+      if (controller == null) continue;
+      try {
+        await controller.loadUrl(urlRequest: URLRequest(url: aiStudioUri));
+        synced++;
+      } catch (_) {}
+    }
+
+    if (synced > 0) {
+      _lastGlobalNotice =
+          '${_settings.accountLabel(accountIndex)} のログイン完了を検知し、同じアカウントの他 $synced 画面を AI Studio へ更新しました。';
+      notifyListeners();
+    }
+  }
+
+  List<int> visiblePanesForAccount(int accountIndex) {
+    final result = <int>[];
+    for (var i = 0; i < _layout.count; i++) {
+      if (accountIndexForPane(i) == accountIndex) {
+        result.add(i);
+      }
+    }
+    return result;
+  }
+
+  Future<void> openAccountLogin(int accountIndex) async {
+    final targetPanes = visiblePanesForAccount(accountIndex);
+    if (targetPanes.isEmpty) {
+      _lastGlobalNotice =
+          '現在のレイアウト内に ${_settings.accountLabel(accountIndex)} が割り当てられた画面がありません。';
+      notifyListeners();
+      return;
+    }
+    final loginUrl =
+        'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(_settings.aiStudioUrl)}';
+    await openUrlInPane(targetPanes.first, loginUrl);
+    _lastGlobalNotice =
+        '画面${targetPanes.first + 1} で ${_settings.accountLabel(accountIndex)} のログイン画面を開きました。ログイン完了後、同じアカウントの他画面も自動更新されます。';
+    notifyListeners();
+  }
+
+  Future<void> reloadAccountPanes(int accountIndex) async {
+    final targetPanes = visiblePanesForAccount(accountIndex);
+    final aiStudioUri = WebUri(_settings.aiStudioUrl);
+    for (final paneIndex in targetPanes) {
+      await _webControllers[paneIndex]?.loadUrl(
+        urlRequest: URLRequest(url: aiStudioUri),
+      );
+    }
+    if (targetPanes.isNotEmpty) {
+      _lastGlobalNotice =
+          '${_settings.accountLabel(accountIndex)} の ${targetPanes.length} 画面を AI Studio へ更新しました。';
+      notifyListeners();
+    }
+  }
+
+  Future<void> logoutAccount(int accountIndex) async {
+    await _profileManager.clearAccountCookies(accountIndex);
+    final targetPanes = visiblePanesForAccount(accountIndex);
+    final aiStudioUri = WebUri(_settings.aiStudioUrl);
+    for (final paneIndex in targetPanes) {
+      _paneWasOnLoginPage[paneIndex] = false;
+      await _webControllers[paneIndex]?.loadUrl(
+        urlRequest: URLRequest(url: aiStudioUri),
+      );
+    }
+    _lastGlobalNotice =
+        '${_settings.accountLabel(accountIndex)} からログアウトしました。';
     notifyListeners();
   }
 

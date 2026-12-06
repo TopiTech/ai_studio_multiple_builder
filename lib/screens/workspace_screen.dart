@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
@@ -13,12 +12,10 @@ class WorkspaceScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
-    this.webViewEnvironment,
   });
 
   final WorkspaceController controller;
   final VoidCallback onOpenSettings;
-  final WebViewEnvironment? webViewEnvironment;
 
   @override
   State<WorkspaceScreen> createState() => _WorkspaceScreenState();
@@ -111,7 +108,25 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     selected: ctrl.forceGridOnCompact,
                     onSelected: (_) => ctrl.toggleForceGridOnCompact(),
                   ),
-                if (ctrl.mode == WorkspaceMode.webview)
+                if (ctrl.mode == WorkspaceMode.webview) ...[
+                  SegmentedButton<WebViewAccountMode>(
+                    segments: const [
+                      ButtonSegment(
+                        value: WebViewAccountMode.single,
+                        icon: Icon(Icons.person_outline, size: 16),
+                        label: Text('1アカウント'),
+                      ),
+                      ButtonSegment(
+                        value: WebViewAccountMode.dual,
+                        icon: Icon(Icons.people_outline, size: 16),
+                        label: Text('2アカウント'),
+                      ),
+                    ],
+                    selected: {ctrl.settings.webViewAccountMode},
+                    onSelectionChanged: (set) =>
+                        ctrl.setWebViewAccountMode(set.first),
+                  ),
+                  _buildAccountMenu(ctrl),
                   OutlinedButton.icon(
                     onPressed: ctrl.openAllPanesToAiStudio,
                     icon: const Icon(Icons.open_in_browser, size: 16),
@@ -120,6 +135,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       visualDensity: VisualDensity.compact,
                     ),
                   ),
+                ],
                 FilledButton.tonalIcon(
                   onPressed: _openLatestSessionCompare,
                   icon: const Icon(Icons.compare, size: 16),
@@ -162,6 +178,84 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
+  Widget _buildAccountMenu(WorkspaceController ctrl) {
+    final isDual = ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+    final acc1 = ctrl.settings.accountLabel(0);
+    final acc2 = ctrl.settings.accountLabel(1);
+
+    return PopupMenuButton<String>(
+      tooltip: 'アカウントログイン・ログアウト管理',
+      onSelected: (value) {
+        switch (value) {
+          case 'login_0':
+            ctrl.openAccountLogin(0);
+          case 'reload_0':
+            ctrl.reloadAccountPanes(0);
+          case 'logout_0':
+            ctrl.logoutAccount(0);
+          case 'login_1':
+            ctrl.openAccountLogin(1);
+          case 'reload_1':
+            ctrl.reloadAccountPanes(1);
+          case 'logout_1':
+            ctrl.logoutAccount(1);
+          case 'split_lr':
+            ctrl.setPaneAccountAssignments(const [0, 1, 0, 1]);
+          case 'split_tb':
+            ctrl.setPaneAccountAssignments(const [0, 0, 1, 1]);
+        }
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          value: 'login_0',
+          child: Text('$acc1: ログイン / アカウント切替'),
+        ),
+        PopupMenuItem(
+          value: 'reload_0',
+          child: Text('$acc1: AI Studio へ更新'),
+        ),
+        PopupMenuItem(
+          value: 'logout_0',
+          child: Text('$acc1: ログアウト (Cookie削除)'),
+        ),
+        if (isDual) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            value: 'login_1',
+            child: Text('$acc2: ログイン / アカウント切替'),
+          ),
+          PopupMenuItem(
+            value: 'reload_1',
+            child: Text('$acc2: AI Studio へ更新'),
+          ),
+          PopupMenuItem(
+            value: 'logout_1',
+            child: Text('$acc2: ログアウト (Cookie削除)'),
+          ),
+          const PopupMenuDivider(),
+          const PopupMenuItem(
+            value: 'split_lr',
+            child: Text('配置: 左右分割 (1・3=A1 / 2・4=A2)'),
+          ),
+          const PopupMenuItem(
+            value: 'split_tb',
+            child: Text('配置: 上下分割 (1・2=A1 / 3・4=A2)'),
+          ),
+        ],
+      ],
+      child: IgnorePointer(
+        child: OutlinedButton.icon(
+          onPressed: () {},
+          icon: const Icon(Icons.manage_accounts_outlined, size: 16),
+          label: const Text('アカウント管理'),
+          style: OutlinedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildWebviewArea(bool isCompactWidth) {
     final ctrl = widget.controller;
     final count = ctrl.layout.count;
@@ -171,7 +265,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         key: _webviewKeys[i],
         paneIndex: i,
         controller: ctrl,
-        webViewEnvironment: widget.webViewEnvironment,
       ),
     );
 

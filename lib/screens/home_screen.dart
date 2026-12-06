@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
 import 'library_screen.dart';
@@ -7,14 +6,9 @@ import 'settings_screen.dart';
 import 'workspace_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({
-    super.key,
-    required this.controller,
-    this.webViewEnvironment,
-  });
+  const HomeScreen({super.key, required this.controller});
 
   final WorkspaceController controller;
-  final WebViewEnvironment? webViewEnvironment;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -38,7 +32,6 @@ class _HomeScreenState extends State<HomeScreen> {
         final pages = [
           WorkspaceScreen(
             controller: widget.controller,
-            webViewEnvironment: widget.webViewEnvironment,
             onOpenSettings: () => setState(() => _selectedTab = 2),
           ),
           LibraryScreen(controller: widget.controller),

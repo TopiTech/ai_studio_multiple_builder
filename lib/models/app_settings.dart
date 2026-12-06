@@ -20,6 +20,15 @@ enum PaneLayout {
   final String label;
 }
 
+enum WebViewAccountMode {
+  single('1アカウント', '全画面で1つのアカウントを共有'),
+  dual('2アカウント', '2つのアカウントに同時ログイン');
+
+  const WebViewAccountMode(this.label, this.description);
+  final String label;
+  final String description;
+}
+
 enum UserAgentPreset {
   systemDefault('デフォルト'),
   desktopChrome('Desktop Chrome (ログイン回避試行)'),
@@ -206,6 +215,8 @@ class SelectorConfig {
 }
 
 class AppSettings {
+  static const List<int> defaultPaneAccountAssignments = [0, 1, 0, 1];
+
   const AppSettings({
     this.defaultMode = WorkspaceMode.webview,
     this.defaultLayout = PaneLayout.quad,
@@ -218,6 +229,10 @@ class AppSettings {
     this.customUserAgent = '',
     this.autoCaptureWebviewImages = true,
     this.selectorConfig = SelectorConfig.defaults,
+    this.webViewAccountMode = WebViewAccountMode.single,
+    this.paneAccountAssignments = defaultPaneAccountAssignments,
+    this.account1Label = 'アカウント1',
+    this.account2Label = 'アカウント2',
   });
 
   final WorkspaceMode defaultMode;
@@ -231,12 +246,31 @@ class AppSettings {
   final String customUserAgent;
   final bool autoCaptureWebviewImages;
   final SelectorConfig selectorConfig;
+  final WebViewAccountMode webViewAccountMode;
+  final List<int> paneAccountAssignments;
+  final String account1Label;
+  final String account2Label;
 
   String get effectiveApiModelId => customApiModelId.trim().isNotEmpty
       ? customApiModelId.trim()
       : apiModelId;
 
   String? get effectiveUserAgent => userAgentPreset.resolve(customUserAgent);
+
+  int accountIndexForPane(int paneIndex) {
+    if (webViewAccountMode == WebViewAccountMode.single) return 0;
+    if (paneIndex < 0 || paneIndex >= paneAccountAssignments.length) return 0;
+    return paneAccountAssignments[paneIndex].clamp(0, 1);
+  }
+
+  String accountLabel(int accountIndex) {
+    if (accountIndex == 1) {
+      final trimmed = account2Label.trim();
+      return trimmed.isEmpty ? 'アカウント2' : trimmed;
+    }
+    final trimmed = account1Label.trim();
+    return trimmed.isEmpty ? 'アカウント1' : trimmed;
+  }
 
   AppSettings copyWith({
     WorkspaceMode? defaultMode,
@@ -250,6 +284,10 @@ class AppSettings {
     String? customUserAgent,
     bool? autoCaptureWebviewImages,
     SelectorConfig? selectorConfig,
+    WebViewAccountMode? webViewAccountMode,
+    List<int>? paneAccountAssignments,
+    String? account1Label,
+    String? account2Label,
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
@@ -264,6 +302,10 @@ class AppSettings {
       autoCaptureWebviewImages:
           autoCaptureWebviewImages ?? this.autoCaptureWebviewImages,
       selectorConfig: selectorConfig ?? this.selectorConfig,
+      webViewAccountMode: webViewAccountMode ?? this.webViewAccountMode,
+      paneAccountAssignments: paneAccountAssignments ?? this.paneAccountAssignments,
+      account1Label: account1Label ?? this.account1Label,
+      account2Label: account2Label ?? this.account2Label,
     );
   }
 }

@@ -1,0 +1,114 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+/// Manages isolated WebView environments for up to 2 simultaneous Google accounts.
+///
+/// On Windows (Edge WebView2), each account uses a distinct `userDataFolder`
+/// so cookies, localStorage, and Google login sessions remain completely
+/// isolated while persisting across app restarts.
+class WebViewProfileManager {
+  WebViewProfileManager({
+    Map<int, WebViewEnvironment?>? initialEnvironments,
+    bool? supportsMultiAccountOverride,
+    Future<WebViewEnvironment?> Function(int accountIndex)?
+    environmentFactoryOverride,
+    Future<bool> Function(int accountIndex, WebViewEnvironment? env)?
+    clearCookiesOverride,
+  }) : _supportsMultiAccountOverride = supportsMultiAccountOverride,
+       _environmentFactoryOverride = environmentFactoryOverride,
+       _clearCookiesOverride = clearCookiesOverride {
+    if (initialEnvironments != null) {
+      _environments.addAll(initialEnvironments);
+    }
+  }
+
+  static const int maxAccounts = 2;
+
+  final bool? _supportsMultiAccountOverride;
+  final Future<WebViewEnvironment?> Function(int accountIndex)?
+  _environmentFactoryOverride;
+  final Future<bool> Function(int accountIndex, WebViewEnvironment? env)?
+  _clearCookiesOverride;
+
+  final Map<int, WebViewEnvironment?> _environments = {};
+  final Map<int, Future<WebViewEnvironment?>> _inFlight = {};
+
+  bool get supportsMultiAccount =>
+      _supportsMultiAccountOverride ?? (!kIsWeb && Platform.isWindows);
+
+  static String profileFolderName(int accountIndex) {
+    return accountIndex == 1
+        ? 'webview2_account_2_profile'
+        : 'webview2_shared_profile';
+  }
+
+  WebViewEnvironment? environmentForAccount(int accountIndex) {
+    return _environments[accountIndex.clamp(0, maxAccounts - 1)];
+  }
+
+  Future<WebViewEnvironment?> ensureEnvironment(int accountIndex) async {
+    final normalized = accountIndex.clamp(0, maxAccounts - 1);
+    if (_environments.containsKey(normalized) &&
+        _environments[normalized] != null) {
+      return _environments[normalized];
+    }
+
+    final existing = _inFlight[normalized];
+    if (existing != null) {
+      return existing;
+    }
+
+    final future = _createEnvironment(normalized);
+    _inFlight[normalized] = future;
+    try {
+      final env = await future;
+      if (env != null) {
+        _environments[normalized] = env;
+      }
+      return env;
+    } finally {
+      _inFlight.remove(normalized);
+    }
+  }
+
+  Future<WebViewEnvironment?> _createEnvironment(int accountIndex) async {
+    if (_environmentFactoryOverride != null) {
+      return _environmentFactoryOverride(accountIndex);
+    }
+    if (!supportsMultiAccount) {
+      return null;
+    }
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      final userDataDir = p.join(
+        supportDir.path,
+        profileFolderName(accountIndex),
+      );
+      return await WebViewEnvironment.create(
+        settings: WebViewEnvironmentSettings(userDataFolder: userDataDir),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> clearAccountCookies(int accountIndex) async {
+    final normalized = accountIndex.clamp(0, maxAccounts - 1);
+    final env = _environments[normalized];
+    if (_clearCookiesOverride != null) {
+      return _clearCookiesOverride(normalized, env);
+    }
+    try {
+      final manager = (supportsMultiAccount && env != null)
+          ? CookieManager.instance(webViewEnvironment: env)
+          : CookieManager.instance();
+      return await manager.deleteAllCookies();
+    } catch (_) {
+      return false;
+    }
+  }
+}

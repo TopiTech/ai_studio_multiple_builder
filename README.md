@@ -7,7 +7,7 @@ Google AI Studio を **最大4画面同時に展開** し、同一プロンプ�
 ## 主な機能
 
 - **2つの動作モード切替**
-  - **AI Studio (WebView) モード**: `flutter_inappwebview`（Android WebView / Windows Edge WebView2）で独立した最大4つの AI Studio 画面を展開。Windows は共通 WebView2 プロファイルでセッション・Cookie を共有。
+  - **AI Studio (WebView) モード**: `flutter_inappwebview`（Android WebView / Windows Edge WebView2）で独立した最大4つの AI Studio 画面を展開。Windows では **1アカウント共有** と **2アカウント同時ログイン**（別々の WebView2 プロファイルでセッション・Cookie 分離）を切り替え可能。
   - **有料 Gemini API モード**: `gemini-nano-banana-2.1`（Nano Banana 2.1）、`gemini-3-pro-image`（Nano Banana Pro）、`gemini-3.1-flash-image` 等の最新画像生成モデルへ同じプロンプト・参照画像（最大14枚）を最大4並列で同時リクエスト。
 - **レスポンシブなマルチ画面レイアウト**
   - **Windows / タブレット**: 1画面 / 2画面（左右） / 4画面（2×2 グリッド）をリアルタイム切替。
