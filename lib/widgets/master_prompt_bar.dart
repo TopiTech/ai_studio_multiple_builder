@@ -1,0 +1,292 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+
+import '../controllers/workspace_controller.dart';
+import '../models/app_settings.dart';
+import '../models/generation_models.dart';
+
+class MasterPromptBar extends StatefulWidget {
+  const MasterPromptBar({
+    super.key,
+    required this.controller,
+    required this.promptController,
+    required this.onOpenSettings,
+  });
+
+  final WorkspaceController controller;
+  final TextEditingController promptController;
+  final VoidCallback onOpenSettings;
+
+  @override
+  State<MasterPromptBar> createState() => _MasterPromptBarState();
+}
+
+class _MasterPromptBarState extends State<MasterPromptBar> {
+  bool _autoSubmitWebview = true;
+
+  static const List<String> _aspectRatios = [
+    '1:1',
+    '16:9',
+    '9:16',
+    '4:3',
+    '3:4',
+    'auto',
+  ];
+
+  Future<void> _pickReferenceImages() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      allowMultiple: true,
+    );
+    if (result == null) return;
+    final items = <ReferenceImageItem>[];
+    for (final f in result.files) {
+      final path = f.path;
+      if (path == null || path.isEmpty) continue;
+      items.add(
+        ReferenceImageItem(
+          filePath: path,
+          fileName: f.name,
+          mimeType: ReferenceImageItem.inferMimeType(path),
+        ),
+      );
+    }
+    if (items.isNotEmpty) {
+      widget.controller.addReferenceImages(items);
+    }
+  }
+
+  Future<void> _send() async {
+    await widget.controller.broadcastPromptAndImages(
+      prompt: widget.promptController.text,
+      autoSubmitWebview: _autoSubmitWebview,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final theme = Theme.of(context);
+    final isApi = ctrl.mode == WorkspaceMode.api;
+    final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
+
+    return Material(
+      elevation: 4,
+      color: theme.colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (missingApiKey)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: theme.colorScheme.onErrorContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '有料の Gemini API モードを使用するには設定画面で API キーを登録してください。',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: widget.onOpenSettings,
+                      child: const Text('設定を開く'),
+                    ),
+                  ],
+                ),
+              ),
+            if (ctrl.referenceImages.isNotEmpty)
+              SizedBox(
+                height: 62,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: ctrl.referenceImages.length + 1,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    if (index == ctrl.referenceImages.length) {
+                      return Center(
+                        child: TextButton.icon(
+                          onPressed: ctrl.clearReferenceImages,
+                          icon: const Icon(Icons.delete_sweep, size: 18),
+                          label: const Text('全解除'),
+                        ),
+                      );
+                    }
+                    final item = ctrl.referenceImages[index];
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.file(
+                            File(item.filePath),
+                            width: 56,
+                            height: 56,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Container(
+                              width: 56,
+                              height: 56,
+                              color: theme.colorScheme.surfaceContainerHighest,
+                              child: const Icon(Icons.broken_image, size: 20),
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          top: -4,
+                          right: -4,
+                          child: InkWell(
+                            onTap: () => ctrl.removeReferenceImageAt(index),
+                            child: CircleAvatar(
+                              radius: 10,
+                              backgroundColor: theme.colorScheme.error,
+                              child: Icon(
+                                Icons.close,
+                                size: 12,
+                                color: theme.colorScheme.onError,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            if (ctrl.referenceImages.isNotEmpty) const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '送信対象:',
+                  style: theme.textTheme.labelMedium,
+                ),
+                for (var i = 0; i < ctrl.layout.count; i++)
+                  FilterChip(
+                    label: Text('画面${i + 1}'),
+                    selected: ctrl.targetPanes[i],
+                    onSelected: (_) => ctrl.toggleTargetPane(i),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                if (isApi) ...[
+                  const SizedBox(width: 6),
+                  DropdownButton<String>(
+                    value: _aspectRatios.contains(ctrl.settings.aspectRatio)
+                        ? ctrl.settings.aspectRatio
+                        : '1:1',
+                    isDense: true,
+                    underline: const SizedBox.shrink(),
+                    items: _aspectRatios
+                        .map(
+                          (r) => DropdownMenuItem(
+                            value: r,
+                            child: Text('比率 $r'),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        ctrl.updateSettings(
+                          ctrl.settings.copyWith(aspectRatio: value),
+                        );
+                      }
+                    },
+                  ),
+                  Chip(
+                    avatar: const Icon(Icons.memory, size: 15),
+                    label: Text(
+                      ctrl.settings.effectiveApiModelId,
+                      style: theme.textTheme.labelSmall,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ] else ...[
+                  FilterChip(
+                    label: const Text('自動送信'),
+                    selected: _autoSubmitWebview,
+                    onSelected: (v) => setState(() => _autoSubmitWebview = v),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: ctrl.manualCaptureFromVisiblePanes,
+                    icon: const Icon(Icons.photo_camera_back, size: 16),
+                    label: const Text('画像回収'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton.filledTonal(
+                  tooltip: '参照画像を追加（最大14枚）',
+                  onPressed: _pickReferenceImages,
+                  icon: Badge(
+                    isLabelVisible: ctrl.referenceImages.isNotEmpty,
+                    label: Text('${ctrl.referenceImages.length}'),
+                    child: const Icon(Icons.add_photo_alternate_outlined),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: widget.promptController,
+                    minLines: 1,
+                    maxLines: 3,
+                    textInputAction: TextInputAction.newline,
+                    decoration: InputDecoration(
+                      hintText: isApi
+                          ? '全選択ペインに同時生成するプロンプトを入力（有料 Gemini API）...'
+                          : '全選択 AI Studio 画面に同時注入するプロンプトを入力...',
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: ctrl.isBroadcasting ? null : _send,
+                  icon: ctrl.isBroadcasting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(isApi ? Icons.auto_awesome : Icons.send),
+                  label: Text(isApi ? '並列生成' : '一斉送信'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

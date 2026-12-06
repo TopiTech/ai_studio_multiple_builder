@@ -1,0 +1,31 @@
+name: ai_studio_multiple_builder
+description: "Multi-pane Google AI Studio & Gemini API image generation workspace with synchronized review library for Android and Windows."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.8.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  flutter_inappwebview: ^6.1.5
+  http: ^1.2.2
+  file_picker: ^8.1.4
+  path_provider: ^2.1.5
+  path: ^1.9.0
+  shared_preferences: ^2.3.3
+  sqflite: ^2.4.1
+  sqflite_common_ffi: ^2.3.4
+  uuid: ^4.5.1
+  intl: ^0.20.0
+  crypto: ^3.0.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

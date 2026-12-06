@@ -1,0 +1,591 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../controllers/workspace_controller.dart';
+import '../models/generation_models.dart';
+
+enum CompareViewMode { quad, sideBySide, single }
+
+class SynchronizedCompareView extends StatefulWidget {
+  const SynchronizedCompareView({
+    super.key,
+    required this.sessionId,
+    required this.controller,
+  });
+
+  final String sessionId;
+  final WorkspaceController controller;
+
+  @override
+  State<SynchronizedCompareView> createState() =>
+      _SynchronizedCompareViewState();
+}
+
+class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
+  final FocusNode _focusNode = FocusNode();
+  bool _syncZoom = true;
+  CompareViewMode _viewMode = CompareViewMode.quad;
+  int _selectedSingleIndex = 0;
+  int _compareIndexA = 0;
+  int _compareIndexB = 1;
+
+  final List<TransformationController> _transformControllers = List.generate(
+    4,
+    (_) => TransformationController(),
+  );
+  bool _isPropagatingTransform = false;
+
+  @override
+  void initState() {
+    super.initState();
+    for (var i = 0; i < _transformControllers.length; i++) {
+      final sourceIndex = i;
+      _transformControllers[i].addListener(() {
+        if (!_syncZoom || _isPropagatingTransform) return;
+        _isPropagatingTransform = true;
+        final matrix = _transformControllers[sourceIndex].value.clone();
+        for (var j = 0; j < _transformControllers.length; j++) {
+          if (j != sourceIndex) {
+            _transformControllers[j].value = matrix.clone();
+          }
+        }
+        _isPropagatingTransform = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    for (final c in _transformControllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _resetZoom() {
+    _isPropagatingTransform = true;
+    for (final c in _transformControllers) {
+      c.value = Matrix4.identity();
+    }
+    _isPropagatingTransform = false;
+  }
+
+  GenerationSession? _findSession() {
+    for (final s in widget.controller.sessions) {
+      if (s.id == widget.sessionId) return s;
+    }
+    return null;
+  }
+
+  Future<void> _exportSession(
+    GenerationSession session, {
+    required bool pickedOnly,
+  }) async {
+    final dirPath = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
+    );
+    if (dirPath == null || dirPath.isEmpty) return;
+
+    final count = await widget.controller.exportSession(
+      session: session,
+      targetDirectoryPath: dirPath,
+      pickedOnly: pickedOnly,
+    );
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          count > 0
+              ? '$count 枚の画像とメタデータを書き出しました ($dirPath)'
+              : '対象の画像がありませんでした。',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editNote(GeneratedImageRecord record) async {
+    final textCtrl = TextEditingController(text: record.note);
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('画面 ${record.paneIndex + 1} の精査メモ'),
+        content: TextField(
+          controller: textCtrl,
+          maxLines: 4,
+          decoration: const InputDecoration(
+            hintText: '例: 指の描写が自然、ロゴ文字に軽微な崩れあり 等',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, textCtrl.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    textCtrl.dispose();
+    if (saved != null) {
+      await widget.controller.updateImageReview(
+        imageId: record.id,
+        note: saved,
+      );
+    }
+  }
+
+  void _handleKeyEvent(KeyEvent event, List<GeneratedImageRecord> images) {
+    if (event is! KeyDownEvent) return;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.keyZ) {
+      _resetZoom();
+      return;
+    }
+    if (key == LogicalKeyboardKey.keyS) {
+      setState(() => _syncZoom = !_syncZoom);
+      return;
+    }
+    final digitIndex = switch (key) {
+      LogicalKeyboardKey.digit1 => 0,
+      LogicalKeyboardKey.digit2 => 1,
+      LogicalKeyboardKey.digit3 => 2,
+      LogicalKeyboardKey.digit4 => 3,
+      _ => -1,
+    };
+    if (digitIndex >= 0 && digitIndex < images.length) {
+      final target = images[digitIndex];
+      widget.controller.updateImageReview(
+        imageId: target.id,
+        status: target.status == ReviewStatus.picked
+            ? ReviewStatus.unreviewed
+            : ReviewStatus.picked,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.controller,
+      builder: (context, _) {
+        final session = _findSession();
+        if (session == null) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('精査ビュー')),
+            body: const Center(child: Text('セッションが見つかりません。')),
+          );
+        }
+
+        final images = session.images;
+        final theme = Theme.of(context);
+
+        return KeyboardListener(
+          focusNode: _focusNode,
+          autofocus: true,
+          onKeyEvent: (event) => _handleKeyEvent(event, images),
+          child: Scaffold(
+            appBar: AppBar(
+              title: Text(
+                session.prompt.isEmpty ? '生成バッチ精査' : session.prompt,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              actions: [
+                SegmentedButton<CompareViewMode>(
+                  segments: const [
+                    ButtonSegment(
+                      value: CompareViewMode.quad,
+                      icon: Icon(Icons.grid_view, size: 16),
+                      label: Text('4枚'),
+                    ),
+                    ButtonSegment(
+                      value: CompareViewMode.sideBySide,
+                      icon: Icon(Icons.compare, size: 16),
+                      label: Text('A/B'),
+                    ),
+                    ButtonSegment(
+                      value: CompareViewMode.single,
+                      icon: Icon(Icons.crop_square, size: 16),
+                      label: Text('単体'),
+                    ),
+                  ],
+                  selected: {_viewMode},
+                  onSelectionChanged: (s) => setState(() => _viewMode = s.first),
+                ),
+                const SizedBox(width: 8),
+                FilterChip(
+                  label: const Text('同期ズーム'),
+                  selected: _syncZoom,
+                  onSelected: (v) => setState(() => _syncZoom = v),
+                ),
+                IconButton(
+                  tooltip: 'ズームをリセット (Z)',
+                  icon: const Icon(Icons.center_focus_strong),
+                  onPressed: _resetZoom,
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'エクスポート',
+                  icon: const Icon(Icons.file_download_outlined),
+                  onSelected: (value) {
+                    if (value == 'picked') {
+                      _exportSession(session, pickedOnly: true);
+                    } else if (value == 'all') {
+                      _exportSession(session, pickedOnly: false);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'picked',
+                      child: Text('採用画像のみ書き出し (${session.pickedCount}枚)'),
+                    ),
+                    PopupMenuItem(
+                      value: 'all',
+                      child: Text('バッチ全画像を書き出し (${images.length}枚)'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            body: Column(
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  color: theme.colorScheme.surfaceContainerLow,
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Chip(
+                        label: Text(session.sourceMode.label),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      Text(
+                        'モデル: ${session.modelId}',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      Text(
+                        '採用: ${session.pickedCount}/${images.length}',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: Colors.green,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        'ショートカット: [1-4] 採用切替 / [Z] ズーム解除 / [S] 同期切替',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.outline,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: images.isEmpty
+                      ? const Center(child: Text('このセッションにはまだ画像がありません。'))
+                      : _buildComparisonBody(images),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildComparisonBody(List<GeneratedImageRecord> images) {
+    switch (_viewMode) {
+      case CompareViewMode.quad:
+        final displayList = images.take(4).toList();
+        return Padding(
+          padding: const EdgeInsets.all(8),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final cols = displayList.length == 1 ? 1 : 2;
+              final rows = (displayList.length / cols).ceil();
+              final w = (constraints.maxWidth - (cols - 1) * 8) / cols;
+              final h = (constraints.maxHeight - (rows - 1) * 8) / rows;
+              return GridView.builder(
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cols,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
+                  childAspectRatio: (w / h).clamp(0.45, 2.5),
+                ),
+                itemCount: displayList.length,
+                itemBuilder: (context, idx) => _buildInspectTile(
+                  record: displayList[idx],
+                  transformController: _transformControllers[idx],
+                  slotIndex: idx,
+                ),
+              );
+            },
+          ),
+        );
+
+      case CompareViewMode.sideBySide:
+        final idxA = _compareIndexA.clamp(0, images.length - 1);
+        final idxB = _compareIndexB.clamp(0, images.length - 1);
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  const Text('左 (A): '),
+                  DropdownButton<int>(
+                    value: idxA,
+                    items: List.generate(
+                      images.length,
+                      (i) => DropdownMenuItem(
+                        value: i,
+                        child: Text('画面 ${images[i].paneIndex + 1} (#${i + 1})'),
+                      ),
+                    ),
+                    onChanged: (v) {
+                      if (v != null) setState(() => _compareIndexA = v);
+                    },
+                  ),
+                  const SizedBox(width: 20),
+                  const Text('右 (B): '),
+                  DropdownButton<int>(
+                    value: idxB,
+                    items: List.generate(
+                      images.length,
+                      (i) => DropdownMenuItem(
+                        value: i,
+                        child: Text('画面 ${images[i].paneIndex + 1} (#${i + 1})'),
+                      ),
+                    ),
+                    onChanged: (v) {
+                      if (v != null) setState(() => _compareIndexB = v);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _buildInspectTile(
+                        record: images[idxA],
+                        transformController: _transformControllers[0],
+                        slotIndex: idxA,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _buildInspectTile(
+                        record: images[idxB],
+                        transformController: _transformControllers[1],
+                        slotIndex: idxB,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+
+      case CompareViewMode.single:
+        final idx = _selectedSingleIndex.clamp(0, images.length - 1);
+        return Column(
+          children: [
+            SizedBox(
+              height: 44,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                itemCount: images.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, i) => ChoiceChip(
+                  label: Text(
+                    '画面 ${images[i].paneIndex + 1} (${images[i].status.label})',
+                  ),
+                  selected: idx == i,
+                  onSelected: (_) => setState(() => _selectedSingleIndex = i),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: _buildInspectTile(
+                  record: images[idx],
+                  transformController: _transformControllers[0],
+                  slotIndex: idx,
+                ),
+              ),
+            ),
+          ],
+        );
+    }
+  }
+
+  Widget _buildInspectTile({
+    required GeneratedImageRecord record,
+    required TransformationController transformController,
+    required int slotIndex,
+  }) {
+    final theme = Theme.of(context);
+    Color borderColor = theme.dividerColor;
+    if (record.status == ReviewStatus.picked) {
+      borderColor = Colors.green;
+    } else if (record.status == ReviewStatus.rejected) {
+      borderColor = theme.colorScheme.error;
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLowest,
+        border: Border.all(color: borderColor, width: 2),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            color: theme.colorScheme.surfaceContainerHighest,
+            child: Row(
+              children: [
+                Text(
+                  '画面 ${record.paneIndex + 1}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                if (record.durationMs != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '${(record.durationMs! / 1000).toStringAsFixed(1)}s',
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ],
+                const Spacer(),
+                IconButton(
+                  tooltip: '採用',
+                  iconSize: 18,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  color: record.status == ReviewStatus.picked
+                      ? Colors.green
+                      : null,
+                  icon: const Icon(Icons.check_circle),
+                  onPressed: () => widget.controller.updateImageReview(
+                    imageId: record.id,
+                    status: record.status == ReviewStatus.picked
+                        ? ReviewStatus.unreviewed
+                        : ReviewStatus.picked,
+                  ),
+                ),
+                IconButton(
+                  tooltip: '却下',
+                  iconSize: 18,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  color: record.status == ReviewStatus.rejected
+                      ? theme.colorScheme.error
+                      : null,
+                  icon: const Icon(Icons.cancel),
+                  onPressed: () => widget.controller.updateImageReview(
+                    imageId: record.id,
+                    status: record.status == ReviewStatus.rejected
+                        ? ReviewStatus.unreviewed
+                        : ReviewStatus.rejected,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'お気に入り',
+                  iconSize: 18,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  color: record.isFavorite ? Colors.amber : null,
+                  icon: Icon(
+                    record.isFavorite ? Icons.star : Icons.star_border,
+                  ),
+                  onPressed: () => widget.controller.updateImageReview(
+                    imageId: record.id,
+                    isFavorite: !record.isFavorite,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'メモ',
+                  iconSize: 18,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  icon: Icon(
+                    record.note.isNotEmpty
+                        ? Icons.sticky_note_2
+                        : Icons.sticky_note_2_outlined,
+                  ),
+                  onPressed: () => _editNote(record),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: InteractiveViewer(
+              transformationController: transformController,
+              minScale: 1.0,
+              maxScale: 8.0,
+              child: Center(
+                child: Image.file(
+                  File(record.filePath),
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => const Icon(
+                    Icons.broken_image,
+                    size: 40,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (record.note.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              color: theme.colorScheme.surfaceContainerLow,
+              child: Text(
+                record.note,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
