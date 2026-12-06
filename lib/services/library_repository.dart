@@ -275,14 +275,11 @@ class LibraryRepository {
       throw StateError('Session not found: $sessionId');
     }
 
-    await sessionDir.create(recursive: true);
-
     final safeMimeType = ImageMediaUtils.sanitizeMimeType(mimeType);
     final id = _uuid.v4();
     final ext = ImageMediaUtils.extensionForMime(safeMimeType);
     final filePath = p.join(sessionDir.path, 'pane_${paneIndex + 1}_$id$ext');
     final file = File(filePath);
-    await file.writeAsBytes(bytes, flush: true);
 
     final record = GeneratedImageRecord(
       id: id,
@@ -301,6 +298,8 @@ class LibraryRepository {
     );
 
     try {
+      await sessionDir.create(recursive: true);
+      await file.writeAsBytes(bytes, flush: true);
       await db.insert('images', record.toDbMap());
     } catch (_) {
       try {

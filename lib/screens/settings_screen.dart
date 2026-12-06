@@ -28,6 +28,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _obscureApiKey = true;
   bool _testingConnection = false;
   bool _isSaving = false;
+  final Set<int> _loggingOutAccounts = {};
   String? _connectionMessage;
   bool _connectionOk = false;
   String? _selectorError;
@@ -173,26 +174,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
 
     setState(() => _isSaving = true);
-    final current = widget.controller.settings;
     final normalizedCustomModel = AppSettings.normalizeModelId(
       _customModelCtrl.text,
     );
-    final updated = current.copyWith(
-      geminiApiKey: _apiKeyCtrl.text.trim(),
-      customApiModelId: normalizedCustomModel,
-      aiStudioUrl: resolvedUrl,
-      aiStudioImageUrl: resolvedImageUrl,
-      customUserAgent: _customUaCtrl.text.trim(),
-      account1Label: _account1LabelCtrl.text.trim().isEmpty
-          ? 'アカウント1'
-          : _account1LabelCtrl.text.trim(),
-      account2Label: _account2LabelCtrl.text.trim().isEmpty
-          ? 'アカウント2'
-          : _account2LabelCtrl.text.trim(),
-      selectorConfig: parsedSelectors,
-    );
+    final apiKey = _apiKeyCtrl.text.trim();
+    final customUa = _customUaCtrl.text.trim();
+    final acc1Label = _account1LabelCtrl.text.trim().isEmpty
+        ? 'アカウント1'
+        : _account1LabelCtrl.text.trim();
+    final acc2Label = _account2LabelCtrl.text.trim().isEmpty
+        ? 'アカウント2'
+        : _account2LabelCtrl.text.trim();
     try {
-      await widget.controller.updateSettings(updated);
+      await widget.controller.mutateSettings(
+        (current) => current.copyWith(
+          geminiApiKey: apiKey,
+          customApiModelId: normalizedCustomModel,
+          aiStudioUrl: resolvedUrl,
+          aiStudioImageUrl: resolvedImageUrl,
+          customUserAgent: customUa,
+          account1Label: acc1Label,
+          account2Label: acc2Label,
+          selectorConfig: parsedSelectors,
+        ),
+      );
       if (!mounted) return;
       final saved = widget.controller.settings;
       _lastSyncedSettings = saved;
@@ -245,6 +250,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _connectionOk = ok;
           _connectionMessage = msg;
         });
+      }
+    }
+  }
+
+  Future<void> _logoutAccount(int accountIndex) async {
+    if (_loggingOutAccounts.contains(accountIndex)) return;
+    setState(() => _loggingOutAccounts.add(accountIndex));
+    try {
+      final ok = await widget.controller.logoutAccount(accountIndex);
+      if (!mounted) return;
+      final label = widget.controller.settings.accountLabel(accountIndex);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            ok ? '$label からログアウトしました。' : '$label の Cookie 削除に失敗しました。',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('ログアウトに失敗しました: $e')));
+    } finally {
+      if (mounted) {
+        setState(() => _loggingOutAccounts.remove(accountIndex));
+      } else {
+        _loggingOutAccounts.remove(accountIndex);
       }
     }
   }
@@ -361,8 +394,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         if (value != null) {
                           runGuardedUiAction(
                             context,
-                            () => ctrl.updateSettings(
-                              settings.copyWith(apiModelId: value),
+                            () => ctrl.mutateSettings(
+                              (current) => current.copyWith(apiModelId: value),
                             ),
                             errorPrefix: 'モデルの変更に失敗しました',
                           );
@@ -526,8 +559,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       selected: {settings.defaultWebViewContentMode},
                       onSelectionChanged: (set) => runGuardedUiAction(
                         context,
-                        () => ctrl.updateSettings(
-                          settings.copyWith(
+                        () => ctrl.mutateSettings(
+                          (current) => current.copyWith(
                             defaultWebViewContentMode: set.first,
                           ),
                         ),
@@ -582,13 +615,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           .toList(),
                       onChanged: (value) {
                         if (value != null) {
+                          final customUa = _customUaCtrl.text.trim();
                           runGuardedUiAction(
                             context,
-                            () => ctrl.updateSettings(
-                              settings.copyWith(
+                            () => ctrl.mutateSettings(
+                              (current) => current.copyWith(
                                 userAgentPreset: value,
                                 customUserAgent: value == UserAgentPreset.custom
-                                    ? _customUaCtrl.text.trim()
+                                    ? customUa
                                     : null,
                               ),
                             ),
@@ -617,8 +651,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       value: settings.autoCaptureWebviewImages,
                       onChanged: (v) => runGuardedUiAction(
                         context,
-                        () => ctrl.updateSettings(
-                          settings.copyWith(autoCaptureWebviewImages: v),
+                        () => ctrl.mutateSettings(
+                          (current) => current.copyWith(
+                            autoCaptureWebviewImages: v,
+                          ),
                         ),
                         errorPrefix: '自動キャプチャ設定の更新に失敗しました',
                       ),
@@ -690,53 +726,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       runSpacing: 8,
                       children: [
                         OutlinedButton.icon(
-                          onPressed: () async {
-                            try {
-                              final ok = await ctrl.logoutAccount(0);
-                              if (!context.mounted) return;
-                              final label = ctrl.settings.accountLabel(0);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    ok
-                                        ? '$label からログアウトしました。'
-                                        : '$label の Cookie 削除に失敗しました。',
-                                  ),
-                                ),
-                              );
-                            } catch (e) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('ログアウトに失敗しました: $e')),
-                              );
-                            }
-                          },
+                          onPressed: _loggingOutAccounts.contains(0)
+                              ? null
+                              : () => _logoutAccount(0),
                           icon: const Icon(Icons.logout, size: 16),
                           label: Text('${settings.accountLabel(0)} をログアウト'),
                         ),
                         if (ctrl.supportsMultiAccount)
                           OutlinedButton.icon(
-                            onPressed: () async {
-                              try {
-                                final ok = await ctrl.logoutAccount(1);
-                                if (!context.mounted) return;
-                                final label = ctrl.settings.accountLabel(1);
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      ok
-                                          ? '$label からログアウトしました。'
-                                          : '$label の Cookie 削除に失敗しました。',
-                                    ),
-                                  ),
-                                );
-                              } catch (e) {
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('ログアウトに失敗しました: $e')),
-                                );
-                              }
-                            },
+                            onPressed: _loggingOutAccounts.contains(1)
+                                ? null
+                                : () => _logoutAccount(1),
                             icon: const Icon(Icons.logout, size: 16),
                             label: Text('${settings.accountLabel(1)} をログアウト'),
                           ),

@@ -9,6 +9,7 @@ import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -17,10 +18,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val isEngineAttached = AtomicBoolean(false)
     private var safExportChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        isEngineAttached.set(true)
 
         safExportChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -34,7 +37,8 @@ class MainActivity : FlutterActivity() {
 
                 val treeUriRaw = call.argument<String>("treeUri")
                 val safeFileName = call.argument<String>("fileName")?.trim()
-                val mimeType = call.argument<String>("mimeType") ?: "application/octet-stream"
+                val mimeType = call.argument<String>("mimeType")?.trim()?.ifEmpty { null }
+                    ?: "application/octet-stream"
                 val bytes = call.argument<ByteArray>("bytes")
 
                 if (treeUriRaw.isNullOrBlank() ||
@@ -43,6 +47,7 @@ class MainActivity : FlutterActivity() {
                     safeFileName == ".." ||
                     safeFileName.contains('/') ||
                     safeFileName.contains('\\') ||
+                    safeFileName.any { it.code < 0x20 || it.code == 0x7F } ||
                     bytes == null
                 ) {
                     result.error("INVALID_ARGS", "Invalid treeUri, fileName, or bytes", null)
@@ -72,7 +77,11 @@ class MainActivity : FlutterActivity() {
                                 output.flush()
                             } ?: throw IOException("Failed to open SAF output stream: $targetUri")
 
-                            runOnUiThread { result.success(targetUri.toString()) }
+                            runOnUiThread {
+                                if (isEngineAttached.get() && !isDestroyed) {
+                                    result.success(targetUri.toString())
+                                }
+                            }
                         } catch (e: Exception) {
                             createdUri?.let { orphanUri ->
                                 try {
@@ -80,11 +89,13 @@ class MainActivity : FlutterActivity() {
                                 } catch (_: Exception) {}
                             }
                             runOnUiThread {
-                                result.error(
-                                    "SAF_EXPORT_FAILED",
-                                    e.message ?: e.javaClass.simpleName,
-                                    null,
-                                )
+                                if (isEngineAttached.get() && !isDestroyed) {
+                                    result.error(
+                                        "SAF_EXPORT_FAILED",
+                                        e.message ?: e.javaClass.simpleName,
+                                        null,
+                                    )
+                                }
                             }
                         }
                     }
@@ -100,12 +111,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        isEngineAttached.set(false)
         safExportChannel?.setMethodCallHandler(null)
         safExportChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
+        isEngineAttached.set(false)
         ioExecutor.shutdownNow()
         super.onDestroy()
     }

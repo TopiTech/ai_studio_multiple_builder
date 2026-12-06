@@ -12,9 +12,11 @@ class ImageMediaUtils {
   static String sanitizeMimeType(String? raw) {
     if (raw == null) return 'image/png';
     final normalized = raw.trim().toLowerCase();
-    if (normalized.startsWith('image/') && normalized.length <= 64) {
+    if (normalized.startsWith('image/')) {
       final subtype = normalized.substring(6).split(';').first.trim();
-      if (_subtypePattern.hasMatch(subtype)) {
+      if (subtype.length <= 58 &&
+          !subtype.contains('svg') &&
+          _subtypePattern.hasMatch(subtype)) {
         if (subtype == 'jpg') return 'image/jpeg';
         return 'image/$subtype';
       }

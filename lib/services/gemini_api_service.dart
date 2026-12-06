@@ -212,6 +212,7 @@ class GeminiApiService {
         '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}:generateContent',
       );
 
+      final trimmedAspectRatio = aspectRatio.trim();
       final body = <String, dynamic>{
         'contents': [
           {
@@ -221,9 +222,9 @@ class GeminiApiService {
         ],
         'generationConfig': {
           'responseModalities': ['TEXT', 'IMAGE'],
-          if (aspectRatio.trim().isNotEmpty && aspectRatio != 'auto')
+          if (trimmedAspectRatio.isNotEmpty && trimmedAspectRatio != 'auto')
             'imageConfig': {
-              'aspectRatio': aspectRatio,
+              'aspectRatio': trimmedAspectRatio,
             },
         },
       };

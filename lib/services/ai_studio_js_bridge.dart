@@ -619,12 +619,23 @@ return JSON.stringify(report);
       });
       if (!img.complete && !window.__aiStudioMultiPendingLoads.has(img)) {
         window.__aiStudioMultiPendingLoads.add(img);
-        img.addEventListener('load', () => {
+        const cleanupPending = () => {
+          img.removeEventListener('load', onPendingLoad);
+          img.removeEventListener('error', onPendingError);
+          window.__aiStudioMultiPendingLoads.delete(img);
+        };
+        const onPendingLoad = () => {
+          cleanupPending();
           const currentCfg = window.__aiStudioMultiConfig;
           if (currentCfg && currentCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
             window.__aiStudioMultiAutoScan();
           }
-        }, { once: true });
+        };
+        const onPendingError = () => {
+          cleanupPending();
+        };
+        img.addEventListener('load', onPendingLoad, { once: true });
+        img.addEventListener('error', onPendingError, { once: true });
         return null;
       }
     }
@@ -646,8 +657,16 @@ return JSON.stringify(report);
       };
     }
 
+    let fetchAbortTimer = null;
     try {
-      const fetchOpts = img.src.startsWith('blob:') ? undefined : { credentials: 'include' };
+      const fetchOpts = img.src.startsWith('blob:') ? {} : { credentials: 'include' };
+      if (typeof AbortController !== 'undefined') {
+        const abortCtrl = new AbortController();
+        fetchOpts.signal = abortCtrl.signal;
+        fetchAbortTimer = setTimeout(() => {
+          try { abortCtrl.abort(); } catch (_) {}
+        }, 15000);
+      }
       const resp = await fetch(img.src, fetchOpts);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const blob = await resp.blob();
@@ -688,6 +707,10 @@ return JSON.stringify(report);
       } finally {
         canvas.width = 0;
         canvas.height = 0;
+      }
+    } finally {
+      if (fetchAbortTimer !== null) {
+        clearTimeout(fetchAbortTimer);
       }
     }
   }

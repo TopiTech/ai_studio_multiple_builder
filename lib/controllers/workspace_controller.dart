@@ -225,13 +225,14 @@ class WorkspaceController extends ChangeNotifier {
   static const int _maxTotalWebviewRefBytes = 30 * 1024 * 1024;
   final Map<String, GenerationSession> _sessionsById = {};
   int _libraryRefreshSeq = 0;
+  int _libraryMutationSeq = 0;
   int _webViewContentModeSeq = 0;
   Future<void>? _inFlightRefresh;
   @visibleForTesting
   bool get isRefreshingLibrary => _inFlightRefresh != null;
   bool _refreshQueued = false;
   Future<void>? _initializingFuture;
-  Future<void> _settingsMutationQueue = Future<void>.value();
+  Future<void>? _settingsMutationQueue;
   final Set<Timer> _activeTimers = {};
   final Set<void Function()> _cancelWaiters = {};
 
@@ -298,10 +299,19 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<T> _enqueueSettingsMutation<T>(Future<T> Function() action) {
-    final next = _settingsMutationQueue.catchError((_) {}).then((_) async {
-      return action();
-    });
-    _settingsMutationQueue = next.then((_) {}, onError: (_) {});
+    final previous = _settingsMutationQueue;
+    final next = previous == null
+        ? Future<T>.sync(action)
+        : previous.catchError((_) {}).then((_) => action());
+    final tail = next.then((_) {}, onError: (_) {});
+    _settingsMutationQueue = tail;
+    unawaited(
+      tail.whenComplete(() {
+        if (identical(_settingsMutationQueue, tail)) {
+          _settingsMutationQueue = null;
+        }
+      }),
+    );
     return next;
   }
 
@@ -337,8 +347,12 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<GenerationSession?> loadSessionById(String sessionId) async {
     if (_isDisposed) return null;
+    final mutationSeq = _libraryMutationSeq;
     final session = await _libraryRepository.getSessionById(sessionId);
     if (_isDisposed) return null;
+    if (mutationSeq != _libraryMutationSeq) {
+      return findSessionById(sessionId);
+    }
     if (session != null) {
       _cacheSession(session);
     } else {
@@ -407,17 +421,28 @@ class WorkspaceController extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  Future<void> mutateSettings(
+    AppSettings Function(AppSettings current) transform,
+  ) {
+    return _enqueueSettingsMutation(() => _applySettingsUpdate(transform(_settings)));
+  }
+
   Future<void> updateSettings(AppSettings updated) {
-    return _enqueueSettingsMutation(() => _applySettingsUpdate(updated));
+    return mutateSettings((_) => updated);
   }
 
   Future<void> _applySettingsUpdate(AppSettings updated) async {
     if (_isDisposed) return;
+    final normalizedModelId = AppSettings.normalizeModelId(updated.apiModelId);
     final baseNormalized = updated.copyWith(
       aiStudioUrl: AppSettings.normalizeAiStudioUrl(updated.aiStudioUrl),
       aiStudioImageUrl: AppSettings.normalizeAiStudioImageUrl(
         updated.aiStudioImageUrl,
       ),
+      apiModelId: normalizedModelId.isNotEmpty
+          ? normalizedModelId
+          : AppSettings.defaultApiModelId,
+      customApiModelId: AppSettings.normalizeModelId(updated.customApiModelId),
       aspectRatio: AppSettings.normalizeAspectRatio(updated.aspectRatio),
       paneAccountAssignments: AppSettings.normalizePaneAccountAssignments(
         updated.paneAccountAssignments,
@@ -429,6 +454,7 @@ class WorkspaceController extends ChangeNotifier {
         ? baseNormalized.copyWith(webViewAccountMode: WebViewAccountMode.single)
         : baseNormalized;
 
+    String? pendingNotice;
     if (normalized.webViewAccountMode == WebViewAccountMode.dual) {
       final env1 = await _profileManager.ensureEnvironment(1);
       if (_isDisposed) return;
@@ -436,13 +462,19 @@ class WorkspaceController extends ChangeNotifier {
         normalized = normalized.copyWith(
           webViewAccountMode: WebViewAccountMode.single,
         );
-        _lastGlobalNotice =
+        pendingNotice =
             'アカウント2用の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードに切り替えました。';
       }
     }
 
+    await _settingsService.save(normalized);
+    if (_isDisposed) return;
+
     final previous = _settings;
     _settings = normalized;
+    if (pendingNotice != null) {
+      _lastGlobalNotice = pendingNotice;
+    }
     final uaChanged = previous.effectiveUserAgent != normalized.effectiveUserAgent;
     final observerConfigChanged =
         previous.autoCaptureWebviewImages !=
@@ -454,8 +486,6 @@ class WorkspaceController extends ChangeNotifier {
     } else {
       _resetChangedAccountPanes(previous, normalized);
     }
-    await _settingsService.save(normalized);
-    if (_isDisposed) return;
     _safeNotifyListeners();
 
     if (!uaChanged && observerConfigChanged) {
@@ -509,10 +539,10 @@ class WorkspaceController extends ChangeNotifier {
 
       final previous = _settings;
       final updated = _settings.copyWith(webViewAccountMode: accountMode);
-      _settings = updated;
-      _resetChangedAccountPanes(previous, updated);
       await _settingsService.save(updated);
       if (_isDisposed) return;
+      _settings = updated;
+      _resetChangedAccountPanes(previous, updated);
       _lastGlobalNotice = accountMode == WebViewAccountMode.dual
           ? '2アカウント同時ログインモードに切り替えました。各画面のバッジからアカウント1/2を切り替えられます。'
           : '1アカウント共有モードに切り替えました。全画面で同じアカウントを使用します。';
@@ -541,10 +571,10 @@ class WorkspaceController extends ChangeNotifier {
       nextAssignments[paneIndex] = nextAccount;
       final previous = _settings;
       final updated = _settings.copyWith(paneAccountAssignments: nextAssignments);
-      _settings = updated;
-      _resetChangedAccountPanes(previous, updated);
       await _settingsService.save(updated);
       if (_isDisposed) return;
+      _settings = updated;
+      _resetChangedAccountPanes(previous, updated);
       _safeNotifyListeners();
     });
   }
@@ -555,6 +585,7 @@ class WorkspaceController extends ChangeNotifier {
       if (assignments.length != 4) return;
       final normalized = AppSettings.normalizePaneAccountAssignments(assignments);
       var nextMode = _settings.webViewAccountMode;
+      String? pendingNotice;
       if (nextMode == WebViewAccountMode.dual && !_profileManager.supportsMultiAccount) {
         nextMode = WebViewAccountMode.single;
       } else if (nextMode == WebViewAccountMode.dual && normalized.contains(1)) {
@@ -562,7 +593,7 @@ class WorkspaceController extends ChangeNotifier {
         if (_isDisposed) return;
         if (env1 == null) {
           nextMode = WebViewAccountMode.single;
-          _lastGlobalNotice =
+          pendingNotice =
               'アカウント2用の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードに切り替えました。';
         }
       }
@@ -571,10 +602,13 @@ class WorkspaceController extends ChangeNotifier {
         webViewAccountMode: nextMode,
         paneAccountAssignments: normalized,
       );
-      _settings = updated;
-      _resetChangedAccountPanes(previous, updated);
       await _settingsService.save(updated);
       if (_isDisposed) return;
+      _settings = updated;
+      if (pendingNotice != null) {
+        _lastGlobalNotice = pendingNotice;
+      }
+      _resetChangedAccountPanes(previous, updated);
       _safeNotifyListeners();
     });
   }
@@ -1153,6 +1187,7 @@ class WorkspaceController extends ChangeNotifier {
         sourceMode: WorkspaceMode.webview,
         modelId: 'ai-studio-web',
       );
+      _libraryMutationSeq++;
       if (_isDisposed) return false;
 
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -1235,17 +1270,20 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setBroadcastStagger({
     bool? enabled,
     int? intervalMs,
-  }) async {
-    final updated = _settings.copyWith(
-      broadcastStaggerEnabled: enabled,
-      broadcastStaggerIntervalMs: intervalMs,
+  }) {
+    return mutateSettings(
+      (current) => current.copyWith(
+        broadcastStaggerEnabled: enabled,
+        broadcastStaggerIntervalMs: intervalMs,
+      ),
     );
-    await updateSettings(updated);
   }
 
-  Future<void> setAdvancedMode(bool enabled) async {
-    if (_settings.advancedMode == enabled) return;
-    await updateSettings(_settings.copyWith(advancedMode: enabled));
+  Future<void> setAdvancedMode(bool enabled) {
+    return _enqueueSettingsMutation(() async {
+      if (_isDisposed || _settings.advancedMode == enabled) return;
+      await _applySettingsUpdate(_settings.copyWith(advancedMode: enabled));
+    });
   }
 
   static Map<int, int> computeBroadcastDelays({
@@ -1429,6 +1467,9 @@ class WorkspaceController extends ChangeNotifier {
 
         try {
           await installObserverOnPane(paneIndex);
+          if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
+            return;
+          }
           final functionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
             prompt: prompt,
             referenceFiles: refPayloads,
@@ -1650,6 +1691,7 @@ class WorkspaceController extends ChangeNotifier {
                 durationMs: result.durationMs,
                 captionText: result.captionText,
               );
+              _libraryMutationSeq++;
               if (_isDisposed ||
                   paneTokens[result.paneIndex] !=
                       _apiGenerationSeq[result.paneIndex]) {
@@ -1832,6 +1874,7 @@ class WorkspaceController extends ChangeNotifier {
       isFavorite: isFavorite,
       note: note,
     );
+    _libraryMutationSeq++;
     if (_isDisposed) return;
 
     for (var i = 0; i < _paneStates.length; i++) {
@@ -1871,9 +1914,11 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> deleteSession(String sessionId) async {
     if (_isDisposed) return;
+    _libraryMutationSeq++;
     try {
       await _libraryRepository.deleteSession(sessionId);
     } finally {
+      _libraryMutationSeq++;
       if (!_isDisposed) {
         if (_activeWebviewSessionId == sessionId) {
           _activeWebviewSessionId = null;

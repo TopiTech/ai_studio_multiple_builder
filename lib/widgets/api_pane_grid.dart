@@ -198,7 +198,7 @@ class _ApiPaneCard extends StatelessWidget {
                     minHeight: 28,
                   ),
                   icon: const Icon(Icons.refresh),
-                  onPressed: state.isApiGenerating
+                  onPressed: (state.isApiGenerating || controller.isBroadcasting)
                       ? null
                       : () => runGuardedUiAction(
                           context,

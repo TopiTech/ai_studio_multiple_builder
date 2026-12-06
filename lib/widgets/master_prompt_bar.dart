@@ -27,8 +27,11 @@ class MasterPromptBar extends StatefulWidget {
 
 class _MasterPromptBarState extends State<MasterPromptBar> {
   bool _autoSubmitWebview = true;
+  bool _isPickingImages = false;
 
   Future<void> _pickReferenceImages() async {
+    if (_isPickingImages) return;
+    setState(() => _isPickingImages = true);
     try {
       final files = await FilePicker.pickFiles(
         type: FileType.image,
@@ -71,6 +74,12 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('参照画像の選択に失敗しました: $e')));
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingImages = false);
+      } else {
+        _isPickingImages = false;
+      }
     }
   }
 
@@ -271,8 +280,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         if (value != null) {
                           runGuardedUiAction(
                             context,
-                            () => ctrl.updateSettings(
-                              ctrl.settings.copyWith(aspectRatio: value),
+                            () => ctrl.mutateSettings(
+                              (current) => current.copyWith(aspectRatio: value),
                             ),
                             errorPrefix: 'アスペクト比の変更に失敗しました',
                           );
@@ -444,7 +453,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                   tooltip: ctrl.isWebViewTextMode
                       ? '添付画像を追加（最大14枚）'
                       : '参照画像を追加（最大14枚）',
-                  onPressed: _pickReferenceImages,
+                  onPressed: _isPickingImages ? null : _pickReferenceImages,
                   icon: Badge(
                     isLabelVisible: ctrl.referenceImages.isNotEmpty,
                     label: Text('${ctrl.referenceImages.length}'),
