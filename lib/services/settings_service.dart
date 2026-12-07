@@ -140,7 +140,7 @@ class SettingsService {
   Future<void> save(AppSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     final normalizedModelId = AppSettings.normalizeModelId(settings.apiModelId);
-    await Future.wait([
+    final writeResults = await Future.wait([
       prefs.setString(_kDefaultMode, settings.defaultMode.name),
       prefs.setString(
         _kDefaultWebViewContentMode,
@@ -198,5 +198,8 @@ class SettingsService {
       prefs.setString(_kThinkingLevel, settings.thinkingLevel.apiValue),
       prefs.setBool(_kHeadlessMode, settings.headlessMode),
     ]);
+    if (writeResults.any((saved) => !saved)) {
+      throw StateError('設定の一部を永続化できませんでした。');
+    }
   }
 }

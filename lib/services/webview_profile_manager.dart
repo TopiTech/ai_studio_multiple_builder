@@ -18,9 +18,19 @@ class WebViewProfileManager {
     environmentFactoryOverride,
     Future<bool> Function(int accountIndex, WebViewEnvironment? env)?
     clearCookiesOverride,
-  }) : _supportsMultiAccountOverride = supportsMultiAccountOverride,
-       _environmentFactoryOverride = environmentFactoryOverride,
-       _clearCookiesOverride = clearCookiesOverride {
+  }) : this._(
+         initialEnvironments,
+         supportsMultiAccountOverride,
+         environmentFactoryOverride,
+         clearCookiesOverride,
+       );
+
+  WebViewProfileManager._(
+    Map<int, WebViewEnvironment?>? initialEnvironments,
+    this._supportsMultiAccountOverride,
+    this._environmentFactoryOverride,
+    this._clearCookiesOverride,
+  ) {
     if (initialEnvironments != null) {
       _environments.addAll(initialEnvironments);
     }

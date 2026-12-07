@@ -34,6 +34,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _selectorError;
   String? _urlError;
   String? _imageUrlError;
+  String? _uaError;
 
   @override
   void initState() {
@@ -159,6 +160,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     setState(() => _imageUrlError = null);
 
+    final customUa = _customUaCtrl.text.trim();
+    if (widget.controller.settings.userAgentPreset == UserAgentPreset.custom &&
+        customUa.isNotEmpty &&
+        !AppSettings.isValidCustomUserAgent(customUa)) {
+      setState(
+        () => _uaError =
+            'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。',
+      );
+      return;
+    }
+    setState(() => _uaError = null);
+
     SelectorConfig parsedSelectors;
     try {
       parsedSelectors = SelectorConfig.tryParseStrictJson(
@@ -178,7 +191,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _customModelCtrl.text,
     );
     final apiKey = _apiKeyCtrl.text.trim();
-    final customUa = _customUaCtrl.text.trim();
     final acc1Label = _account1LabelCtrl.text.trim().isEmpty
         ? 'アカウント1'
         : _account1LabelCtrl.text.trim();
@@ -379,6 +391,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     TextField(
                       controller: _apiKeyCtrl,
                       obscureText: _obscureApiKey,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       decoration: InputDecoration(
                         labelText: 'Gemini API キー',
                         hintText: 'AIza...',
@@ -427,6 +443,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _customModelCtrl,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       decoration: const InputDecoration(
                         labelText: 'カスタムモデル ID（任意・空欄ならプリセットを使用）',
                         hintText: '例: gemini-nano-banana-2.1',
@@ -592,6 +612,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _aiStudioUrlCtrl,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       decoration: InputDecoration(
                         labelText: 'AI Studio テキストモード URL',
                         border: const OutlineInputBorder(),
@@ -601,6 +626,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _aiStudioImageUrlCtrl,
+                      keyboardType: TextInputType.url,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       decoration: InputDecoration(
                         labelText: 'AI Studio 画像生成モード URL',
                         helperText:
@@ -657,9 +687,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 12),
                       TextField(
                         controller: _customUaCtrl,
-                        decoration: const InputDecoration(
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        smartDashesType: SmartDashesType.disabled,
+                        smartQuotesType: SmartQuotesType.disabled,
+                        decoration: InputDecoration(
                           labelText: 'カスタム User-Agent',
-                          border: OutlineInputBorder(),
+                          border: const OutlineInputBorder(),
+                          errorText: _uaError,
                         ),
                       ),
                     ],
@@ -799,6 +834,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     TextField(
                       controller: _selectorJsonCtrl,
                       maxLines: 12,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
                       style: const TextStyle(
                         fontFamily: 'monospace',
                         fontSize: 12,

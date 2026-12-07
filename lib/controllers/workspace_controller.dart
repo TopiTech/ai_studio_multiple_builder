@@ -77,10 +77,19 @@ class WorkspaceController extends ChangeNotifier {
     required LibraryRepository libraryRepository,
     required GeminiApiService geminiApiService,
     WebViewProfileManager? profileManager,
-  }) : _settingsService = settingsService,
-       _libraryRepository = libraryRepository,
-       _geminiApiService = geminiApiService,
-       _profileManager = profileManager ?? WebViewProfileManager();
+  }) : this._(
+         settingsService,
+         libraryRepository,
+         geminiApiService,
+         profileManager ?? WebViewProfileManager(),
+       );
+
+  WorkspaceController._(
+    this._settingsService,
+    this._libraryRepository,
+    this._geminiApiService,
+    this._profileManager,
+  );
 
   final SettingsService _settingsService;
   final LibraryRepository _libraryRepository;
@@ -223,6 +232,7 @@ class WorkspaceController extends ChangeNotifier {
 
   bool _isBroadcasting = false;
   bool get isBroadcasting => _isBroadcasting;
+  Future<void>? _broadcastCompletion;
 
   bool _isSyncingWebviewSettings = false;
   bool get isSyncingWebviewSettings => _isSyncingWebviewSettings;
@@ -332,10 +342,23 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<T> _enqueueSettingsMutation<T>(Future<T> Function() action) {
+    // Capture the active broadcast at enqueue time. Mutations accepted before
+    // a broadcast begins are awaited by that broadcast; only later mutations
+    // wait for the broadcast (which avoids a mutual-wait deadlock).
+    final broadcastAtEnqueue = _broadcastCompletion;
+    Future<T> runAfterBroadcast() async {
+      if (broadcastAtEnqueue != null) {
+        try {
+          await broadcastAtEnqueue;
+        } catch (_) {}
+      }
+      return action();
+    }
+
     final previous = _settingsMutationQueue;
     final next = previous == null
-        ? Future<T>.sync(action)
-        : previous.catchError((_) {}).then((_) => action());
+        ? runAfterBroadcast()
+        : previous.catchError((_) {}).then((_) => runAfterBroadcast());
     final tail = next.then((_) {}, onError: (_) {});
     _settingsMutationQueue = tail;
     unawaited(
@@ -525,10 +548,14 @@ class WorkspaceController extends ChangeNotifier {
 
     final previous = _settings;
     _settings = normalized;
+    _clampFocusedPaneToActiveCount();
     if (pendingNotice != null) {
       _lastGlobalNotice = pendingNotice;
     }
     final uaChanged = previous.effectiveUserAgent != normalized.effectiveUserAgent;
+    final activeUrlChanged =
+        previous.aiStudioUrlForMode(_webViewContentMode) !=
+        normalized.aiStudioUrlForMode(_webViewContentMode);
     final observerConfigChanged =
         previous.autoCaptureWebviewImages !=
             normalized.autoCaptureWebviewImages ||
@@ -541,6 +568,11 @@ class WorkspaceController extends ChangeNotifier {
     }
     _safeNotifyListeners();
 
+    if (!uaChanged &&
+        activeUrlChanged &&
+        _mode == WorkspaceMode.webview) {
+      await _navigateAllActivePanesToActiveUrl();
+    }
     if (!uaChanged && observerConfigChanged) {
       for (var i = 0; i < 4; i++) {
         if (_webControllers[i] != null) {
@@ -550,22 +582,45 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
+  void _resetWebPaneRuntime(int paneIndex) {
+    _webControllers[paneIndex] = null;
+    _paneWasOnLoginPage[paneIndex] = false;
+    // Reset only WebView-owned fields. The pane may still be generating an API
+    // image (or showing the previous result), and wiping that state would make
+    // the UI look idle while the in-flight request is still running.
+    final state = _paneStates[paneIndex];
+    _paneStates[paneIndex] = state.copyWith(
+      isWebLoading: false,
+      currentUrl: '',
+      clearLastStatusMessage: !state.isApiGenerating,
+    );
+  }
+
   void _resetAllWebPanes() {
     for (var i = 0; i < 4; i++) {
-      _webControllers[i] = null;
-      _paneWasOnLoginPage[i] = false;
-      _paneStates[i] = PaneRuntimeState(index: i);
+      _resetWebPaneRuntime(i);
     }
   }
 
   void _resetChangedAccountPanes(AppSettings previous, AppSettings next) {
     for (var i = 0; i < 4; i++) {
       if (previous.accountIndexForPane(i) != next.accountIndexForPane(i)) {
-        _webControllers[i] = null;
-        _paneWasOnLoginPage[i] = false;
-        _paneStates[i] = PaneRuntimeState(index: i);
+        _resetWebPaneRuntime(i);
       }
     }
+  }
+
+  void _clampFocusedPaneToActiveCount() {
+    if (_focusedPaneIndex >= activePaneCount) {
+      _focusedPaneIndex = 0;
+    }
+  }
+
+  bool _rejectIfBroadcasting(String actionLabel) {
+    if (!_isBroadcasting) return false;
+    _lastGlobalNotice = '一斉送信中は$actionLabelはできません。完了後にもう一度お試しください。';
+    _safeNotifyListeners();
+    return true;
   }
 
   Future<void> setWebViewAccountMode(WebViewAccountMode accountMode) {
@@ -668,13 +723,24 @@ class WorkspaceController extends ChangeNotifier {
 
   void setMode(WorkspaceMode mode) {
     if (_mode == mode) return;
+    if (_isBroadcasting) {
+      _lastGlobalNotice = '一斉送信中は WebView / API モードを切り替えられません。';
+      _safeNotifyListeners();
+      return;
+    }
     _mode = mode;
+    _clampFocusedPaneToActiveCount();
     _safeNotifyListeners();
   }
 
   Future<void> setWebViewContentMode(WebViewContentMode nextMode) async {
     if (_isDisposed) return;
     if (_webViewContentMode == nextMode) return;
+    if (_isBroadcasting) {
+      _lastGlobalNotice = '一斉送信中はテキスト/画像モードを切り替えられません。';
+      _safeNotifyListeners();
+      return;
+    }
     final seq = ++_webViewContentModeSeq;
     _webViewContentMode = nextMode;
     _safeNotifyListeners();
@@ -707,10 +773,13 @@ class WorkspaceController extends ChangeNotifier {
 
   void setLayout(PaneLayout layout) {
     if (_layout == layout) return;
-    _layout = layout;
-    if (!isHeadlessActive && _focusedPaneIndex >= layout.count) {
-      _focusedPaneIndex = 0;
+    if (_isBroadcasting) {
+      _lastGlobalNotice = '一斉送信中は画面レイアウトを変更できません。';
+      _safeNotifyListeners();
+      return;
     }
+    _layout = layout;
+    _clampFocusedPaneToActiveCount();
     _safeNotifyListeners();
   }
 
@@ -830,7 +899,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> _navigatePaneToActiveUrl(int paneIndex) async {
-    if (!_isValidPaneIndex(paneIndex) || _isDisposed) return;
+    if (!_isValidPaneIndex(paneIndex) || _isDisposed || _isBroadcasting) return;
     try {
       await _webControllers[paneIndex]?.loadUrl(
         urlRequest: URLRequest(url: WebUri(activeAiStudioUrl)),
@@ -848,7 +917,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> _syncSiblingLoginPanes({required int sourcePaneIndex}) async {
-    if (_isDisposed) return;
+    if (_isDisposed || _isBroadcasting) return;
     final accountIndex = accountIndexForPane(sourcePaneIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
     var synced = 0;
@@ -886,6 +955,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> openAccountLogin(int accountIndex) async {
     if (_isDisposed) return;
+    if (_rejectIfBroadcasting('ログイン画面を開く操作')) return;
     final targetPanes = visiblePanesForAccount(accountIndex);
     if (targetPanes.isEmpty) {
       _lastGlobalNotice =
@@ -904,6 +974,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> reloadAccountPanes(int accountIndex) async {
     if (_isDisposed) return;
+    if (_rejectIfBroadcasting('画面を更新する操作')) return;
     final targetPanes = visiblePanesForAccount(accountIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
     for (final paneIndex in targetPanes) {
@@ -924,6 +995,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<bool> logoutAccount(int accountIndex) async {
     if (_isDisposed) return false;
+    if (_rejectIfBroadcasting('ログアウトする操作')) return false;
     final cleared = await _profileManager.clearAccountCookies(accountIndex);
     if (_isDisposed) return false;
     final targetPanes = visiblePanesForAccount(accountIndex);
@@ -951,6 +1023,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> reloadPane(int paneIndex) async {
     if (!_isValidPaneIndex(paneIndex)) return;
+    if (_rejectIfBroadcasting('画面をリロードする操作')) return;
     try {
       await _webControllers[paneIndex]?.reload();
     } catch (_) {}
@@ -958,6 +1031,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> openUrlInPane(int paneIndex, String url) async {
     if (!_isValidPaneIndex(paneIndex) || _isDisposed) return;
+    if (_rejectIfBroadcasting('画面を移動する操作')) return;
     if (!AppSettings.isValidAiStudioUrl(url)) {
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
         lastStatusMessage: '無効な URL のため移動をブロックしました',
@@ -974,6 +1048,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> openAllPanesToAiStudio() async {
     if (_isDisposed) return;
+    if (_rejectIfBroadcasting('全画面を移動する操作')) return;
     final url = WebUri(activeAiStudioUrl);
     for (var i = 0; i < activePaneCount; i++) {
       if (_isDisposed) return;
@@ -1028,6 +1103,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<bool> manualCaptureFromPane(int paneIndex) async {
     if (!_isValidPaneIndex(paneIndex) || _isDisposed) return false;
+    if (_rejectIfBroadcasting('画像を回収する操作')) return false;
     final controller = _webControllers[paneIndex];
     if (controller == null) {
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -1075,6 +1151,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<int> manualCaptureFromVisiblePanes() async {
     if (_isDisposed) return 0;
+    if (_rejectIfBroadcasting('画像を回収する操作')) return 0;
     var triggered = 0;
     for (var i = 0; i < activePaneCount; i++) {
       if (_isDisposed) return triggered;
@@ -1281,25 +1358,51 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
 
-    final targets = _selectedVisiblePaneIndices();
-    if (targets.isEmpty) {
+    final initialTargets = _selectedVisiblePaneIndices();
+    if (initialTargets.isEmpty) {
       _lastGlobalNotice = '送信対象の画面を1つ以上選択してください。';
       _safeNotifyListeners();
       return;
     }
 
     if (_mode == WorkspaceMode.api &&
-        targets.any((i) => _paneStates[i].isApiGenerating)) {
+        initialTargets.any((i) => _paneStates[i].isApiGenerating)) {
       _lastGlobalNotice = '選択された画面の中に現在生成中の画面があります。完了をお待ちください。';
       _safeNotifyListeners();
       return;
     }
 
+    // Capture the queue before marking the broadcast active: listeners fired by
+    // notifyListeners() must not be able to enqueue a mutation that this
+    // broadcast then waits on (deadlock).
+    final pendingSettings = _settingsMutationQueue;
     _isBroadcasting = true;
+    final broadcastDone = Completer<void>();
+    _broadcastCompletion = broadcastDone.future;
     _lastGlobalNotice = null;
     _safeNotifyListeners();
 
     try {
+      // Let a settings mutation that is already in flight finish before the
+      // broadcast snapshot is taken. New mutations wait for this broadcast.
+      if (pendingSettings != null) {
+        await pendingSettings;
+      }
+      if (_isDisposed) return;
+
+      // Pending settings can change headless/layout or reset panes, so derive
+      // the final target set once that queue has drained.
+      final targets = _selectedVisiblePaneIndices();
+      if (targets.isEmpty) {
+        _lastGlobalNotice = '送信対象の画面を1つ以上選択してください。';
+        return;
+      }
+      if (_mode == WorkspaceMode.api &&
+          targets.any((i) => _paneStates[i].isApiGenerating)) {
+        _lastGlobalNotice = '選択された画面の中に現在生成中の画面があります。完了をお待ちください。';
+        return;
+      }
+
       if (_mode == WorkspaceMode.webview) {
         await _broadcastToWebviews(
           prompt: trimmedPrompt,
@@ -1316,6 +1419,10 @@ class WorkspaceController extends ChangeNotifier {
       _lastGlobalNotice = '実行中にエラーが発生しました: $e';
     } finally {
       _isBroadcasting = false;
+      _broadcastCompletion = null;
+      if (!broadcastDone.isCompleted) {
+        broadcastDone.complete();
+      }
       _safeNotifyListeners();
     }
   }
@@ -1328,6 +1435,7 @@ class WorkspaceController extends ChangeNotifier {
       if (_isDisposed) return;
       final controller = _webControllers[i];
       if (controller == null) continue;
+      if (isGoogleLoginUrl(_paneStates[i].currentUrl)) continue;
       try {
         await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
       } catch (_) {}
@@ -1348,6 +1456,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     await mutateSettings((current) => current.copyWith(headlessMode: enabled));
     if (_isDisposed) return;
+    _clampFocusedPaneToActiveCount();
     _lastGlobalNotice = enabled
         ? 'ヘッドレスモードを有効にしました。画面には1ページのみ表示し、バックグラウンドの4画面へ同時送信します。'
         : 'ヘッドレスモードを無効にしました。';
@@ -1370,11 +1479,9 @@ class WorkspaceController extends ChangeNotifier {
       ),
     );
     if (_isDisposed) return;
-    if (_mode == WorkspaceMode.webview &&
-        _webViewContentMode == WebViewContentMode.image) {
-      await _navigateAllActivePanesToActiveUrl();
-    }
-    if (_isDisposed) return;
+    // The image URL is part of the saved settings; _applySettingsUpdate already
+    // navigates open WebView panes when that URL changes, so do not reload them
+    // a second time here.
     _lastGlobalNotice =
         '画像モデルを ${preset.shortLabel} に切り替えました（全$activePaneCount画面）。';
     _safeNotifyListeners();
@@ -1423,14 +1530,19 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> onWebPaneLoadCompleted(int paneIndex) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
-    if (!isWebViewImageMode) return;
+    if (!isWebViewImageMode || _isBroadcasting) return;
     final controller = _webControllers[paneIndex];
     if (controller == null) return;
     final rejection = await _checkPaneOriginRejection(paneIndex, controller);
     if (_isDisposed || rejection != null) return;
     // Angular の初期描画完了を少し待ってから現在の UI 設定を復元する
     final shouldProceed = await _delayCancellable(700);
-    if (!shouldProceed || _isDisposed || !isWebViewImageMode) return;
+    if (!shouldProceed ||
+        _isDisposed ||
+        _isBroadcasting ||
+        !isWebViewImageMode) {
+      return;
+    }
     if (!identical(_webControllers[paneIndex], controller)) return;
     await applyRunSettingsToPane(paneIndex, silent: true);
   }
@@ -1454,7 +1566,10 @@ class WorkspaceController extends ChangeNotifier {
     int paneIndex, {
     bool silent = false,
   }) async {
-    if (_isDisposed || !_isValidPaneIndex(paneIndex) || !isWebViewImageMode) {
+    if (_isDisposed ||
+        _isBroadcasting ||
+        !_isValidPaneIndex(paneIndex) ||
+        !isWebViewImageMode) {
       return false;
     }
     final controller = _webControllers[paneIndex];
@@ -1586,7 +1701,7 @@ class WorkspaceController extends ChangeNotifier {
     bool silent = false,
     String? actionLabel,
   }) async {
-    if (_isDisposed || !isWebViewImageMode) return;
+    if (_isDisposed || _isBroadcasting || !isWebViewImageMode) return;
     final count = activePaneCount;
     final readyPanes = <int>[];
     for (var i = 0; i < count; i++) {
@@ -1695,7 +1810,25 @@ class WorkspaceController extends ChangeNotifier {
     final refPayloads = <Map<String, String>>[];
     try {
       var totalBytes = 0;
+      var estimatedTotalBytes = 0;
       for (final ref in refsSnapshot) {
+        final declaredLength = await ref.length();
+        if (_isDisposed) return;
+        if (declaredLength == 0) {
+          throw FormatException('参照画像「${ref.fileName}」が空です。');
+        }
+        if (declaredLength > _maxSingleWebviewRefBytes) {
+          throw FormatException(
+            '参照画像「${ref.fileName}」が WebView 送信上限 (15MB) を超えています。',
+          );
+        }
+        estimatedTotalBytes += declaredLength;
+        if (estimatedTotalBytes > _maxTotalWebviewRefBytes) {
+          throw const FormatException(
+            '参照画像の合計サイズが WebView 送信上限 (30MB) を超えています。',
+          );
+        }
+
         final bytes = await ref.readBytes();
         if (_isDisposed) return;
         if (bytes.isEmpty) {
@@ -2153,53 +2286,57 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> refreshLibrary() async {
     if (_isDisposed) return;
-    if (_inFlightRefresh != null) {
-      _refreshQueued = true;
-      await _inFlightRefresh;
-      return;
-    }
+    _refreshQueued = true;
+    while (!_isDisposed) {
+      final inFlight = _inFlightRefresh;
+      if (inFlight != null) {
+        await inFlight;
+        if (identical(_inFlightRefresh, inFlight)) {
+          _inFlightRefresh = null;
+        }
+        continue;
+      }
+      if (!_refreshQueued) return;
+      _refreshQueued = false;
 
-    final future = _runCoalescedRefresh();
-    _inFlightRefresh = future;
-    try {
-      await future;
-    } finally {
-      if (identical(_inFlightRefresh, future)) {
-        _inFlightRefresh = null;
+      final future = _runSingleRefresh();
+      _inFlightRefresh = future;
+      try {
+        await future;
+      } finally {
+        if (identical(_inFlightRefresh, future)) {
+          _inFlightRefresh = null;
+        }
       }
     }
   }
 
-  Future<void> _runCoalescedRefresh() async {
-    do {
-      _refreshQueued = false;
-      if (_isDisposed) return;
-      final seq = ++_libraryRefreshSeq;
-      final results = await Future.wait<Object?>([
-        _libraryRepository.listSessions(
-          searchQuery: _librarySearchQuery,
-          modeFilter: _libraryModeFilter,
-          statusFilter: _libraryStatusFilter,
-          favoritesOnly: _libraryFavoritesOnly,
-          onlyWithImages: true,
-        ),
-        _libraryRepository.getLatestSession(onlyWithImages: true),
-      ]);
-      if (seq != _libraryRefreshSeq || _isDisposed) return;
+  Future<void> _runSingleRefresh() async {
+    final seq = ++_libraryRefreshSeq;
+    final results = await Future.wait<Object?>([
+      _libraryRepository.listSessions(
+        searchQuery: _librarySearchQuery,
+        modeFilter: _libraryModeFilter,
+        statusFilter: _libraryStatusFilter,
+        favoritesOnly: _libraryFavoritesOnly,
+        onlyWithImages: true,
+      ),
+      _libraryRepository.getLatestSession(onlyWithImages: true),
+    ]);
+    if (seq != _libraryRefreshSeq || _isDisposed) return;
 
-      final filteredSessions = results[0]! as List<GenerationSession>;
-      final latest = results[1] as GenerationSession?;
+    final filteredSessions = results[0]! as List<GenerationSession>;
+    final latest = results[1] as GenerationSession?;
 
-      _sessions = filteredSessions;
-      _latestSession = latest;
-      for (final s in filteredSessions) {
-        _cacheSession(s);
-      }
-      if (latest != null) {
-        _cacheSession(latest);
-      }
-      _safeNotifyListeners();
-    } while (_refreshQueued && !_isDisposed);
+    _sessions = filteredSessions;
+    _latestSession = latest;
+    for (final s in filteredSessions) {
+      _cacheSession(s);
+    }
+    if (latest != null) {
+      _cacheSession(latest);
+    }
+    _safeNotifyListeners();
   }
 
   Future<void> setLibraryFilters({

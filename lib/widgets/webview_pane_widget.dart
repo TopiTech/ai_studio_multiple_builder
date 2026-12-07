@@ -115,130 +115,227 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
             height: 34,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             color: theme.colorScheme.surfaceContainerHighest,
-            child: Row(
-              children: [
-                CircleAvatar(
-                  radius: 10,
-                  backgroundColor: ctrl.targetPanes[widget.paneIndex]
-                      ? (accountIndex == 0
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.tertiary)
-                      : theme.colorScheme.outline,
-                  child: Text(
-                    '${widget.paneIndex + 1}',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onPrimary,
-                    ),
-                  ),
-                ),
-                if (isDualAccount) ...[
-                  const SizedBox(width: 6),
-                  Tooltip(
-                    message: '$accountLabel（クリックでアカウント1/2を切替）',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: () => runGuardedUiAction(
-                        context,
-                        () => ctrl.togglePaneAccount(widget.paneIndex),
-                        errorPrefix: 'アカウント切替に失敗しました',
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 300;
+                final accountText = compact
+                    ? 'A${accountIndex + 1}'
+                    : accountLabel;
+                final showCapture =
+                    ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
+
+                void openHome() {
+                  unawaited(
+                    runGuardedUiAction(
+                      context,
+                      () => ctrl.openUrlInPane(
+                        widget.paneIndex,
+                        ctrl.activeAiStudioUrl,
                       ),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: badgeBg,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 88),
-                          child: Text(
-                            accountLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: badgeFg,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
+                      errorPrefix: 'ページの移動に失敗しました',
                     ),
-                  ),
-                ],
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    statusText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall,
-                  ),
-                ),
-                if (state.isWebLoading)
-                  const Padding(
-                    padding: EdgeInsets.only(right: 6),
-                    child: SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  ),
-                IconButton(
-                  tooltip: ctrl.isWebViewImageMode
-                      ? 'Nano Banana 2.1 (画像生成) へ'
-                      : 'AI Studio テキスト新規チャットへ',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  iconSize: 16,
-                  icon: const Icon(Icons.home_outlined),
-                  onPressed: () => runGuardedUiAction(
-                    context,
-                    () => ctrl.openUrlInPane(
-                      widget.paneIndex,
-                      ctrl.activeAiStudioUrl,
-                    ),
-                    errorPrefix: 'ページの移動に失敗しました',
-                  ),
-                ),
-                if (ctrl.isWebViewImageMode && ctrl.isAdvancedMode)
-                  IconButton(
-                    tooltip: 'この画面の画像をライブラリへ回収',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    iconSize: 16,
-                    icon: const Icon(Icons.download_for_offline_outlined),
-                    onPressed: () => runGuardedUiAction(
+                  );
+                }
+
+                void capture() {
+                  unawaited(
+                    runGuardedUiAction(
                       context,
                       () async {
                         await ctrl.manualCaptureFromPane(widget.paneIndex);
                       },
                       errorPrefix: '画像回収に失敗しました',
                     ),
-                  ),
-                IconButton(
-                  tooltip: 'リロード',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  iconSize: 16,
-                  icon: const Icon(Icons.refresh),
-                  onPressed: () => runGuardedUiAction(
-                    context,
-                    () => ctrl.reloadPane(widget.paneIndex),
-                    errorPrefix: 'リロードに失敗しました',
-                  ),
-                ),
-              ],
+                  );
+                }
+
+                void reload() {
+                  unawaited(
+                    runGuardedUiAction(
+                      context,
+                      () => ctrl.reloadPane(widget.paneIndex),
+                      errorPrefix: 'リロードに失敗しました',
+                    ),
+                  );
+                }
+
+                return Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 10,
+                      backgroundColor: ctrl.targetPanes[widget.paneIndex]
+                          ? (accountIndex == 0
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.tertiary)
+                          : theme.colorScheme.outline,
+                      child: Text(
+                        '${widget.paneIndex + 1}',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onPrimary,
+                        ),
+                      ),
+                    ),
+                    if (isDualAccount) ...[
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: '$accountLabel（クリックでアカウント1/2を切替）',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () => unawaited(
+                            runGuardedUiAction(
+                              context,
+                              () => ctrl.togglePaneAccount(widget.paneIndex),
+                              errorPrefix: 'アカウント切替に失敗しました',
+                            ),
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: badgeBg,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: compact ? 34 : 88,
+                              ),
+                              child: Text(
+                                accountText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: badgeFg,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        statusText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    ),
+                    if (state.isWebLoading)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 6),
+                        child: SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    if (compact)
+                      PopupMenuButton<String>(
+                        tooltip: 'ページ操作',
+                        padding: EdgeInsets.zero,
+                        onSelected: (value) {
+                          if (value == 'home') {
+                            openHome();
+                          } else if (value == 'capture') {
+                            capture();
+                          } else if (value == 'reload') {
+                            reload();
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem(
+                            value: 'home',
+                            child: Row(
+                              children: [
+                                const Icon(Icons.home_outlined, size: 18),
+                                const SizedBox(width: 8),
+                                Text(
+                                  ctrl.isWebViewImageMode
+                                      ? '画像生成の初期画面へ'
+                                      : 'テキスト初期画面へ',
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (showCapture)
+                            const PopupMenuItem(
+                              value: 'capture',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.download_for_offline_outlined,
+                                    size: 18,
+                                  ),
+                                  SizedBox(width: 8),
+                                  Text('この画面の画像を回収'),
+                                ],
+                              ),
+                            ),
+                          const PopupMenuItem(
+                            value: 'reload',
+                            child: Row(
+                              children: [
+                                Icon(Icons.refresh, size: 18),
+                                SizedBox(width: 8),
+                                Text('リロード'),
+                              ],
+                            ),
+                          ),
+                        ],
+                        child: const SizedBox(
+                          width: 32,
+                          height: 32,
+                          child: Icon(Icons.more_horiz, size: 17),
+                        ),
+                      )
+                    else ...[
+                      IconButton(
+                        tooltip: ctrl.isWebViewImageMode
+                            ? 'Nano Banana 2.1 (画像生成) へ'
+                            : 'AI Studio テキスト新規チャットへ',
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        iconSize: 16,
+                        icon: const Icon(Icons.home_outlined),
+                        onPressed: openHome,
+                      ),
+                      if (showCapture)
+                        IconButton(
+                          tooltip: 'この画面の画像をライブラリへ回収',
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
+                          iconSize: 16,
+                          icon: const Icon(Icons.download_for_offline_outlined),
+                          onPressed: capture,
+                        ),
+                      IconButton(
+                        tooltip: 'リロード',
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        iconSize: 16,
+                        icon: const Icon(Icons.refresh),
+                        onPressed: reload,
+                      ),
+                    ],
+                  ],
+                );
+              },
             ),
           ),
           Expanded(

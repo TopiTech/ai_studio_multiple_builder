@@ -104,7 +104,22 @@ class GeminiApiService {
   ) async {
     final encoded = <Map<String, dynamic>>[];
     var totalBytes = 0;
+    var estimatedTotalBytes = 0;
     for (final ref in referenceImages) {
+      final declaredLength = await ref.length();
+      if (declaredLength == 0) {
+        throw FormatException('参照画像「${ref.fileName}」が空です。');
+      }
+      if (declaredLength > maxSingleReferenceBytes) {
+        throw FormatException(
+          '参照画像「${ref.fileName}」がサイズ上限 (20MB) を超えています。',
+        );
+      }
+      estimatedTotalBytes += declaredLength;
+      if (estimatedTotalBytes > maxTotalReferenceBytes) {
+        throw const FormatException('参照画像の合計サイズが上限 (50MB) を超えています。');
+      }
+
       final bytes = await ref.readBytes();
       if (bytes.isEmpty) {
         throw FormatException('参照画像「${ref.fileName}」が空です。');

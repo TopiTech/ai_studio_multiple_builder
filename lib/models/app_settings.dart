@@ -94,8 +94,11 @@ enum UserAgentPreset {
       UserAgentPreset.androidChrome =>
         'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
             '(KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36',
-      UserAgentPreset.custom =>
-        customUserAgent.trim().isEmpty ? null : customUserAgent.trim(),
+      UserAgentPreset.custom => AppSettings.isValidCustomUserAgent(
+        customUserAgent,
+      )
+          ? customUserAgent.trim()
+          : null,
     };
   }
 }
@@ -586,6 +589,17 @@ class AppSettings {
   ];
 
   static final RegExp _controlOrWhitespacePattern = RegExp(r'[\x00-\x20\x7F]');
+  static final RegExp _controlCharPattern = RegExp(r'[\x00-\x1F\x7F]');
+  static const int maxCustomUserAgentLength = 1024;
+
+  /// Rejects empty, overlong, or control-character User-Agent overrides.
+  /// Control characters (especially CR/LF) can corrupt HTTP request headers.
+  static bool isValidCustomUserAgent(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isNotEmpty &&
+        trimmed.length <= maxCustomUserAgentLength &&
+        !_controlCharPattern.hasMatch(trimmed);
+  }
 
   static int normalizeBroadcastStaggerIntervalMs(int raw) {
     return raw.clamp(minBroadcastStaggerIntervalMs, maxBroadcastStaggerIntervalMs);

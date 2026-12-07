@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
+import 'review_action_buttons.dart';
 import 'safe_file_image.dart';
 import 'ui_helpers.dart';
 
@@ -453,7 +454,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       crossAxisCount: cols,
                     );
                     return GridView.builder(
-                      physics: const NeverScrollableScrollPhysics(),
+                      physics: const ClampingScrollPhysics(),
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: cols,
                         crossAxisSpacing: 8,
@@ -622,105 +623,60 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
             height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             color: theme.colorScheme.surfaceContainerHighest,
-            child: Row(
-              children: [
-                Text(
-                  '画面 ${record.paneIndex + 1}',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                if (record.durationMs != null) ...[
-                  const SizedBox(width: 6),
-                  Text(
-                    '${(record.durationMs! / 1000).toStringAsFixed(1)}s',
-                    style: theme.textTheme.labelSmall,
-                  ),
-                ],
-                const Spacer(),
-                IconButton(
-                  tooltip: '採用',
-                  iconSize: 18,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  color: record.status == ReviewStatus.picked
-                      ? Colors.green
-                      : null,
-                  icon: const Icon(Icons.check_circle),
-                  onPressed: () => runGuardedUiAction(
-                    context,
-                    () => widget.controller.updateImageReview(
-                      imageId: record.id,
-                      status: record.status == ReviewStatus.picked
-                          ? ReviewStatus.unreviewed
-                          : ReviewStatus.picked,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compactActions = constraints.maxWidth < 280;
+                final durationSuffix = record.durationMs == null
+                    ? ''
+                    : ' ・ ${(record.durationMs! / 1000).toStringAsFixed(1)}s';
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '画面 ${record.paneIndex + 1}$durationSuffix',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ),
-                    errorPrefix: '採用状態の更新に失敗しました',
-                  ),
-                ),
-                IconButton(
-                  tooltip: '却下',
-                  iconSize: 18,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  color: record.status == ReviewStatus.rejected
-                      ? theme.colorScheme.error
-                      : null,
-                  icon: const Icon(Icons.cancel),
-                  onPressed: () => runGuardedUiAction(
-                    context,
-                    () => widget.controller.updateImageReview(
-                      imageId: record.id,
-                      status: record.status == ReviewStatus.rejected
-                          ? ReviewStatus.unreviewed
-                          : ReviewStatus.rejected,
+                    ReviewActionButtons(
+                      record: record,
+                      compact: compactActions,
+                      onTogglePicked: () => runGuardedUiAction(
+                        context,
+                        () => widget.controller.updateImageReview(
+                          imageId: record.id,
+                          status: record.status == ReviewStatus.picked
+                              ? ReviewStatus.unreviewed
+                              : ReviewStatus.picked,
+                        ),
+                        errorPrefix: '採用状態の更新に失敗しました',
+                      ),
+                      onToggleRejected: () => runGuardedUiAction(
+                        context,
+                        () => widget.controller.updateImageReview(
+                          imageId: record.id,
+                          status: record.status == ReviewStatus.rejected
+                              ? ReviewStatus.unreviewed
+                              : ReviewStatus.rejected,
+                        ),
+                        errorPrefix: '却下状態の更新に失敗しました',
+                      ),
+                      onToggleFavorite: () => runGuardedUiAction(
+                        context,
+                        () => widget.controller.updateImageReview(
+                          imageId: record.id,
+                          isFavorite: !record.isFavorite,
+                        ),
+                        errorPrefix: 'お気に入り更新に失敗しました',
+                      ),
+                      onEditNote: () => _editNote(record),
                     ),
-                    errorPrefix: '却下状態の更新に失敗しました',
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'お気に入り',
-                  iconSize: 18,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  color: record.isFavorite ? Colors.amber : null,
-                  icon: Icon(
-                    record.isFavorite ? Icons.star : Icons.star_border,
-                  ),
-                  onPressed: () => runGuardedUiAction(
-                    context,
-                    () => widget.controller.updateImageReview(
-                      imageId: record.id,
-                      isFavorite: !record.isFavorite,
-                    ),
-                    errorPrefix: 'お気に入り更新に失敗しました',
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'メモ',
-                  iconSize: 18,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  icon: Icon(
-                    record.note.isNotEmpty
-                        ? Icons.sticky_note_2
-                        : Icons.sticky_note_2_outlined,
-                  ),
-                  onPressed: () => _editNote(record),
-                ),
-              ],
+                  ],
+                );
+              },
             ),
           ),
           Expanded(

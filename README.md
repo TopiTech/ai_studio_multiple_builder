@@ -24,7 +24,7 @@ Google AI Studio を **最大4画面同時に展開** し、同一プロンプ�
 ## セットアップ & ビルド手順
 
 ### 前提環境
-- Flutter SDK (stable / Dart `^3.10.0`)
+- Flutter SDK 3.47 以降 (stable / Dart `^3.13.0`)
 - **Windows ビルド**: Visual Studio 2022 以降（C++ デスクトップ開発ワークロード）＋ WebView2 Runtime
 - **Android ビルド**: Android Studio / Android SDK（JDK 17）
 
@@ -84,5 +84,6 @@ flutter test
 
 ## 注意事項
 
+- **Windows 版の多重起動**: WebView2 のプロファイルと SQLite ライブラリを共有するため、同時に起動できるのは1インスタンスのみです。既に起動している場合は、既存のウィンドウを前面に表示します。
 - **WebView モードの Google ログイン**: Google のセキュリティポリシーにより、環境によっては埋め込み WebView で `403: disallowed_useragent` が発生する場合があります。設定画面の **User-Agent プリセット**（Desktop Chrome / Android Chrome / カスタム）から調整してください。
 - **有料 Gemini API モード**: Gemini API の画像生成モデルは有料ティア（従量課金）が必要です。設定画面に AI Studio で発行した API キーを登録し、「API 接続テスト」で疎通確認してから利用してください。

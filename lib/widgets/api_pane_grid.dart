@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
+import 'review_action_buttons.dart';
 import 'safe_file_image.dart';
 import 'ui_helpers.dart';
 
@@ -35,7 +36,7 @@ class ApiPaneGrid extends StatelessWidget {
           );
 
           return GridView.builder(
-            physics: const NeverScrollableScrollPhysics(),
+            physics: const ClampingScrollPhysics(),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: crossAxisCount,
               crossAxisSpacing: 8,
@@ -97,110 +98,65 @@ class _ApiPaneCard extends StatelessWidget {
             height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             color: theme.colorScheme.surfaceContainerHighest,
-            child: Row(
-              children: [
-                CircleAvatar(
-                  radius: 10,
-                  backgroundColor: controller.targetPanes[paneIndex]
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.outline,
-                  child: Text(
-                    '${paneIndex + 1}',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onPrimary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    state.lastStatusMessage ?? 'API 待機中',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall,
-                  ),
-                ),
-                if (record != null) ...[
-                  IconButton(
-                    tooltip: '採用',
-                    iconSize: 18,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    color: record.status == ReviewStatus.picked
-                        ? Colors.green
-                        : null,
-                    icon: const Icon(Icons.check_circle_outline),
-                    onPressed: () => runGuardedUiAction(
-                      context,
-                      () => controller.updateImageReview(
-                        imageId: record.id,
-                        status: record.status == ReviewStatus.picked
-                            ? ReviewStatus.unreviewed
-                            : ReviewStatus.picked,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compactActions = constraints.maxWidth < 280;
+                return Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 10,
+                      backgroundColor: controller.targetPanes[paneIndex]
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outline,
+                      child: Text(
+                        '${paneIndex + 1}',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onPrimary,
+                        ),
                       ),
-                      errorPrefix: 'レビュー更新に失敗しました',
                     ),
-                  ),
-                  IconButton(
-                    tooltip: '却下',
-                    iconSize: 18,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    color: record.status == ReviewStatus.rejected
-                        ? theme.colorScheme.error
-                        : null,
-                    icon: const Icon(Icons.cancel_outlined),
-                    onPressed: () => runGuardedUiAction(
-                      context,
-                      () => controller.updateImageReview(
-                        imageId: record.id,
-                        status: record.status == ReviewStatus.rejected
-                            ? ReviewStatus.unreviewed
-                            : ReviewStatus.rejected,
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        state.lastStatusMessage ?? 'API 待機中',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall,
                       ),
-                      errorPrefix: 'レビュー更新に失敗しました',
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'お気に入り',
-                    iconSize: 18,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 28,
-                      minHeight: 28,
-                    ),
-                    color: record.isFavorite ? Colors.amber : null,
-                    icon: Icon(
-                      record.isFavorite ? Icons.star : Icons.star_border,
-                    ),
-                    onPressed: () => runGuardedUiAction(
-                      context,
-                      () => controller.updateImageReview(
-                        imageId: record.id,
-                        isFavorite: !record.isFavorite,
-                      ),
-                      errorPrefix: 'お気に入り更新に失敗しました',
-                    ),
-                  ),
-                ],
-                IconButton(
-                  tooltip: 'この画面のみ再生成',
-                  iconSize: 18,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 28,
-                    minHeight: 28,
-                  ),
-                  icon: const Icon(Icons.refresh),
-                  onPressed: (state.isApiGenerating || controller.isBroadcasting)
-                      ? null
-                      : () => runGuardedUiAction(
+                    if (record != null)
+                      ReviewActionButtons(
+                        record: record,
+                        compact: compactActions,
+                        onTogglePicked: () => runGuardedUiAction(
+                          context,
+                          () => controller.updateImageReview(
+                            imageId: record.id,
+                            status: record.status == ReviewStatus.picked
+                                ? ReviewStatus.unreviewed
+                                : ReviewStatus.picked,
+                          ),
+                          errorPrefix: 'レビュー更新に失敗しました',
+                        ),
+                        onToggleRejected: () => runGuardedUiAction(
+                          context,
+                          () => controller.updateImageReview(
+                            imageId: record.id,
+                            status: record.status == ReviewStatus.rejected
+                                ? ReviewStatus.unreviewed
+                                : ReviewStatus.rejected,
+                          ),
+                          errorPrefix: 'レビュー更新に失敗しました',
+                        ),
+                        onToggleFavorite: () => runGuardedUiAction(
+                          context,
+                          () => controller.updateImageReview(
+                            imageId: record.id,
+                            isFavorite: !record.isFavorite,
+                          ),
+                          errorPrefix: 'お気に入り更新に失敗しました',
+                        ),
+                        onRegenerate: () => runGuardedUiAction(
                           context,
                           () => controller.regenerateSingleApiPane(
                             paneIndex: paneIndex,
@@ -208,8 +164,37 @@ class _ApiPaneCard extends StatelessWidget {
                           ),
                           errorPrefix: '再生成に失敗しました',
                         ),
-                ),
-              ],
+                        regenerateEnabled: !state.isApiGenerating &&
+                            !controller.isBroadcasting,
+                        regenerateTooltip: 'この画面のみ再生成',
+                      ),
+                    if (record == null)
+                      IconButton(
+                        tooltip: 'この画面のみ再生成',
+                        iconSize: 18,
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        icon: const Icon(Icons.refresh),
+                        onPressed:
+                            (state.isApiGenerating ||
+                                controller.isBroadcasting)
+                            ? null
+                            : () => runGuardedUiAction(
+                                context,
+                                () => controller.regenerateSingleApiPane(
+                                  paneIndex: paneIndex,
+                                  prompt: promptController.text,
+                                ),
+                                errorPrefix: '再生成に失敗しました',
+                              ),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
           Expanded(child: _buildBody(context, state, record)),
@@ -276,7 +261,12 @@ class _ApiPaneCard extends StatelessWidget {
               minScale: 1,
               maxScale: 5,
               child: Image(
-                image: SafeFileImage(File(record.filePath)),
+                // The grid is a preview; the compare view loads the full image.
+                // Bounding the preview decode avoids holding four 4K bitmaps.
+                image: SafeFileImage.thumbnail(
+                  File(record.filePath),
+                  cacheWidth: 1024,
+                ),
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) =>
                     const Center(child: Icon(Icons.broken_image, size: 36)),

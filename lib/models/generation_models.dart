@@ -82,6 +82,10 @@ class ReferenceImageItem {
   final String fileName;
   final String mimeType;
 
+  /// Reads only metadata so callers can reject oversized files before
+  /// allocating their entire contents in memory.
+  Future<int> length() => File(filePath).length();
+
   Future<Uint8List> readBytes() => File(filePath).readAsBytes();
 
   Future<String> readBase64() async {
