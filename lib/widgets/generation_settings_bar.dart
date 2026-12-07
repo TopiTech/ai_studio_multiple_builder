@@ -30,7 +30,10 @@ class GenerationSettingsBar extends StatelessWidget {
         final isCustomApiModel = isApi && settings.activeModelPreset == null;
         final isCompact = MediaQuery.sizeOf(context).width < 600;
         final isSyncing = controller.isSyncingWebviewSettings;
-        final enabled = !controller.isBroadcasting && !isSyncing;
+        final enabled =
+            !controller.isBroadcasting &&
+            !controller.isHeadlessAutoBatchRunning &&
+            !isSyncing;
         final aspectRatio =
             AppSettings.supportedAspectRatios.contains(settings.aspectRatio)
             ? settings.aspectRatio
@@ -122,7 +125,30 @@ class GenerationSettingsBar extends StatelessWidget {
               errorPrefix: 'アスペクト比の変更に失敗しました',
             ),
           ),
-          if (isWebImage)
+          if (isWebImage) ...[
+            Tooltip(
+              message:
+                  '全画面を ${preset.shortLabel} (画像生成) の初期画面へリロードし、選択中の解像度・思考・比率を自動反映',
+              child: FilledButton.tonalIcon(
+                onPressed: enabled
+                    ? () => runGuardedUiAction(
+                        context,
+                        controller.openAllPanesToAiStudio,
+                        errorPrefix: '画面の更新に失敗しました',
+                      )
+                    : null,
+                icon: const Icon(Icons.restart_alt, size: 16),
+                label: const Text('全画面 画像生成'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                ),
+              ),
+            ),
             _SyncActionButton(
               isSyncing: isSyncing,
               enabled: enabled,
@@ -134,6 +160,7 @@ class GenerationSettingsBar extends StatelessWidget {
                 errorPrefix: 'WebView 設定の同期に失敗しました',
               ),
             ),
+          ],
           if (controller.isHeadlessActive && !isCompact)
             const _SettingBadge(
               icon: Icons.layers_outlined,

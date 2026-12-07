@@ -172,6 +172,15 @@ class LibraryRepository {
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
         await db.rawQuery('PRAGMA busy_timeout = 5000');
+        if (dbPath != ':memory:') {
+          try {
+            await db.rawQuery('PRAGMA journal_mode = WAL');
+            await db.execute('PRAGMA synchronous = NORMAL');
+          } catch (_) {}
+        }
+        try {
+          await db.execute('PRAGMA temp_store = MEMORY');
+        } catch (_) {}
       },
       onOpen: (db) async {
         await db.execute(

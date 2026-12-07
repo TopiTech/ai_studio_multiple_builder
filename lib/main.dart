@@ -11,6 +11,9 @@ import 'services/webview_profile_manager.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Cap decoded image cache to prevent memory spikes from high-res (2K/4K) images.
+  PaintingBinding.instance.imageCache.maximumSize = 120;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 64 * 1024 * 1024;
   LibraryRepository.ensureInitialized();
 
   final profileManager = WebViewProfileManager();

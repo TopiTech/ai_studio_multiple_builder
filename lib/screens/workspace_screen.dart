@@ -31,6 +31,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   final TextEditingController _promptController = TextEditingController();
   final List<GlobalKey> _webviewKeys = List.generate(4, (_) => GlobalKey());
   bool _localFocusMode = false;
+  bool _hasMountedWebview = false;
 
   bool get _effectiveFocusMode =>
       widget.onToggleFocusMode != null ? widget.isFocusMode : _localFocusMode;
@@ -80,6 +81,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return ListenableBuilder(
       listenable: ctrl,
       builder: (context, _) {
+        if (ctrl.mode == WorkspaceMode.webview && !_hasMountedWebview) {
+          _hasMountedWebview = true;
+        }
         return Column(
           children: [
             if (!isFocusMode)
@@ -131,13 +135,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 ),
               ),
             Expanded(
-              child: ctrl.mode == WorkspaceMode.api
-                  ? ApiPaneGrid(
-                      controller: ctrl,
-                      promptController: _promptController,
-                      onInspectSession: _openSessionCompare,
-                    )
-                  : _buildWebviewArea(isCompactWidth, isFocusMode: isFocusMode),
+              child: IndexedStack(
+                index: ctrl.mode == WorkspaceMode.api ? 1 : 0,
+                children: [
+                  if (_hasMountedWebview)
+                    _buildWebviewArea(isCompactWidth, isFocusMode: isFocusMode)
+                  else
+                    const SizedBox.shrink(),
+                  ApiPaneGrid(
+                    controller: ctrl,
+                    promptController: _promptController,
+                    onInspectSession: _openSessionCompare,
+                  ),
+                ],
+              ),
             ),
             if (!isFocusMode) ...[
               GenerationSettingsBar(controller: ctrl),
@@ -679,7 +690,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
         label: const Text('ヘッドレス'),
         selected: ctrl.headlessMode,
-        onSelected: ctrl.isBroadcasting
+        onSelected: (ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning)
             ? null
             : (value) => runGuardedUiAction(
                 context,
@@ -713,27 +724,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               context,
               () => ctrl.setWebViewAccountMode(set.first),
               errorPrefix: 'アカウントモードの切替に失敗しました',
-            ),
-          )
-        : null;
-
-    final refreshAllButton = isAdvanced && ctrl.mode == WorkspaceMode.webview
-        ? Tooltip(
-            message: ctrl.isWebViewImageMode
-                ? '全画面を ${ctrl.selectedImageModelPreset.shortLabel} (画像生成) の初期画面へ移動'
-                : '全画面をテキストモードの初期画面へ移動',
-            child: OutlinedButton.icon(
-              onPressed: () => runGuardedUiAction(
-                context,
-                ctrl.openAllPanesToAiStudio,
-                errorPrefix: '画面の更新に失敗しました',
-              ),
-              icon: const Icon(Icons.open_in_browser, size: 15),
-              label: Text(ctrl.isWebViewImageMode ? '全画面 画像生成' : '全画面 テキスト'),
-              style: OutlinedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
             ),
           )
         : null;
@@ -779,7 +769,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             if (ctrl.mode == WorkspaceMode.webview) headlessChip,
             if (accountModeSelector != null) accountModeSelector,
             if (accountMenu != null) accountMenu,
-            if (refreshAllButton != null) refreshAllButton,
             if (compareButton != null) compareButton,
           ],
         ),
@@ -796,7 +785,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final acc2 = ctrl.settings.accountLabel(1);
 
     return PopupMenuButton<String>(
-      enabled: !ctrl.isBroadcasting,
+      enabled: !ctrl.isBroadcasting && !ctrl.isHeadlessAutoBatchRunning,
       tooltip: includePaneReset ? 'アカウント・画面操作' : 'アカウントログイン・ログアウト管理',
       onSelected: (value) {
         final Future<void> Function() action;
@@ -1231,7 +1220,178 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         Expanded(
           child: IndexedStack(index: focusedIndex, children: panes),
         ),
+        if (ctrl.isHeadlessActive && ctrl.isWebViewImageMode && !isFocusMode)
+          _buildHeadlessAutoBatchBar(ctrl),
       ],
+    );
+  }
+
+  /// Headless-only bar for continuously generating images with the same prompt
+  /// and reference images until a target count is reached.
+  Widget _buildHeadlessAutoBatchBar(WorkspaceController ctrl) {
+    final theme = Theme.of(context);
+    final running = ctrl.isHeadlessAutoBatchRunning;
+    final target = ctrl.headlessAutoBatchTargetCount;
+    final generated = ctrl.headlessAutoBatchGeneratedCount;
+    final round = ctrl.headlessAutoBatchRound;
+    final busyOther = ctrl.isBroadcasting;
+
+    return Container(
+      key: const ValueKey('headless_auto_batch_bar'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: running
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
+            : theme.colorScheme.surfaceContainerLow,
+        border: Border(
+          top: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            Icon(
+              Icons.repeat,
+              size: 16,
+              color: theme.colorScheme.primary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              'ヘッドレス連続生成',
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: '目標枚数を1減らす',
+              icon: const Icon(Icons.remove_circle_outline, size: 18),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: (running ||
+                      target <= WorkspaceController.minHeadlessAutoBatchTarget)
+                  ? null
+                  : () => ctrl.setHeadlessAutoBatchTargetCount(target - 1),
+            ),
+            PopupMenuButton<int>(
+              tooltip: '目標枚数を選択',
+              enabled: !running,
+              initialValue: target,
+              onSelected: ctrl.setHeadlessAutoBatchTargetCount,
+              itemBuilder: (context) => [
+                for (final preset
+                    in WorkspaceController.headlessAutoBatchPresets)
+                  PopupMenuItem<int>(
+                    value: preset,
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 20,
+                          child: target == preset
+                              ? Icon(
+                                  Icons.check,
+                                  size: 16,
+                                  color: theme.colorScheme.primary,
+                                )
+                              : null,
+                        ),
+                        Text('$preset 枚'),
+                      ],
+                    ),
+                  ),
+              ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: theme.colorScheme.outlineVariant,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '目標 $target枚',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Icon(Icons.arrow_drop_down, size: 16),
+                  ],
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: '目標枚数を1増やす',
+              icon: const Icon(Icons.add_circle_outline, size: 18),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: (running ||
+                      target >= WorkspaceController.maxHeadlessAutoBatchTarget)
+                  ? null
+                  : () => ctrl.setHeadlessAutoBatchTargetCount(target + 1),
+            ),
+            const SizedBox(width: 8),
+            if (running) ...[
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '$generated / $target枚 (周回$round)',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton.tonalIcon(
+                onPressed: ctrl.headlessAutoBatchStopRequested
+                    ? null
+                    : ctrl.stopHeadlessAutoBatch,
+                icon: const Icon(Icons.stop, size: 16),
+                label: Text(
+                  ctrl.headlessAutoBatchStopRequested ? '停止中...' : '停止',
+                ),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: theme.colorScheme.errorContainer,
+                  foregroundColor: theme.colorScheme.onErrorContainer,
+                ),
+              ),
+            ] else
+              FilledButton.icon(
+                onPressed: busyOther
+                    ? null
+                    : () => runGuardedUiAction(
+                        context,
+                        () => ctrl.startHeadlessAutoBatch(
+                          prompt: _promptController.text,
+                        ),
+                        errorPrefix: 'ヘッドレス自動生成の開始に失敗しました',
+                      ),
+                icon: const Icon(Icons.play_arrow, size: 16),
+                label: const Text('指定枚数まで自動生成'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1312,6 +1472,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ),
           ),
         ),
+        if (ctrl.isWebViewImageMode) _buildHeadlessAutoBatchBar(ctrl),
       ],
     );
   }

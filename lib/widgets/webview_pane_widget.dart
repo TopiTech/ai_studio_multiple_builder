@@ -370,6 +370,8 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 javaScriptEnabled: true,
                 domStorageEnabled: true,
                 databaseEnabled: true,
+                cacheEnabled: true,
+                transparentBackground: false,
                 thirdPartyCookiesEnabled: true,
                 supportMultipleWindows: false,
                 mediaPlaybackRequiresUserGesture: false,

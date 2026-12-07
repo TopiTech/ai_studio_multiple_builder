@@ -197,9 +197,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-      body: isCompactWorkspace
-          ? SafeArea(bottom: hideBottomNav, child: mainContent)
-          : mainContent,
+      body: SafeArea(
+        top: isCompactWorkspace,
+        bottom: isCompactWorkspace && hideBottomNav,
+        left: isCompactWorkspace,
+        right: isCompactWorkspace,
+        child: mainContent,
+      ),
       bottomNavigationBar: (isWide || hideBottomNav)
           ? null
           : NavigationBar(

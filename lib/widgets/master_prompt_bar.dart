@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -26,9 +28,38 @@ class MasterPromptBar extends StatefulWidget {
 }
 
 class _MasterPromptBarState extends State<MasterPromptBar> {
+  late final FocusNode _promptFocusNode;
   bool _autoSubmitWebview = true;
   bool _isPickingImages = false;
   bool _showCompactTargets = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _promptFocusNode = FocusNode(onKeyEvent: _handlePromptKeyEvent);
+  }
+
+  @override
+  void dispose() {
+    _promptFocusNode.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _handlePromptKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) return KeyEventResult.ignored;
+    if (!HardwareKeyboard.instance.isControlPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (!widget.controller.isBroadcasting &&
+        !widget.controller.isHeadlessAutoBatchRunning) {
+      unawaited(_send());
+    }
+    return KeyEventResult.handled;
+  }
 
   Future<void> _pickReferenceImages() async {
     if (_isPickingImages) return;
@@ -102,6 +133,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final isApi = ctrl.mode == WorkspaceMode.api;
     final isAdvanced = ctrl.isAdvancedMode;
     final isCompact = MediaQuery.sizeOf(context).width < 600;
+    final isBusy = ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning;
     final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
 
     final showTargetChips = ctrl.activePaneCount > 1;
@@ -196,7 +228,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                             child: Image(
                               image: SafeFileImage.thumbnail(
                                 File(item.filePath),
-                                cacheWidth: 256,
+                                cacheWidth: 160,
                               ),
                               width: 56,
                               height: 56,
@@ -298,6 +330,25 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         ],
                       ),
                     ),
+                  if (!isApi && !ctrl.isWebViewImageMode)
+                    Tooltip(
+                      message: '全画面をテキストモードの初期画面へリロード',
+                      child: FilledButton.tonalIcon(
+                        onPressed: isBusy
+                            ? null
+                            : () => runGuardedUiAction(
+                                context,
+                                ctrl.openAllPanesToAiStudio,
+                                errorPrefix: '画面の更新に失敗しました',
+                              ),
+                        icon: const Icon(Icons.restart_alt, size: 15),
+                        label: const Text('全画面 テキスト'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    ),
                   if (isAdvanced && !isApi) ...[
                     FilterChip(
                       label: const Text('自動送信'),
@@ -308,7 +359,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     ),
                     if (ctrl.isWebViewImageMode) ...[
                       OutlinedButton.icon(
-                        onPressed: ctrl.isBroadcasting
+                        onPressed: isBusy
                             ? null
                             : () => runGuardedUiAction(
                                 context,
@@ -331,7 +382,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         avatar: const Icon(Icons.timer_outlined, size: 15),
                         label: const Text('タイムラグ'),
                         selected: ctrl.settings.broadcastStaggerEnabled,
-                        onSelected: ctrl.isBroadcasting
+                        onSelected: isBusy
                             ? null
                             : (v) => runGuardedUiAction(
                                 context,
@@ -344,7 +395,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     ),
                     PopupMenuButton<int>(
                       tooltip: 'タイムラグ間隔を選択（選択すると自動で有効になります）',
-                      enabled: !ctrl.isBroadcasting,
+                      enabled: !isBusy,
                       initialValue: ctrl.settings.broadcastStaggerIntervalMs,
                       onSelected: (ms) => runGuardedUiAction(
                         context,
@@ -378,7 +429,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         descendantsAreFocusable: false,
                         child: IgnorePointer(
                           child: OutlinedButton(
-                            onPressed: ctrl.isBroadcasting ? null : () {},
+                            onPressed: isBusy ? null : () {},
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -483,6 +534,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                 Expanded(
                   child: TextField(
                     controller: widget.promptController,
+                    focusNode: _promptFocusNode,
                     minLines: 1,
                     maxLines: 3,
                     textInputAction: TextInputAction.newline,
@@ -492,14 +544,14 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       hintText: isApi
                           ? (isCompact
                                 ? 'プロンプトを入力...'
-                                : '選択ペインに並列生成するプロンプトを入力...')
+                                : '選択ペインに並列生成するプロンプトを入力... (Ctrl+Enterで送信)')
                           : (ctrl.isWebViewImageMode
                                 ? (isCompact
                                       ? '画像生成プロンプトを一斉送信...'
-                                      : 'AI Studio (画像生成) に一斉送信するプロンプトを入力...')
+                                      : 'AI Studio (画像生成) に一斉送信するプロンプトを入力... (Ctrl+Enterで送信)')
                                 : (isCompact
                                       ? 'プロンプトを一斉送信...'
-                                      : 'AI Studio (テキスト) に一斉送信するプロンプトを入力...')),
+                                      : 'AI Studio (テキスト) に一斉送信するプロンプトを入力... (Ctrl+Enterで送信)')),
                       isDense: true,
                       contentPadding: EdgeInsets.symmetric(
                         horizontal: isCompact ? 10 : 12,
@@ -516,8 +568,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                   IconButton.filled(
                     tooltip: isApi ? '選択画面に並列生成' : '選択画面へ一斉送信',
                     visualDensity: VisualDensity.compact,
-                    onPressed: ctrl.isBroadcasting ? null : _send,
-                    icon: ctrl.isBroadcasting
+                    onPressed: isBusy ? null : _send,
+                    icon: isBusy
                         ? const SizedBox(
                             width: 18,
                             height: 18,
@@ -529,16 +581,21 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                           ),
                   )
                 else
-                  FilledButton.icon(
-                    onPressed: ctrl.isBroadcasting ? null : _send,
-                    icon: ctrl.isBroadcasting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(isApi ? Icons.auto_awesome : Icons.send),
-                    label: Text(isApi ? '並列生成' : '一斉送信'),
+                  Tooltip(
+                    message: isApi
+                        ? '選択画面に並列生成 (Ctrl+Enter)'
+                        : '選択画面へ一斉送信 (Ctrl+Enter)',
+                    child: FilledButton.icon(
+                      onPressed: isBusy ? null : _send,
+                      icon: isBusy
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(isApi ? Icons.auto_awesome : Icons.send),
+                      label: Text(isApi ? '並列生成' : '一斉送信'),
+                    ),
                   ),
               ],
             ),

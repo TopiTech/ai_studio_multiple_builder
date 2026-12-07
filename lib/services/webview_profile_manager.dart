@@ -131,7 +131,11 @@ class WebViewProfileManager {
       );
       await Directory(userDataDir).create(recursive: true);
       return await WebViewEnvironment.create(
-        settings: WebViewEnvironmentSettings(userDataFolder: userDataDir),
+        settings: WebViewEnvironmentSettings(
+          userDataFolder: userDataDir,
+          additionalBrowserArguments:
+              '--disable-background-timer-throttling --disable-features=Translate',
+        ),
       );
     } catch (e) {
       _lastInitError = e.toString();

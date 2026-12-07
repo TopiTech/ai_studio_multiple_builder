@@ -425,7 +425,7 @@ class _SessionCard extends StatelessWidget {
                                 child: Image(
                                   image: SafeFileImage.thumbnail(
                                     File(img.filePath),
-                                    cacheWidth: 512,
+                                    cacheWidth: 320,
                                   ),
                                   fit: BoxFit.cover,
                                   errorBuilder: (_, _, _) => Container(

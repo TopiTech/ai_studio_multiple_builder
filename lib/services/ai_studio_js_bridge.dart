@@ -330,10 +330,63 @@ const report = {
   submitted: false,
   submitMethod: 'none',
   submitDetail: null,
+  rateLimited: false,
+  rateLimitText: null,
   error: null
 };
 
+function detectRateLimitBanner() {
+  const keywords = [
+    'too many requests',
+    'rate limit',
+    'quota exceeded',
+    'resource exhausted',
+    'resource_exhausted',
+    "you've reached your limit",
+    'reached your limit',
+    'try again later',
+    '429',
+    'access denied',
+    'permission denied',
+    '制限に達しました',
+    'リクエストが多すぎます',
+    'しばらくしてから',
+    '利用制限'
+  ];
+  const selectors = [
+    '[role="alert"]',
+    'mat-snack-bar-container',
+    '.mat-mdc-snack-bar-label',
+    '.error-message',
+    'ms-toast',
+    'ms-error-banner',
+    '.cdk-overlay-container [role="status"]'
+  ];
+  for (const s of selectors) {
+    try {
+      const nodes = document.querySelectorAll(s);
+      for (const node of nodes) {
+        if (!isVisible(node)) continue;
+        const txt = (node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!txt || txt.length > 400) continue;
+        const lower = txt.toLowerCase();
+        for (const kw of keywords) {
+          if (lower.includes(kw)) {
+            return txt;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 try {
+  const preRateLimit = detectRateLimitBanner();
+  if (preRateLimit) {
+    report.rateLimited = true;
+    report.rateLimitText = preRateLimit;
+  }
   // 1. 参照画像の注入 (input[type="file"] またはドロップ/ペースト)
   if (Array.isArray(payload.files) && payload.files.length > 0) {
     const dt = new DataTransfer();
@@ -525,6 +578,13 @@ try {
         report.submitDetail = '送信ボタンおよび入力欄が見つかりませんでした';
       }
     }
+    if (!report.rateLimited) {
+      const postRateLimit = detectRateLimitBanner();
+      if (postRateLimit) {
+        report.rateLimited = true;
+        report.rateLimitText = postRateLimit;
+      }
+    }
   }
 } catch (e) {
   report.error = String(e);
@@ -583,7 +643,7 @@ return JSON.stringify(report);
     const set = window.__aiStudioMultiCaptured;
     if (set.has(key)) return;
     set.add(key);
-    while (set.size > 500) {
+    while (set.size > 200) {
       const oldest = set.values().next().value;
       if (oldest === undefined) break;
       set.delete(oldest);
@@ -786,7 +846,28 @@ return JSON.stringify(report);
   if (!window.__aiStudioMultiObserverInstalled && document.body) {
     window.__aiStudioMultiObserverInstalled = true;
     let timer = null;
-    const observer = new MutationObserver(() => {
+    const isImageRelevantMutation = (mutations) => {
+      for (const m of mutations) {
+        if (m.type === 'attributes') {
+          if (m.target && m.target.tagName === 'IMG') return true;
+          continue;
+        }
+        if (m.addedNodes && m.addedNodes.length > 0) {
+          for (const node of m.addedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            const tag = node.tagName;
+            if (tag === 'IMG' || tag === 'MS-IMAGE-CHUNK' || tag === 'MS-CHAT-TURN') {
+              return true;
+            }
+            if (node.querySelector && node.querySelector('img')) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+    const observer = new MutationObserver((mutations) => {
       const currentCfg = window.__aiStudioMultiConfig;
       if (!currentCfg || !currentCfg.autoCaptureEnabled) {
         if (timer) {
@@ -795,6 +876,7 @@ return JSON.stringify(report);
         }
         return;
       }
+      if (!isImageRelevantMutation(mutations)) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
@@ -1387,5 +1469,118 @@ return await window.__aiStudioRunSettingsQueue;
       readyTimeoutMs: readyTimeoutMs,
     );
     return '(async function() {\n$body\n})();\n';
+  }
+
+  /// ペインの現在の生成状態（生成中・レートリミット/エラーバナー・表示画像数）を検査する
+  /// `callAsyncJavaScript` 用スクリプト本体を生成する。
+  static String buildPaneStatusCheckFunctionBody({
+    required SelectorConfig selectors,
+  }) {
+    final configJson = _encodeJsonForJs({
+      'generatedImageSelectors': selectors.generatedImageSelectors,
+      'minDim': selectors.minImageDimension,
+    });
+    return '''
+const cfg = $configJson;
+function isVisible(el) {
+  if (!el || !el.isConnected) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+const stopSelectors = [
+  'button[aria-label*="Stop" i]',
+  'button[aria-label*="停止"]',
+  'ms-stop-button',
+  'button.stop-button'
+];
+let isGenerating = false;
+for (const s of stopSelectors) {
+  try {
+    const nodes = document.querySelectorAll(s);
+    for (const node of nodes) {
+      if (isVisible(node)) {
+        isGenerating = true;
+        break;
+      }
+    }
+  } catch (_) {}
+  if (isGenerating) break;
+}
+
+const rateKeywords = [
+  'too many requests',
+  'rate limit',
+  'quota exceeded',
+  'resource exhausted',
+  'resource_exhausted',
+  "you've reached your limit",
+  'reached your limit',
+  'try again later',
+  '429',
+  'access denied',
+  'permission denied',
+  '制限に達しました',
+  'リクエストが多すぎます',
+  'しばらくしてから',
+  '利用制限'
+];
+const alertSelectors = [
+  '[role="alert"]',
+  'mat-snack-bar-container',
+  '.mat-mdc-snack-bar-label',
+  '.error-message',
+  'ms-toast',
+  'ms-error-banner',
+  '.cdk-overlay-container [role="status"]'
+];
+let rateLimited = false;
+let errorText = null;
+for (const s of alertSelectors) {
+  try {
+    const nodes = document.querySelectorAll(s);
+    for (const node of nodes) {
+      if (!isVisible(node)) continue;
+      const txt = (node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 400) continue;
+      const lower = txt.toLowerCase();
+      for (const kw of rateKeywords) {
+        if (lower.includes(kw)) {
+          rateLimited = true;
+          errorText = txt;
+          break;
+        }
+      }
+      if (rateLimited) break;
+      if (!errorText && (lower.includes('error') || lower.includes('failed') || lower.includes('失敗') || lower.includes('エラー'))) {
+        errorText = txt;
+      }
+    }
+  } catch (_) {}
+  if (rateLimited) break;
+}
+
+const imgs = new Set();
+for (const s of (cfg.generatedImageSelectors || [])) {
+  try {
+    document.querySelectorAll(s).forEach((el) => {
+      if (el && el.src && (el.naturalWidth || 0) >= cfg.minDim && (el.naturalHeight || 0) >= cfg.minDim) {
+        imgs.add(el.src);
+      }
+    });
+  } catch (_) {}
+}
+
+return JSON.stringify({
+  isGenerating,
+  rateLimited,
+  errorText,
+  imageCount: imgs.size
+});
+''';
   }
 }

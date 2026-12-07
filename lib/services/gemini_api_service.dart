@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -28,18 +30,31 @@ class GeminiImageGenerationResult {
 }
 
 class GeminiApiService {
-  GeminiApiService({http.Client? httpClient})
-    : _client = httpClient ?? http.Client(),
-      _ownsClient = httpClient == null;
+  GeminiApiService({
+    http.Client? httpClient,
+    int maxRetries = 3,
+    int baseRetryDelayMs = 1000,
+    Random? random,
+  }) : _client = httpClient ?? http.Client(),
+       _ownsClient = httpClient == null,
+       _maxRetries = maxRetries.clamp(0, 6),
+       _baseRetryDelayMs = baseRetryDelayMs.clamp(50, 30000),
+       _random = random ?? Random();
 
   final http.Client _client;
   final bool _ownsClient;
+  final int _maxRetries;
+  final int _baseRetryDelayMs;
+  final Random _random;
   bool _isDisposed = false;
+  DateTime? _rateLimitCooldownUntil;
   final Set<Timer> _activeTimers = {};
   final Set<void Function()> _cancelWaiters = {};
 
   static const int maxSingleReferenceBytes = 20 * 1024 * 1024;
   static const int maxTotalReferenceBytes = 50 * 1024 * 1024;
+  static const int _maxRetryDelayMs = 60000;
+  static const Set<int> _retryableStatusCodes = {429, 500, 502, 503, 504};
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
   static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K'};
@@ -120,6 +135,68 @@ class GeminiApiService {
     ];
   }
 
+  static int? parseRetryAfterMs(String? headerValue, {DateTime? now}) {
+    if (headerValue == null) return null;
+    final trimmed = headerValue.trim();
+    if (trimmed.isEmpty) return null;
+    final seconds = int.tryParse(trimmed);
+    if (seconds != null) {
+      if (seconds <= 0) return 0;
+      return (seconds * 1000).clamp(0, _maxRetryDelayMs);
+    }
+    try {
+      final retryAt = HttpDate.parse(trimmed);
+      final diffMs = retryAt.difference(now ?? DateTime.now()).inMilliseconds;
+      return diffMs <= 0 ? 0 : diffMs.clamp(0, _maxRetryDelayMs);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  int _computeRetryDelayMs({
+    required int attempt,
+    String? retryAfterHeader,
+  }) {
+    final retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+    final exponentialMs = (_baseRetryDelayMs * (1 << attempt)).clamp(
+      _baseRetryDelayMs,
+      _maxRetryDelayMs,
+    );
+    final jitterRange = max(1, (exponentialMs * 0.25).round());
+    final jitterMs = _random.nextInt(jitterRange);
+    final backoffWithJitter = (exponentialMs + jitterMs).clamp(
+      0,
+      _maxRetryDelayMs,
+    );
+    if (retryAfterMs != null && retryAfterMs > backoffWithJitter) {
+      return retryAfterMs;
+    }
+    return backoffWithJitter;
+  }
+
+  void _recordRateLimitCooldown(int delayMs) {
+    if (delayMs <= 0) return;
+    final candidate = DateTime.now().add(Duration(milliseconds: delayMs));
+    final current = _rateLimitCooldownUntil;
+    if (current == null || candidate.isAfter(current)) {
+      _rateLimitCooldownUntil = candidate;
+    }
+  }
+
+  Future<bool> _waitForSharedCooldownIfNeeded({
+    void Function(String status)? onStatusUpdate,
+  }) async {
+    final until = _rateLimitCooldownUntil;
+    if (until == null) return !_isDisposed;
+    final remainingMs = until.difference(DateTime.now()).inMilliseconds;
+    if (remainingMs <= 0) return !_isDisposed;
+    final clampedMs = remainingMs.clamp(0, _maxRetryDelayMs);
+    onStatusUpdate?.call(
+      'レート制限クールダウン中 (${(clampedMs / 1000).toStringAsFixed(1)}s)...',
+    );
+    return _delayCancellable(clampedMs);
+  }
+
   Future<GeminiImageGenerationResult> generateSingleImage({
     required int paneIndex,
     required String apiKey,
@@ -129,6 +206,7 @@ class GeminiApiService {
     required String aspectRatio,
     String? imageSize,
     String? thinkingLevel,
+    void Function(String status)? onStatusUpdate,
   }) async {
     return _generateSingleImageInternal(
       paneIndex: paneIndex,
@@ -139,6 +217,7 @@ class GeminiApiService {
       aspectRatio: aspectRatio,
       imageSize: imageSize,
       thinkingLevel: thinkingLevel,
+      onStatusUpdate: onStatusUpdate,
     );
   }
 
@@ -178,6 +257,7 @@ class GeminiApiService {
     String? imageSize,
     String? thinkingLevel,
     List<Map<String, dynamic>>? preEncodedReferenceParts,
+    void Function(String status)? onStatusUpdate,
   }) async {
     final stopwatch = Stopwatch()..start();
     if (_isDisposed) {
@@ -257,16 +337,132 @@ class GeminiApiService {
         },
       };
 
-      final response = await _client
-          .post(
-            uri,
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey.trim(),
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 120));
+      final encodedBody = jsonEncode(body);
+      final headers = {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey.trim(),
+      };
+
+      http.Response? response;
+      Object? lastTransportError;
+      for (var attempt = 0; attempt <= _maxRetries; attempt++) {
+        if (_isDisposed) {
+          stopwatch.stop();
+          return GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: stopwatch.elapsedMilliseconds,
+            errorMessage: '処理がキャンセルされました。',
+          );
+        }
+
+        final cooldownOk = await _waitForSharedCooldownIfNeeded(
+          onStatusUpdate: onStatusUpdate,
+        );
+        if (!cooldownOk || _isDisposed) {
+          stopwatch.stop();
+          return GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: stopwatch.elapsedMilliseconds,
+            errorMessage: '処理がキャンセルされました。',
+          );
+        }
+
+        if (attempt > 0) {
+          onStatusUpdate?.call('リトライ送信中 ($attempt/$_maxRetries)...');
+        }
+
+        try {
+          response = await _client
+              .post(uri, headers: headers, body: encodedBody)
+              .timeout(const Duration(seconds: 120));
+          lastTransportError = null;
+        } on TimeoutException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries && !_isDisposed) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            onStatusUpdate?.call(
+              'タイムアウト: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+            );
+            final ok = await _delayCancellable(delayMs);
+            if (!ok) {
+              stopwatch.stop();
+              return GeminiImageGenerationResult(
+                paneIndex: paneIndex,
+                durationMs: stopwatch.elapsedMilliseconds,
+                errorMessage: '処理がキャンセルされました。',
+              );
+            }
+            continue;
+          }
+          rethrow;
+        } on http.ClientException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries && !_isDisposed) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            onStatusUpdate?.call(
+              '通信エラー: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+            );
+            final ok = await _delayCancellable(delayMs);
+            if (!ok) {
+              stopwatch.stop();
+              return GeminiImageGenerationResult(
+                paneIndex: paneIndex,
+                durationMs: stopwatch.elapsedMilliseconds,
+                errorMessage: '処理がキャンセルされました。',
+              );
+            }
+            continue;
+          }
+          rethrow;
+        }
+
+        if (_isDisposed) {
+          stopwatch.stop();
+          return GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: stopwatch.elapsedMilliseconds,
+            errorMessage: '処理がキャンセルされました。',
+          );
+        }
+
+        if (_retryableStatusCodes.contains(response.statusCode)) {
+          final delayMs = _computeRetryDelayMs(
+            attempt: attempt,
+            retryAfterHeader: response.headers['retry-after'],
+          );
+          if (response.statusCode == 429) {
+            _recordRateLimitCooldown(delayMs);
+          }
+          if (attempt < _maxRetries) {
+            final reason = response.statusCode == 429
+                ? 'レート制限(429)'
+                : 'サーバー混雑(${response.statusCode})';
+            onStatusUpdate?.call(
+              '$reason: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+            );
+            final ok = await _delayCancellable(delayMs);
+            if (!ok) {
+              stopwatch.stop();
+              return GeminiImageGenerationResult(
+                paneIndex: paneIndex,
+                durationMs: stopwatch.elapsedMilliseconds,
+                errorMessage: '処理がキャンセルされました。',
+              );
+            }
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (response == null) {
+        stopwatch.stop();
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage: '通信エラー: ${lastTransportError ?? '不明なエラー'}',
+        );
+      }
 
       stopwatch.stop();
       if (_isDisposed) {
@@ -287,10 +483,15 @@ class GeminiApiService {
         final apiMsg = (errorObj is Map ? errorObj['message'] : null)
                 ?.toString() ??
             'HTTP ${response.statusCode}';
+        final prefix = switch (response.statusCode) {
+          429 => 'レート制限 (429)',
+          401 || 403 => 'アクセス制限/権限エラー (${response.statusCode})',
+          _ => 'API エラー (${response.statusCode})',
+        };
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
-          errorMessage: 'API エラー (${response.statusCode}): $apiMsg',
+          errorMessage: '$prefix: $apiMsg',
         );
       }
 
@@ -423,6 +624,7 @@ class GeminiApiService {
     String? thinkingLevel,
     int staggerIntervalMs = 0,
     void Function(int paneIndex)? onPaneStarted,
+    void Function(int paneIndex, String status)? onPaneStatusUpdate,
     FutureOr<void> Function(GeminiImageGenerationResult result)? onPaneCompleted,
   }) async {
     if (_isDisposed) {
@@ -516,6 +718,9 @@ class GeminiApiService {
           imageSize: imageSize,
           thinkingLevel: thinkingLevel,
           preEncodedReferenceParts: preEncodedReferenceParts,
+          onStatusUpdate: onPaneStatusUpdate == null
+              ? null
+              : (status) => onPaneStatusUpdate(paneIndex, status),
         );
         await onPaneCompleted?.call(result);
         return result;
