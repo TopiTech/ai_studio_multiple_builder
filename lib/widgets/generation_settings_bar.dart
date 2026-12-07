@@ -7,8 +7,9 @@ import 'ui_helpers.dart';
 /// One-touch image generation settings shared by every pane.
 ///
 /// In API mode this changes the model, resolution, thinking level and aspect
-/// ratio for all parallel requests. In WebView image mode the model picker
-/// re-points every AI Studio pane at the selected model URL.
+/// ratio for all parallel requests. In WebView image mode it changes the model
+/// URL and syncs resolution, thinking level and aspect ratio into every AI
+/// Studio pane's Run Settings panel.
 class GenerationSettingsBar extends StatelessWidget {
   const GenerationSettingsBar({super.key, required this.controller});
 
@@ -27,7 +28,8 @@ class GenerationSettingsBar extends StatelessWidget {
         final settings = controller.settings;
         final preset = controller.selectedImageModelPreset;
         final isCompact = MediaQuery.sizeOf(context).width < 600;
-        final enabled = !controller.isBroadcasting;
+        final isSyncing = controller.isSyncingWebviewSettings;
+        final enabled = !controller.isBroadcasting && !isSyncing;
         final aspectRatio =
             AppSettings.supportedAspectRatios.contains(settings.aspectRatio)
             ? settings.aspectRatio
@@ -48,62 +50,76 @@ class GenerationSettingsBar extends StatelessWidget {
               errorPrefix: 'モデルの変更に失敗しました',
             ),
           ),
-          if (isApi) ...[
-            _SettingMenuButton<ImageResolution>(
-              icon: Icons.photo_size_select_large,
+          _SettingMenuButton<ImageResolution>(
+            icon: Icons.photo_size_select_large,
+            label:
+                '解像度 ${preset.normalizeResolution(settings.imageResolution).label}',
+            tooltip: isWebImage
+                ? '全画面の AI Studio 解像度を一括変更'
+                : '全画面の生成解像度を一括変更',
+            enabled: enabled,
+            values: preset.supportedResolutions,
+            selected: preset.normalizeResolution(settings.imageResolution),
+            labelFor: (value) => value.label,
+            onSelected: (value) => runGuardedUiAction(
+              context,
+              () => controller.setImageResolution(value),
+              errorPrefix: '解像度の変更に失敗しました',
+            ),
+          ),
+          if (preset.supportsThinking)
+            _SettingMenuButton<ThinkingLevel>(
+              icon: Icons.psychology_outlined,
               label:
-                  '解像度 ${preset.normalizeResolution(settings.imageResolution).label}',
-              tooltip: '全画面の生成解像度を一括変更',
+                  '思考 ${preset.normalizeThinkingLevel(settings.thinkingLevel).label}',
+              tooltip: isWebImage
+                  ? '全画面の AI Studio 思考強度を一括変更'
+                  : '全画面の思考強度を一括変更',
               enabled: enabled,
-              values: preset.supportedResolutions,
-              selected: preset.normalizeResolution(settings.imageResolution),
+              values: preset.supportedThinkingLevels,
+              selected: preset.normalizeThinkingLevel(settings.thinkingLevel),
               labelFor: (value) => value.label,
               onSelected: (value) => runGuardedUiAction(
                 context,
-                () => controller.setImageResolution(value),
-                errorPrefix: '解像度の変更に失敗しました',
+                () => controller.setThinkingLevel(value),
+                errorPrefix: '思考強度の変更に失敗しました',
               ),
+            )
+          else
+            _SettingBadge(
+              icon: Icons.psychology_outlined,
+              label: preset.supportedThinkingLevels.isEmpty
+                  ? '思考 非対応'
+                  : '思考 固定 (HIGH)',
             ),
-            if (preset.supportsThinking)
-              _SettingMenuButton<ThinkingLevel>(
-                icon: Icons.psychology_outlined,
-                label:
-                    '思考 ${preset.normalizeThinkingLevel(settings.thinkingLevel).label}',
-                tooltip: '全画面の思考強度を一括変更',
-                enabled: enabled,
-                values: preset.supportedThinkingLevels,
-                selected: preset.normalizeThinkingLevel(settings.thinkingLevel),
-                labelFor: (value) => value.label,
-                onSelected: (value) => runGuardedUiAction(
-                  context,
-                  () => controller.setThinkingLevel(value),
-                  errorPrefix: '思考強度の変更に失敗しました',
-                ),
-              )
-            else
-              _SettingBadge(
-                icon: Icons.psychology_outlined,
-                label: preset.supportedThinkingLevels.isEmpty
-                    ? '思考 非対応'
-                    : '思考 固定 (HIGH)',
-              ),
-            _SettingMenuButton<String>(
-              icon: Icons.aspect_ratio,
-              label: aspectRatio == 'auto' ? '比率 自動' : '比率 $aspectRatio',
-              tooltip: '全画面のアスペクト比を一括変更',
+          _SettingMenuButton<String>(
+            icon: Icons.aspect_ratio,
+            label: aspectRatio == 'auto' ? '比率 自動' : '比率 $aspectRatio',
+            tooltip: isWebImage
+                ? '全画面の AI Studio アスペクト比を一括変更'
+                : '全画面のアスペクト比を一括変更',
+            enabled: enabled,
+            values: AppSettings.supportedAspectRatios,
+            selected: aspectRatio,
+            labelFor: (value) => value == 'auto' ? '自動' : value,
+            onSelected: (value) => runGuardedUiAction(
+              context,
+              () => controller.setAspectRatio(value),
+              errorPrefix: 'アスペクト比の変更に失敗しました',
+            ),
+          ),
+          if (isWebImage)
+            _SyncActionButton(
+              isSyncing: isSyncing,
               enabled: enabled,
-              values: AppSettings.supportedAspectRatios,
-              selected: aspectRatio,
-              labelFor: (value) => value == 'auto' ? '自動' : value,
-              onSelected: (value) => runGuardedUiAction(
+              onPressed: () => runGuardedUiAction(
                 context,
-                () => controller.mutateSettings(
-                  (current) => current.copyWith(aspectRatio: value),
+                () => controller.applyRunSettingsToWebviews(
+                  actionLabel: '解像度・思考・比率',
                 ),
-                errorPrefix: 'アスペクト比の変更に失敗しました',
+                errorPrefix: 'WebView 設定の同期に失敗しました',
               ),
             ),
-          ],
           if (controller.isHeadlessActive)
             const _SettingBadge(
               icon: Icons.layers_outlined,
@@ -227,6 +243,68 @@ class _SettingMenuButton<T> extends StatelessWidget {
                 Icons.arrow_drop_down,
                 size: 16,
                 color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SyncActionButton extends StatelessWidget {
+  const _SyncActionButton({
+    required this.isSyncing,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  final bool isSyncing;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: '現在選択中の解像度・思考・比率を全 WebView 画面へ再適用',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: enabled ? onPressed : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.8),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isSyncing)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                Icon(
+                  Icons.sync,
+                  size: 14,
+                  color: enabled
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.outline,
+                ),
+              const SizedBox(width: 5),
+              Text(
+                isSyncing ? '同期中...' : 'ページへ反映',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: enabled
+                      ? theme.colorScheme.onSurface
+                      : theme.colorScheme.outline,
+                ),
               ),
             ],
           ),

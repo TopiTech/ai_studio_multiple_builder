@@ -809,4 +809,521 @@ return JSON.stringify(report);
 })();
 ''';
   }
+
+  /// `callAsyncJavaScript` の `functionBody` として渡せる、
+  /// AI Studio の Run Settings パネル（解像度・思考強度・アスペクト比）を一括設定する
+  /// Trusted Types 準拠の DOM 操作スクリプトを生成する。
+  static String buildApplyRunSettingsFunctionBody({
+    required SelectorConfig selectors,
+    String? resolution,
+    String? thinkingLevel,
+    String? aspectRatio,
+    int readyTimeoutMs = 4000,
+  }) {
+    final payloadJson = _encodeJsonForJs({
+      'selectors': selectors.toJson(),
+      'resolution': resolution,
+      'thinkingLevel': thinkingLevel,
+      'aspectRatio': aspectRatio,
+      'readyTimeoutMs': readyTimeoutMs.clamp(500, 15000),
+    });
+
+    return '''
+const payload = $payloadJson;
+const sel = payload.selectors || {};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function norm(text) {
+  return String(text || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+}
+
+function isVisible(el) {
+  if (!el || !el.isConnected) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function getCleanText(el) {
+  if (!el) return '';
+  const parts = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const t = (node.nodeValue || '').trim();
+      if (t) parts.push(t);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = (node.tagName || '').toUpperCase();
+    if (tag === 'MAT-ICON' || tag === 'SVG' || tag === 'SCRIPT' || tag === 'STYLE') return;
+    const cls = typeof node.className === 'string' ? node.className : '';
+    if (cls.includes('material-icons') || cls.includes('material-symbols')) return;
+    for (const child of node.childNodes) {
+      walk(child);
+    }
+  };
+  walk(el);
+  return parts.join(' ').replace(/\\s+/g, ' ').trim();
+}
+
+function findFirstVisible(list, root = document) {
+  let fallback = null;
+  if (!Array.isArray(list)) return null;
+  for (const s of list) {
+    try {
+      const matches = root.querySelectorAll(s);
+      for (const el of matches) {
+        if (!fallback) fallback = el;
+        if (isVisible(el)) return el;
+      }
+    } catch (_) {}
+  }
+  return fallback;
+}
+
+function findVisibleControlRoot(panel) {
+  const roots = [];
+  if (panel && isVisible(panel)) roots.push(panel);
+  return roots[0] || null;
+}
+
+function countSettingsControls(root) {
+  if (!root) return 0;
+  try {
+    return root.querySelectorAll(
+      'mat-select, [role="combobox"], mat-button-toggle-group, [role="radiogroup"], select'
+    ).length;
+  } catch (_) {
+    return 0;
+  }
+}
+
+async function ensurePanelOpen() {
+  let panel = findFirstVisible(sel.runSettingsPanelSelectors || ['ms-run-settings']);
+  if (panel && isVisible(panel)) {
+    if (countSettingsControls(panel) > 0) {
+      return { panel, openedByScript: false };
+    }
+    // パネル自体は表示されているが Angular がまだ中身を描画中の場合、トグルせず描画完了を待つ
+    const renderWaitDeadline = Date.now() + Math.min(payload.readyTimeoutMs || 4000, 2000);
+    while (Date.now() < renderWaitDeadline) {
+      await sleep(120);
+      panel = findFirstVisible(sel.runSettingsPanelSelectors || ['ms-run-settings']);
+      if (panel && isVisible(panel) && countSettingsControls(panel) > 0) {
+        return { panel, openedByScript: false };
+      }
+    }
+    return { panel: isVisible(panel) ? panel : null, openedByScript: false };
+  }
+
+  const toggleBtn = findFirstVisible(sel.runSettingsToggleSelectors || []);
+  if (!toggleBtn) {
+    return { panel: null, openedByScript: false };
+  }
+  const alreadyExpanded =
+    toggleBtn.getAttribute('aria-expanded') === 'true' ||
+    toggleBtn.getAttribute('aria-pressed') === 'true';
+
+  if (!alreadyExpanded) {
+    try {
+      toggleBtn.click();
+    } catch (_) {
+      return { panel: null, openedByScript: false };
+    }
+  }
+
+  const deadline = Date.now() + (payload.readyTimeoutMs || 4000);
+  while (Date.now() < deadline) {
+    await sleep(120);
+    panel = findFirstVisible(sel.runSettingsPanelSelectors || ['ms-run-settings']);
+    if (panel && isVisible(panel) && countSettingsControls(panel) > 0) {
+      return { panel, openedByScript: !alreadyExpanded };
+    }
+  }
+  return { panel: isVisible(panel) ? panel : null, openedByScript: !alreadyExpanded };
+}
+
+async function restorePanelClosed(openedByScript) {
+  if (!openedByScript) return;
+  const toggleBtn = findFirstVisible(sel.runSettingsToggleSelectors || []);
+  if (!toggleBtn) return;
+  try {
+    toggleBtn.click();
+    await sleep(120);
+  } catch (_) {}
+}
+
+function buildAliases(kind, value) {
+  const v = norm(value);
+  if (kind === 'resolution') {
+    if (v === '1k') return ['1k', '1024'];
+    if (v === '2k') return ['2k', '2048'];
+    if (v === '4k') return ['4k', '4096'];
+    return [v];
+  }
+  if (kind === 'thinking') {
+    if (v === 'minimal') return ['minimal', '最小', 'min', 'lowest', 'low', '低'];
+    if (v === 'medium') return ['medium', '標準', '中', 'balanced', 'moderate'];
+    if (v === 'high') return ['high', '高', '最高精度', '最高'];
+    return [v];
+  }
+  if (kind === 'aspectRatio') {
+    if (v === 'auto') return ['auto', '自動', 'default', 'デフォルト'];
+    if (v === '1:1') return ['1:1', 'square', '正方形'];
+    return [v];
+  }
+  return [v];
+}
+
+function matchScore(candidateText, aliases) {
+  const t = norm(candidateText);
+  if (!t) return 0;
+  for (let i = 0; i < aliases.length; i++) {
+    const a = norm(aliases[i]);
+    if (!a) continue;
+    const priority = aliases.length - i;
+    if (t === a) return 1000 + priority;
+    const escaped = a.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\\$&');
+    const boundaryRe = new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:\$|[^a-z0-9:])', 'i');
+    if (boundaryRe.test(t)) return 500 + priority;
+    if (t.includes(a)) return 100 + priority;
+  }
+  return 0;
+}
+
+function isSettingControlElement(el) {
+  if (!el || !el.tagName) return false;
+  const tag = el.tagName.toUpperCase();
+  const role = norm(el.getAttribute('role'));
+  return (
+    tag === 'MAT-SELECT' ||
+    tag === 'SELECT' ||
+    tag === 'MAT-BUTTON-TOGGLE-GROUP' ||
+    role === 'combobox' ||
+    role === 'radiogroup'
+  );
+}
+
+function findControlBySelectors(panel, selectors) {
+  if (!Array.isArray(selectors) || selectors.length === 0) return null;
+  for (const s of selectors) {
+    try {
+      const scopes = panel ? [panel, document] : [document];
+      for (const scope of scopes) {
+        const matches = scope.querySelectorAll(s);
+        for (const el of matches) {
+          if (isVisible(el)) return el;
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+function extractControlsFromContainer(container) {
+  if (!container) return [];
+  const raw = container.querySelectorAll(
+    'mat-select, [role="combobox"], mat-button-toggle-group, [role="radiogroup"], select'
+  );
+  return Array.from(raw).filter((el) => isVisible(el));
+}
+
+function findControlByLabel(panel, labelKeywords) {
+  if (!panel) return null;
+  const labelCandidates = [];
+  const nodes = panel.querySelectorAll('label, span, p, div, h3, h4, strong');
+  for (const node of nodes) {
+    if (!isVisible(node)) continue;
+    if (node.closest && node.closest('mat-select, [role="combobox"], mat-button-toggle-group, [role="radiogroup"], select, .cdk-overlay-pane')) {
+      continue;
+    }
+    const text = norm(getCleanText(node));
+    if (!text || text.length > 60) continue;
+    let bestKwScore = 0;
+    for (let i = 0; i < labelKeywords.length; i++) {
+      const kw = norm(labelKeywords[i]);
+      if (text === kw) {
+        bestKwScore = Math.max(bestKwScore, 1000 - i);
+      } else if (text.includes(kw)) {
+        bestKwScore = Math.max(bestKwScore, 500 - i);
+      }
+    }
+    if (bestKwScore > 0) {
+      labelCandidates.push({ node, score: bestKwScore });
+    }
+  }
+  labelCandidates.sort((a, b) => b.score - a.score);
+
+  for (const cand of labelCandidates) {
+    let cur = cand.node;
+    for (let depth = 0; depth < 5 && cur && cur !== panel; depth++) {
+      const controls = extractControlsFromContainer(cur);
+      if (controls.length === 1) {
+        return controls[0];
+      }
+      if (controls.length > 1 && depth <= 2) {
+        return controls[0];
+      }
+      cur = cur.parentElement;
+    }
+  }
+
+  // フォールバック: aria-label 属性を持つコントロールを直接探す
+  const allControls = extractControlsFromContainer(panel);
+  for (const ctrl of allControls) {
+    const aria = norm(ctrl.getAttribute('aria-label') || ctrl.getAttribute('placeholder'));
+    if (!aria) continue;
+    for (const kw of labelKeywords) {
+      if (aria.includes(norm(kw))) return ctrl;
+    }
+  }
+  return null;
+}
+
+function readComboValueText(ctrl) {
+  const valueEl =
+    ctrl.querySelector('.mat-mdc-select-value-text, .mat-select-value-text, .mat-mdc-select-min-line') ||
+    ctrl;
+  return getCleanText(valueEl);
+}
+
+function collectOverlayOptions() {
+  const containers = document.querySelectorAll('.cdk-overlay-pane, [role="listbox"]');
+  const results = [];
+  const seen = new Set();
+  for (const box of containers) {
+    if (!isVisible(box)) continue;
+    const opts = box.querySelectorAll('mat-option, [role="option"]');
+    for (const opt of opts) {
+      if (!seen.has(opt) && isVisible(opt)) {
+        seen.add(opt);
+        results.push(opt);
+      }
+    }
+  }
+  return results;
+}
+
+async function dismissOverlay() {
+  try {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    const backdrop = document.querySelector('.cdk-overlay-backdrop');
+    if (backdrop && isVisible(backdrop)) backdrop.click();
+  } catch (_) {}
+  await sleep(100);
+}
+
+async function applyToControl(ctrl, aliases) {
+  if (!ctrl) return { status: 'not_found' };
+
+  const tag = (ctrl.tagName || '').toUpperCase();
+  const role = norm(ctrl.getAttribute('role'));
+
+  // 1. ネイティブ <select>
+  if (tag === 'SELECT') {
+    const curOpt = ctrl.options && ctrl.selectedIndex >= 0 ? ctrl.options[ctrl.selectedIndex] : null;
+    if (curOpt && matchScore(curOpt.textContent + ' ' + curOpt.value, aliases) > 0) {
+      return { status: 'already_set', current: (curOpt.textContent || '').trim() };
+    }
+    let bestOpt = null;
+    let bestScore = 0;
+    for (const opt of Array.from(ctrl.options || [])) {
+      const score = matchScore(opt.textContent + ' ' + opt.value, aliases);
+      if (score > bestScore) {
+        bestScore = score;
+        bestOpt = opt;
+      }
+    }
+    if (!bestOpt) return { status: 'option_not_found' };
+    ctrl.value = bestOpt.value;
+    ctrl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    ctrl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    return { status: 'applied', selected: (bestOpt.textContent || '').trim() };
+  }
+
+  // 2. トグルグループ / ラジオグループ
+  if (tag === 'MAT-BUTTON-TOGGLE-GROUP' || role === 'radiogroup') {
+    const rawItems = Array.from(
+      ctrl.querySelectorAll('mat-button-toggle, [role="radio"], button')
+    ).filter((el) => isVisible(el));
+    const items = rawItems.filter(
+      (el) => !(el.tagName.toUpperCase() === 'BUTTON' && el.closest('mat-button-toggle'))
+    );
+    let bestItem = null;
+    let bestScore = 0;
+    for (const item of items) {
+      const label = getCleanText(item) + ' ' + (item.getAttribute('aria-label') || '');
+      const score = matchScore(label, aliases);
+      if (score > bestScore) {
+        bestScore = score;
+        bestItem = item;
+      }
+    }
+    if (!bestItem) return { status: 'option_not_found' };
+    const toggleHost = bestItem.closest ? bestItem.closest('mat-button-toggle') : null;
+    const innerBtn = bestItem.querySelector('button');
+    const isChecked =
+      bestItem.classList.contains('mat-button-toggle-checked') ||
+      (toggleHost && toggleHost.classList.contains('mat-button-toggle-checked')) ||
+      bestItem.getAttribute('aria-checked') === 'true' ||
+      bestItem.getAttribute('aria-pressed') === 'true' ||
+      (innerBtn && innerBtn.getAttribute('aria-pressed') === 'true');
+    if (isChecked) {
+      return { status: 'already_set', current: getCleanText(bestItem) };
+    }
+    const clickTarget = innerBtn || bestItem;
+    clickTarget.click();
+    await sleep(120);
+    return { status: 'applied', selected: getCleanText(bestItem) };
+  }
+
+  // 3. mat-select / [role="combobox"]
+  if (tag === 'MAT-SELECT' || role === 'combobox' || isSettingControlElement(ctrl)) {
+    const curText = readComboValueText(ctrl);
+    if (matchScore(curText, aliases) >= 500) {
+      return { status: 'already_set', current: curText };
+    }
+
+    try {
+      ctrl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch (_) {}
+    ctrl.click();
+
+    let options = [];
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 1500) {
+      await sleep(80);
+      options = collectOverlayOptions();
+      if (options.length > 0) break;
+    }
+    if (options.length === 0) {
+      await dismissOverlay();
+      return { status: 'overlay_not_opened' };
+    }
+
+    let bestOpt = null;
+    let bestScore = 0;
+    for (const opt of options) {
+      const text = getCleanText(opt) + ' ' + (opt.getAttribute('aria-label') || '');
+      const score = matchScore(text, aliases);
+      if (score > bestScore) {
+        bestScore = score;
+        bestOpt = opt;
+      }
+    }
+    if (!bestOpt) {
+      await dismissOverlay();
+      return {
+        status: 'option_not_found',
+        available: options.map((o) => getCleanText(o)).slice(0, 12),
+      };
+    }
+
+    const selectedText = getCleanText(bestOpt);
+    bestOpt.click();
+    const closeStart = Date.now();
+    while (Date.now() - closeStart < 700) {
+      await sleep(60);
+      if (collectOverlayOptions().length === 0) break;
+    }
+    return { status: 'applied', selected: selectedText };
+  }
+
+  return { status: 'unsupported_control', tag };
+}
+
+const report = {
+  panelFound: false,
+  openedByScript: false,
+  results: {},
+  error: null
+};
+
+try {
+  const hasAnyTarget = Boolean(payload.resolution || payload.thinkingLevel || payload.aspectRatio);
+  if (!hasAnyTarget) {
+    return JSON.stringify(report);
+  }
+
+  const panelState = await ensurePanelOpen();
+  const panel = findVisibleControlRoot(panelState.panel);
+  report.panelFound = Boolean(panel);
+  report.openedByScript = Boolean(panelState.openedByScript);
+
+  if (!panel) {
+    report.error = 'Run Settings パネルが見つかりませんでした';
+    return JSON.stringify(report);
+  }
+
+  const tasks = [
+    {
+      key: 'resolution',
+      value: payload.resolution,
+      selectors: sel.resolutionControlSelectors,
+      labels: ['resolution', 'output resolution', 'image size', 'media resolution', '解像度', '出力解像度', 'メディア解像度', '画像サイズ'],
+      kind: 'resolution',
+    },
+    {
+      key: 'thinkingLevel',
+      value: payload.thinkingLevel,
+      selectors: sel.thinkingControlSelectors,
+      labels: ['thinking level', 'thinking', '思考レベル', '思考強度', '思考'],
+      kind: 'thinking',
+    },
+    {
+      key: 'aspectRatio',
+      value: payload.aspectRatio,
+      selectors: sel.aspectRatioControlSelectors,
+      labels: ['aspect ratio', 'アスペクト比', '縦横比', '比率'],
+      kind: 'aspectRatio',
+    },
+  ];
+
+  try {
+    for (const task of tasks) {
+      if (!task.value) {
+        report.results[task.key] = { status: 'skipped' };
+        continue;
+      }
+      const ctrl =
+        findControlBySelectors(panel, task.selectors) ||
+        findControlByLabel(panel, task.labels);
+      if (!ctrl) {
+        report.results[task.key] = { status: 'not_found' };
+        continue;
+      }
+      const aliases = buildAliases(task.kind, task.value);
+      report.results[task.key] = await applyToControl(ctrl, aliases);
+    }
+  } finally {
+    await restorePanelClosed(panelState.openedByScript);
+  }
+} catch (e) {
+  report.error = String(e);
+}
+
+return JSON.stringify(report);
+''';
+  }
+
+  static String buildApplyRunSettingsScript({
+    required SelectorConfig selectors,
+    String? resolution,
+    String? thinkingLevel,
+    String? aspectRatio,
+    int readyTimeoutMs = 4000,
+  }) {
+    final body = buildApplyRunSettingsFunctionBody(
+      selectors: selectors,
+      resolution: resolution,
+      thinkingLevel: thinkingLevel,
+      aspectRatio: aspectRatio,
+      readyTimeoutMs: readyTimeoutMs,
+    );
+    return '(async function() {\n$body\n})();\n';
+  }
 }

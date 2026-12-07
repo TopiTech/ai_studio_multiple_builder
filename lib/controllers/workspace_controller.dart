@@ -224,6 +224,12 @@ class WorkspaceController extends ChangeNotifier {
   bool _isBroadcasting = false;
   bool get isBroadcasting => _isBroadcasting;
 
+  bool _isSyncingWebviewSettings = false;
+  bool get isSyncingWebviewSettings => _isSyncingWebviewSettings;
+
+  final List<int> _webviewSettingsSyncSeq = List.filled(4, 0);
+  int _webviewSettingsBatchSeq = 0;
+
   String? _activeWebviewSessionId;
   String? get activeWebviewSessionId => _activeWebviewSessionId;
   Future<String>? _pendingWebviewSessionFuture;
@@ -1374,27 +1380,253 @@ class WorkspaceController extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
-  Future<void> setImageResolution(ImageResolution resolution) {
-    return mutateSettings((current) {
+  Future<void> setImageResolution(ImageResolution resolution) async {
+    await mutateSettings((current) {
       final preset = GeminiImageModelPreset.findByModelId(
-        current.effectiveApiModelId,
+        isWebViewImageMode ? selectedImageModelId : current.effectiveApiModelId,
       );
       return current.copyWith(
         imageResolution:
             preset?.normalizeResolution(resolution) ?? resolution,
       );
     });
+    if (_isDisposed || !isWebViewImageMode) return;
+    final effective = selectedImageModelPreset.normalizeResolution(
+      _settings.imageResolution,
+    );
+    await applyRunSettingsToWebviews(actionLabel: '解像度 (${effective.label})');
   }
 
-  Future<void> setThinkingLevel(ThinkingLevel level) {
-    return mutateSettings((current) {
+  Future<void> setThinkingLevel(ThinkingLevel level) async {
+    await mutateSettings((current) {
       final preset = GeminiImageModelPreset.findByModelId(
-        current.effectiveApiModelId,
+        isWebViewImageMode ? selectedImageModelId : current.effectiveApiModelId,
       );
       return current.copyWith(
         thinkingLevel: preset?.normalizeThinkingLevel(level) ?? level,
       );
     });
+    if (_isDisposed || !isWebViewImageMode) return;
+    final effective = selectedImageModelPreset.normalizeThinkingLevel(
+      _settings.thinkingLevel,
+    );
+    await applyRunSettingsToWebviews(actionLabel: '思考強度 (${effective.label})');
+  }
+
+  Future<void> setAspectRatio(String aspectRatio) async {
+    final normalized = AppSettings.normalizeAspectRatio(aspectRatio);
+    await mutateSettings((current) => current.copyWith(aspectRatio: normalized));
+    if (_isDisposed || !isWebViewImageMode) return;
+    final label = normalized == 'auto' ? '自動' : normalized;
+    await applyRunSettingsToWebviews(actionLabel: 'アスペクト比 ($label)');
+  }
+
+  Future<void> onWebPaneLoadCompleted(int paneIndex) async {
+    if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
+    if (!isWebViewImageMode) return;
+    final controller = _webControllers[paneIndex];
+    if (controller == null) return;
+    final rejection = await _checkPaneOriginRejection(paneIndex, controller);
+    if (_isDisposed || rejection != null) return;
+    // Angular の初期描画完了を少し待ってから現在の UI 設定を復元する
+    final shouldProceed = await _delayCancellable(700);
+    if (!shouldProceed || _isDisposed || !isWebViewImageMode) return;
+    if (!identical(_webControllers[paneIndex], controller)) return;
+    await applyRunSettingsToPane(paneIndex, silent: true);
+  }
+
+  Map<String, dynamic>? _parseJsReport(dynamic rawValue) {
+    if (rawValue is Map) {
+      return Map<String, dynamic>.from(rawValue);
+    }
+    if (rawValue is String && rawValue.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawValue);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<bool> applyRunSettingsToPane(
+    int paneIndex, {
+    bool silent = false,
+  }) async {
+    if (_isDisposed || !_isValidPaneIndex(paneIndex) || !isWebViewImageMode) {
+      return false;
+    }
+    final controller = _webControllers[paneIndex];
+    if (controller == null) {
+      if (!silent) {
+        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+          lastStatusMessage: 'WebView 未初期化',
+        );
+        _safeNotifyListeners();
+      }
+      return false;
+    }
+    final rejection = await _checkPaneOriginRejection(paneIndex, controller);
+    if (_isDisposed) return false;
+    if (rejection != null) {
+      if (!silent) {
+        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+          lastStatusMessage: rejection,
+        );
+        _safeNotifyListeners();
+      }
+      return false;
+    }
+
+    final seq = ++_webviewSettingsSyncSeq[paneIndex];
+    final preset = selectedImageModelPreset;
+    final resolutionValue = preset
+        .normalizeResolution(_settings.imageResolution)
+        .apiValue;
+    final thinkingValue = preset.thinkingApiValue(_settings.thinkingLevel);
+    final aspectRatioValue = AppSettings.normalizeAspectRatio(
+      _settings.aspectRatio,
+    );
+
+    try {
+      final functionBody = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
+        selectors: _settings.selectorConfig,
+        resolution: resolutionValue,
+        thinkingLevel: thinkingValue,
+        aspectRatio: aspectRatioValue,
+      );
+      final asyncResult = await controller
+          .callAsyncJavaScript(functionBody: functionBody)
+          .timeout(const Duration(seconds: 12));
+      if (_isDisposed ||
+          seq != _webviewSettingsSyncSeq[paneIndex] ||
+          !identical(_webControllers[paneIndex], controller)) {
+        return false;
+      }
+
+      if (asyncResult?.error != null) {
+        if (!silent) {
+          _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+            lastStatusMessage: '設定同期エラー: ${asyncResult!.error}',
+          );
+          _safeNotifyListeners();
+        }
+        return false;
+      }
+
+      final report = _parseJsReport(asyncResult?.value);
+      if (report == null) {
+        if (!silent) {
+          _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+            lastStatusMessage: '設定同期の結果を取得できませんでした',
+          );
+          _safeNotifyListeners();
+        }
+        return false;
+      }
+
+      if (report['error'] != null) {
+        if (!silent) {
+          _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+            lastStatusMessage: '設定同期エラー: ${report['error']}',
+          );
+          _safeNotifyListeners();
+        }
+        return false;
+      }
+
+      final resultsRaw = report['results'];
+      final results = resultsRaw is Map
+          ? Map<String, dynamic>.from(resultsRaw)
+          : <String, dynamic>{};
+
+      var appliedCount = 0;
+      var okCount = 0;
+      var failedCount = 0;
+      for (final entry in results.values) {
+        if (entry is! Map) continue;
+        final status = entry['status']?.toString() ?? '';
+        if (status == 'applied') {
+          appliedCount++;
+          okCount++;
+        } else if (status == 'already_set') {
+          okCount++;
+        } else if (status != 'skipped' && status.isNotEmpty) {
+          failedCount++;
+        }
+      }
+
+      final success = okCount > 0 && failedCount == 0;
+      if (!silent || appliedCount > 0) {
+        final msg = failedCount > 0
+            ? '設定一部未反映 (反映:$okCount / 未反映:$failedCount)'
+            : '設定同期OK';
+        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+          lastStatusMessage: msg,
+        );
+        _safeNotifyListeners();
+      }
+      return success;
+    } catch (e) {
+      if (_isDisposed || seq != _webviewSettingsSyncSeq[paneIndex]) {
+        return false;
+      }
+      if (!silent) {
+        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+          lastStatusMessage: '設定同期失敗: $e',
+        );
+        _safeNotifyListeners();
+      }
+      return false;
+    }
+  }
+
+  Future<void> applyRunSettingsToWebviews({
+    bool silent = false,
+    String? actionLabel,
+  }) async {
+    if (_isDisposed || !isWebViewImageMode) return;
+    final count = activePaneCount;
+    final readyPanes = <int>[];
+    for (var i = 0; i < count; i++) {
+      if (_webControllers[i] != null) {
+        readyPanes.add(i);
+      }
+    }
+    if (readyPanes.isEmpty) {
+      if (!silent && actionLabel != null) {
+        _lastGlobalNotice = '$actionLabel を保存しました（WebView 準備完了後に自動反映されます）。';
+        _safeNotifyListeners();
+      }
+      return;
+    }
+
+    final batchSeq = ++_webviewSettingsBatchSeq;
+    _isSyncingWebviewSettings = true;
+    _safeNotifyListeners();
+
+    var successCount = 0;
+    try {
+      final results = await Future.wait(
+        readyPanes.map((paneIndex) => applyRunSettingsToPane(paneIndex, silent: silent)),
+      );
+      for (final ok in results) {
+        if (ok) successCount++;
+      }
+    } finally {
+      if (!_isDisposed && batchSeq == _webviewSettingsBatchSeq) {
+        _isSyncingWebviewSettings = false;
+        if (!silent) {
+          final prefix = actionLabel != null ? '$actionLabel を' : 'WebView 設定を';
+          final unapplied = readyPanes.length - successCount;
+          _lastGlobalNotice = unapplied == 0
+              ? '$prefix全${readyPanes.length}画面へ反映しました。'
+              : '$prefix ${readyPanes.length}画面中 $successCount画面へ反映しました（未反映 $unapplied画面: ページ上の項目名を確認してください）。';
+        }
+        _safeNotifyListeners();
+      }
+    }
   }
 
   Future<void> setBroadcastStagger({

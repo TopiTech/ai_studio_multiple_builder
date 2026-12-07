@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -342,6 +344,9 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   url: url?.toString(),
                 );
                 await widget.controller.installObserverOnPane(widget.paneIndex);
+                unawaited(
+                  widget.controller.onWebPaneLoadCompleted(widget.paneIndex),
+                );
               },
               onReceivedError: (webController, request, error) {
                 if (!mounted ||

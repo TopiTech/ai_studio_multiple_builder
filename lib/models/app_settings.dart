@@ -218,7 +218,24 @@ class SelectorConfig {
     required this.generatedImageSelectors,
     required this.minImageDimension,
     required this.submitDelayMs,
+    this.runSettingsPanelSelectors = defaultRunSettingsPanelSelectors,
+    this.runSettingsToggleSelectors = defaultRunSettingsToggleSelectors,
+    this.resolutionControlSelectors = const [],
+    this.thinkingControlSelectors = const [],
+    this.aspectRatioControlSelectors = const [],
   });
+
+  static const List<String> defaultRunSettingsPanelSelectors = [
+    'ms-run-settings',
+    '[class*="run-settings" i]',
+  ];
+
+  static const List<String> defaultRunSettingsToggleSelectors = [
+    'button[aria-label*="Run settings" i]',
+    'button[aria-label*="実行設定"]',
+    'button[mattooltip*="Run settings" i]',
+    'button[title*="Run settings" i]',
+  ];
 
   final List<String> promptInputSelectors;
   final List<String> submitButtonSelectors;
@@ -227,6 +244,11 @@ class SelectorConfig {
   final List<String> generatedImageSelectors;
   final int minImageDimension;
   final int submitDelayMs;
+  final List<String> runSettingsPanelSelectors;
+  final List<String> runSettingsToggleSelectors;
+  final List<String> resolutionControlSelectors;
+  final List<String> thinkingControlSelectors;
+  final List<String> aspectRatioControlSelectors;
 
   static const SelectorConfig defaults = SelectorConfig(
     promptInputSelectors: [
@@ -269,6 +291,11 @@ class SelectorConfig {
     ],
     minImageDimension: 200,
     submitDelayMs: 650,
+    runSettingsPanelSelectors: defaultRunSettingsPanelSelectors,
+    runSettingsToggleSelectors: defaultRunSettingsToggleSelectors,
+    resolutionControlSelectors: [],
+    thinkingControlSelectors: [],
+    aspectRatioControlSelectors: [],
   );
 
   Map<String, dynamic> toJson() => {
@@ -279,12 +306,21 @@ class SelectorConfig {
     'generatedImageSelectors': generatedImageSelectors,
     'minImageDimension': minImageDimension,
     'submitDelayMs': submitDelayMs,
+    'runSettingsPanelSelectors': runSettingsPanelSelectors,
+    'runSettingsToggleSelectors': runSettingsToggleSelectors,
+    'resolutionControlSelectors': resolutionControlSelectors,
+    'thinkingControlSelectors': thinkingControlSelectors,
+    'aspectRatioControlSelectors': aspectRatioControlSelectors,
   };
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 
   factory SelectorConfig.fromJson(Map<String, dynamic> json) {
-    List<String> parseList(String key, List<String> fallback) {
+    List<String> parseList(
+      String key,
+      List<String> fallback, {
+      bool allowEmpty = false,
+    }) {
       final raw = json[key];
       if (raw is List) {
         final items = raw
@@ -292,7 +328,7 @@ class SelectorConfig {
             .map((e) => e.trim())
             .where((e) => e.isNotEmpty)
             .toList();
-        if (items.isNotEmpty) return items;
+        if (items.isNotEmpty || allowEmpty) return items;
       }
       return fallback;
     }
@@ -338,6 +374,29 @@ class SelectorConfig {
         100,
         5000,
       ),
+      runSettingsPanelSelectors: parseList(
+        'runSettingsPanelSelectors',
+        defaults.runSettingsPanelSelectors,
+      ),
+      runSettingsToggleSelectors: parseList(
+        'runSettingsToggleSelectors',
+        defaults.runSettingsToggleSelectors,
+      ),
+      resolutionControlSelectors: parseList(
+        'resolutionControlSelectors',
+        defaults.resolutionControlSelectors,
+        allowEmpty: true,
+      ),
+      thinkingControlSelectors: parseList(
+        'thinkingControlSelectors',
+        defaults.thinkingControlSelectors,
+        allowEmpty: true,
+      ),
+      aspectRatioControlSelectors: parseList(
+        'aspectRatioControlSelectors',
+        defaults.aspectRatioControlSelectors,
+        allowEmpty: true,
+      ),
     );
   }
 
@@ -357,6 +416,11 @@ class SelectorConfig {
     'generatedImageSelectors',
     'minImageDimension',
     'submitDelayMs',
+    'runSettingsPanelSelectors',
+    'runSettingsToggleSelectors',
+    'resolutionControlSelectors',
+    'thinkingControlSelectors',
+    'aspectRatioControlSelectors',
   };
 
   static SelectorConfig tryParseStrictJson(String raw) {
@@ -370,8 +434,13 @@ class SelectorConfig {
       }
     }
 
-    List<String> requireStringList(String key) {
+    List<String> requireStringList(
+      String key, {
+      List<String>? defaultIfAbsent,
+      bool allowEmpty = false,
+    }) {
       if (!decoded.containsKey(key)) {
+        if (defaultIfAbsent != null) return defaultIfAbsent;
         throw FormatException('必須キー "$key" が不足しています。');
       }
       final value = decoded[key];
@@ -385,7 +454,7 @@ class SelectorConfig {
         }
         items.add(item.trim());
       }
-      if (items.isEmpty) {
+      if (items.isEmpty && !allowEmpty) {
         throw FormatException('"$key" は1つ以上のセレクタを指定してください。');
       }
       return items;
@@ -414,6 +483,29 @@ class SelectorConfig {
       generatedImageSelectors: requireStringList('generatedImageSelectors'),
       minImageDimension: requireIntInRange('minImageDimension', 32, 4096),
       submitDelayMs: requireIntInRange('submitDelayMs', 100, 5000),
+      runSettingsPanelSelectors: requireStringList(
+        'runSettingsPanelSelectors',
+        defaultIfAbsent: defaults.runSettingsPanelSelectors,
+      ),
+      runSettingsToggleSelectors: requireStringList(
+        'runSettingsToggleSelectors',
+        defaultIfAbsent: defaults.runSettingsToggleSelectors,
+      ),
+      resolutionControlSelectors: requireStringList(
+        'resolutionControlSelectors',
+        defaultIfAbsent: defaults.resolutionControlSelectors,
+        allowEmpty: true,
+      ),
+      thinkingControlSelectors: requireStringList(
+        'thinkingControlSelectors',
+        defaultIfAbsent: defaults.thinkingControlSelectors,
+        allowEmpty: true,
+      ),
+      aspectRatioControlSelectors: requireStringList(
+        'aspectRatioControlSelectors',
+        defaultIfAbsent: defaults.aspectRatioControlSelectors,
+        allowEmpty: true,
+      ),
     );
   }
 
@@ -427,7 +519,24 @@ class SelectorConfig {
         listEquals(dropTargetSelectors, other.dropTargetSelectors) &&
         listEquals(generatedImageSelectors, other.generatedImageSelectors) &&
         minImageDimension == other.minImageDimension &&
-        submitDelayMs == other.submitDelayMs;
+        submitDelayMs == other.submitDelayMs &&
+        listEquals(
+          runSettingsPanelSelectors,
+          other.runSettingsPanelSelectors,
+        ) &&
+        listEquals(
+          runSettingsToggleSelectors,
+          other.runSettingsToggleSelectors,
+        ) &&
+        listEquals(
+          resolutionControlSelectors,
+          other.resolutionControlSelectors,
+        ) &&
+        listEquals(thinkingControlSelectors, other.thinkingControlSelectors) &&
+        listEquals(
+          aspectRatioControlSelectors,
+          other.aspectRatioControlSelectors,
+        );
   }
 
   @override
@@ -439,6 +548,11 @@ class SelectorConfig {
     Object.hashAll(generatedImageSelectors),
     minImageDimension,
     submitDelayMs,
+    Object.hashAll(runSettingsPanelSelectors),
+    Object.hashAll(runSettingsToggleSelectors),
+    Object.hashAll(resolutionControlSelectors),
+    Object.hashAll(thinkingControlSelectors),
+    Object.hashAll(aspectRatioControlSelectors),
   );
 }
 

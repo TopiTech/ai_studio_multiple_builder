@@ -4200,4 +4200,145 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   });
+
+  group('WebView run settings sync', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_sync_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('SelectorConfig.tryParseStrictJson accepts legacy JSON without runSettings keys', () {
+      final legacyJson = jsonEncode({
+        'promptInputSelectors': SelectorConfig.defaults.promptInputSelectors,
+        'submitButtonSelectors': SelectorConfig.defaults.submitButtonSelectors,
+        'fileInputSelectors': SelectorConfig.defaults.fileInputSelectors,
+        'dropTargetSelectors': SelectorConfig.defaults.dropTargetSelectors,
+        'generatedImageSelectors': SelectorConfig.defaults.generatedImageSelectors,
+        'minImageDimension': 200,
+        'submitDelayMs': 650,
+      });
+
+      final parsed = SelectorConfig.tryParseStrictJson(legacyJson);
+      expect(
+        parsed.runSettingsPanelSelectors,
+        SelectorConfig.defaultRunSettingsPanelSelectors,
+      );
+      expect(
+        parsed.runSettingsToggleSelectors,
+        SelectorConfig.defaultRunSettingsToggleSelectors,
+      );
+      expect(parsed.resolutionControlSelectors, isEmpty);
+
+      final roundTrip = SelectorConfig.tryParseStrictJson(
+        SelectorConfig.defaults.toPrettyJson(),
+      );
+      expect(roundTrip, SelectorConfig.defaults);
+    });
+
+    test('AiStudioJsBridge.buildApplyRunSettingsScript is Trusted-Types-safe and embeds options', () {
+      final script = AiStudioJsBridge.buildApplyRunSettingsScript(
+        selectors: SelectorConfig.defaults,
+        resolution: '2K',
+        thinkingLevel: 'high',
+        aspectRatio: '16:9',
+      );
+      expect(script, isNot(contains('innerHTML')));
+      expect(script, contains('"resolution":"2K"'));
+      expect(script, contains('"thinkingLevel":"high"'));
+      expect(script, contains('"aspectRatio":"16:9"'));
+      expect(script, contains('ms-run-settings'));
+      expect(script, contains('cdk-overlay-pane'));
+    });
+
+    test('WorkspaceController persists resolution, thinking and aspect ratio in WebView image mode', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+      expect(controller.isWebViewImageMode, isTrue);
+
+      await controller.setImageResolution(ImageResolution.twoK);
+      await controller.setThinkingLevel(ThinkingLevel.high);
+      await controller.setAspectRatio('16:9');
+
+      expect(controller.settings.imageResolution, ImageResolution.twoK);
+      expect(controller.settings.thinkingLevel, ThinkingLevel.high);
+      expect(controller.settings.aspectRatio, '16:9');
+      expect(controller.lastGlobalNotice, contains('WebView 準備完了後に自動反映'));
+
+      // Switching to a model with fixed/unsupported options clamps cleanly
+      await controller.setImageModelPreset('gemini-2.5-flash-image');
+      expect(controller.settings.imageResolution, ImageResolution.oneK);
+    });
+
+    testWidgets(
+      'GenerationSettingsBar exposes resolution, thinking, aspect and sync button in WebView image mode',
+      (tester) async {
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await tester.runAsync(() async {
+          await controller.initialize();
+          await controller.setWebViewContentMode(WebViewContentMode.image);
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: GenerationSettingsBar(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
+        expect(find.textContaining('解像度'), findsOneWidget);
+        expect(find.textContaining('思考'), findsOneWidget);
+        expect(find.textContaining('比率'), findsOneWidget);
+        expect(find.text('ページへ反映'), findsOneWidget);
+
+        // Selecting 4K updates controller state
+        await tester.tap(find.textContaining('解像度'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('4K'));
+        await tester.pumpAndSettle();
+        expect(controller.settings.imageResolution, ImageResolution.fourK);
+
+        // Switching back to WebView text mode hides the bar
+        await tester.runAsync(
+          () => controller.setWebViewContentMode(WebViewContentMode.text),
+        );
+        await tester.pump();
+        expect(find.text('ページへ反映'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  });
 }
