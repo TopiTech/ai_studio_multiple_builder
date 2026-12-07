@@ -31,6 +31,42 @@ enum PaneLayout {
   final String label;
 }
 
+enum ImageResolution {
+  oneK('1K', '1K'),
+  twoK('2K', '2K'),
+  fourK('4K', '4K');
+
+  const ImageResolution(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+
+  static ImageResolution fromApiValue(String? raw) {
+    final normalized = raw?.trim().toUpperCase() ?? '';
+    for (final value in values) {
+      if (value.apiValue == normalized) return value;
+    }
+    return ImageResolution.oneK;
+  }
+}
+
+enum ThinkingLevel {
+  minimal('minimal', '最小 (最速)'),
+  medium('medium', '標準'),
+  high('high', '高 (最高精度)');
+
+  const ThinkingLevel(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+
+  static ThinkingLevel fromApiValue(String? raw) {
+    final normalized = raw?.trim().toLowerCase() ?? '';
+    for (final value in values) {
+      if (value.apiValue == normalized) return value;
+    }
+    return ThinkingLevel.medium;
+  }
+}
+
 enum WebViewAccountMode {
   single('1アカウント', '全画面で1つのアカウントを共有'),
   dual('2アカウント', '2つのアカウントに同時ログイン');
@@ -68,39 +104,107 @@ class GeminiImageModelPreset {
   const GeminiImageModelPreset({
     required this.id,
     required this.displayName,
+    required this.shortLabel,
     required this.description,
     required this.approxUsdPer1kImage,
+    required this.supportedResolutions,
+    required this.supportedThinkingLevels,
+    this.thinkingAdjustable = true,
   });
 
   final String id;
   final String displayName;
+  final String shortLabel;
   final String description;
   final double approxUsdPer1kImage;
+  final List<ImageResolution> supportedResolutions;
+  final List<ThinkingLevel> supportedThinkingLevels;
+  final bool thinkingAdjustable;
+
+  bool get supportsThinking =>
+      thinkingAdjustable && supportedThinkingLevels.isNotEmpty;
+
+  ImageResolution normalizeResolution(ImageResolution value) {
+    if (supportedResolutions.isEmpty) return ImageResolution.oneK;
+    return supportedResolutions.contains(value)
+        ? value
+        : supportedResolutions.first;
+  }
+
+  ThinkingLevel normalizeThinkingLevel(ThinkingLevel value) {
+    if (supportedThinkingLevels.isEmpty) return ThinkingLevel.high;
+    return supportedThinkingLevels.contains(value)
+        ? value
+        : supportedThinkingLevels.first;
+  }
+
+  String? thinkingApiValue(ThinkingLevel value) {
+    if (!supportsThinking) return null;
+    return normalizeThinkingLevel(value).apiValue;
+  }
+
+  static GeminiImageModelPreset? findByModelId(String? rawModelId) {
+    final normalized = AppSettings.normalizeModelId(rawModelId ?? '');
+    for (final preset in presets) {
+      if (preset.id == normalized) return preset;
+    }
+    return null;
+  }
 
   static const List<GeminiImageModelPreset> presets = [
     GeminiImageModelPreset(
       id: 'gemini-nano-banana-2.1',
       displayName: 'Nano Banana 2.1 (推奨)',
+      shortLabel: 'Nano Banana 2.1',
       description: '最新・高効率の画像生成/編集モデル（参照画像最大14枚）',
       approxUsdPer1kImage: 0.0336,
+      supportedResolutions: [
+        ImageResolution.oneK,
+        ImageResolution.twoK,
+        ImageResolution.fourK,
+      ],
+      supportedThinkingLevels: [
+        ThinkingLevel.minimal,
+        ThinkingLevel.medium,
+        ThinkingLevel.high,
+      ],
     ),
     GeminiImageModelPreset(
       id: 'gemini-3-pro-image',
       displayName: 'Nano Banana Pro (4K対応)',
+      shortLabel: 'Nano Banana Pro',
       description: '高精度な推論・文字描画向けの上位モデル',
       approxUsdPer1kImage: 0.134,
+      supportedResolutions: [
+        ImageResolution.oneK,
+        ImageResolution.twoK,
+        ImageResolution.fourK,
+      ],
+      supportedThinkingLevels: [ThinkingLevel.high],
+      thinkingAdjustable: false,
     ),
     GeminiImageModelPreset(
       id: 'gemini-3.1-flash-image',
       displayName: 'Nano Banana 2 (Flash Image)',
+      shortLabel: 'Nano Banana 2',
       description: '前世代の高効率マルチモーダル画像生成モデル',
       approxUsdPer1kImage: 0.067,
+      supportedResolutions: [
+        ImageResolution.oneK,
+        ImageResolution.twoK,
+        ImageResolution.fourK,
+      ],
+      supportedThinkingLevels: [ThinkingLevel.minimal, ThinkingLevel.high],
     ),
     GeminiImageModelPreset(
       id: 'gemini-2.5-flash-image',
       displayName: 'Gemini 2.5 Flash Image',
+      shortLabel: 'Gemini 2.5 Flash',
       description: '互換用途の旧世代画像生成モデル',
       approxUsdPer1kImage: 0.039,
+      supportedResolutions: [ImageResolution.oneK],
+      supportedThinkingLevels: [],
+      thinkingAdjustable: false,
     ),
   ];
 }
@@ -423,6 +527,25 @@ class AppSettings {
     return raw.trim();
   }
 
+  static String? imageModelIdFromUrl(String? rawUrl) {
+    final uri = Uri.tryParse(rawUrl?.trim() ?? '');
+    final model = uri?.queryParameters['model']?.trim() ?? '';
+    if (model.isEmpty) return null;
+    final normalized = normalizeModelId(model);
+    return normalized.isEmpty ? null : normalized;
+  }
+
+  static String aiStudioImageUrlForModel(String? rawUrl, String modelId) {
+    final normalizedModelId = normalizeModelId(modelId);
+    final base = normalizeAiStudioImageUrl(rawUrl);
+    if (normalizedModelId.isEmpty) return base;
+    final uri = Uri.tryParse(base);
+    if (uri == null) return base;
+    final params = Map<String, String>.from(uri.queryParameters);
+    params['model'] = normalizedModelId;
+    return uri.replace(queryParameters: params).toString();
+  }
+
   static List<int> normalizePaneAccountAssignments(List<int> raw) {
     return List<int>.generate(
       4,
@@ -454,6 +577,9 @@ class AppSettings {
     this.broadcastStaggerEnabled = false,
     this.broadcastStaggerIntervalMs = defaultBroadcastStaggerIntervalMs,
     this.advancedMode = false,
+    this.imageResolution = ImageResolution.oneK,
+    this.thinkingLevel = ThinkingLevel.medium,
+    this.headlessMode = false,
   });
 
   final WorkspaceMode defaultMode;
@@ -476,6 +602,9 @@ class AppSettings {
   final bool broadcastStaggerEnabled;
   final int broadcastStaggerIntervalMs;
   final bool advancedMode;
+  final ImageResolution imageResolution;
+  final ThinkingLevel thinkingLevel;
+  final bool headlessMode;
 
   String get effectiveApiModelId {
     final custom = normalizeModelId(customApiModelId);
@@ -483,6 +612,25 @@ class AppSettings {
     final preset = normalizeModelId(apiModelId);
     return preset.isNotEmpty ? preset : defaultApiModelId;
   }
+
+  GeminiImageModelPreset? get activeModelPreset =>
+      GeminiImageModelPreset.findByModelId(effectiveApiModelId);
+
+  ImageResolution get effectiveImageResolution =>
+      activeModelPreset?.normalizeResolution(imageResolution) ?? imageResolution;
+
+  ThinkingLevel get effectiveThinkingLevel =>
+      activeModelPreset?.normalizeThinkingLevel(thinkingLevel) ?? thinkingLevel;
+
+  /// Only known presets get an explicit image size; unknown custom models omit
+  /// it so the API keeps its model default instead of returning an error.
+  String? get effectiveImageSizeApiValue =>
+      activeModelPreset?.normalizeResolution(imageResolution).apiValue;
+
+  /// Only models with adjustable thinking receive a thinkingConfig; Nano
+  /// Banana Pro is fixed at HIGH and older models reject the field.
+  String? get effectiveThinkingLevelApiValue =>
+      activeModelPreset?.thinkingApiValue(thinkingLevel);
 
   String? get effectiveUserAgent => userAgentPreset.resolve(customUserAgent);
 
@@ -526,6 +674,9 @@ class AppSettings {
     bool? broadcastStaggerEnabled,
     int? broadcastStaggerIntervalMs,
     bool? advancedMode,
+    ImageResolution? imageResolution,
+    ThinkingLevel? thinkingLevel,
+    bool? headlessMode,
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
@@ -553,6 +704,9 @@ class AppSettings {
         broadcastStaggerIntervalMs ?? this.broadcastStaggerIntervalMs,
       ),
       advancedMode: advancedMode ?? this.advancedMode,
+      imageResolution: imageResolution ?? this.imageResolution,
+      thinkingLevel: thinkingLevel ?? this.thinkingLevel,
+      headlessMode: headlessMode ?? this.headlessMode,
     );
   }
 
@@ -579,7 +733,10 @@ class AppSettings {
         account2Label == other.account2Label &&
         broadcastStaggerEnabled == other.broadcastStaggerEnabled &&
         broadcastStaggerIntervalMs == other.broadcastStaggerIntervalMs &&
-        advancedMode == other.advancedMode;
+        advancedMode == other.advancedMode &&
+        imageResolution == other.imageResolution &&
+        thinkingLevel == other.thinkingLevel &&
+        headlessMode == other.headlessMode;
   }
 
   @override
@@ -604,5 +761,8 @@ class AppSettings {
     broadcastStaggerEnabled,
     broadcastStaggerIntervalMs,
     advancedMode,
+    imageResolution,
+    thinkingLevel,
+    headlessMode,
   ]);
 }

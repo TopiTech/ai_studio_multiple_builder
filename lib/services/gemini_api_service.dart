@@ -43,6 +43,23 @@ class GeminiApiService {
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
   static final RegExp _controlCharPattern = RegExp(r'[\r\n\x00-\x1F\x7F]');
+  static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K'};
+  static const Set<String> _supportedThinkingLevels = {
+    'minimal',
+    'low',
+    'medium',
+    'high',
+  };
+
+  static String? _sanitizeImageSize(String? raw) {
+    final normalized = raw?.trim().toUpperCase() ?? '';
+    return _supportedImageSizes.contains(normalized) ? normalized : null;
+  }
+
+  static String? _sanitizeThinkingLevel(String? raw) {
+    final normalized = raw?.trim().toLowerCase() ?? '';
+    return _supportedThinkingLevels.contains(normalized) ? normalized : null;
+  }
 
   void dispose() {
     if (_isDisposed) return;
@@ -118,6 +135,8 @@ class GeminiApiService {
     required String prompt,
     required List<ReferenceImageItem> referenceImages,
     required String aspectRatio,
+    String? imageSize,
+    String? thinkingLevel,
   }) async {
     return _generateSingleImageInternal(
       paneIndex: paneIndex,
@@ -126,6 +145,8 @@ class GeminiApiService {
       prompt: prompt,
       referenceImages: referenceImages,
       aspectRatio: aspectRatio,
+      imageSize: imageSize,
+      thinkingLevel: thinkingLevel,
     );
   }
 
@@ -158,6 +179,8 @@ class GeminiApiService {
     required String prompt,
     required List<ReferenceImageItem> referenceImages,
     required String aspectRatio,
+    String? imageSize,
+    String? thinkingLevel,
     List<Map<String, dynamic>>? preEncodedReferenceParts,
   }) async {
     final stopwatch = Stopwatch()..start();
@@ -213,6 +236,11 @@ class GeminiApiService {
       );
 
       final trimmedAspectRatio = aspectRatio.trim();
+      final safeImageSize = _sanitizeImageSize(imageSize);
+      final safeThinkingLevel = _sanitizeThinkingLevel(thinkingLevel);
+      final hasImageConfig =
+          (trimmedAspectRatio.isNotEmpty && trimmedAspectRatio != 'auto') ||
+          safeImageSize != null;
       final body = <String, dynamic>{
         'contents': [
           {
@@ -222,10 +250,14 @@ class GeminiApiService {
         ],
         'generationConfig': {
           'responseModalities': ['TEXT', 'IMAGE'],
-          if (trimmedAspectRatio.isNotEmpty && trimmedAspectRatio != 'auto')
+          if (hasImageConfig)
             'imageConfig': {
-              'aspectRatio': trimmedAspectRatio,
+              if (trimmedAspectRatio.isNotEmpty && trimmedAspectRatio != 'auto')
+                'aspectRatio': trimmedAspectRatio,
+              if (safeImageSize != null) 'imageSize': safeImageSize,
             },
+          if (safeThinkingLevel != null)
+            'thinkingConfig': {'thinkingLevel': safeThinkingLevel},
         },
       };
 
@@ -376,6 +408,8 @@ class GeminiApiService {
     required String prompt,
     required List<ReferenceImageItem> referenceImages,
     required String aspectRatio,
+    String? imageSize,
+    String? thinkingLevel,
     int staggerIntervalMs = 0,
     void Function(int paneIndex)? onPaneStarted,
     FutureOr<void> Function(GeminiImageGenerationResult result)? onPaneCompleted,
@@ -468,6 +502,8 @@ class GeminiApiService {
           prompt: prompt,
           referenceImages: referenceImages,
           aspectRatio: aspectRatio,
+          imageSize: imageSize,
+          thinkingLevel: thinkingLevel,
           preEncodedReferenceParts: preEncodedReferenceParts,
         );
         await onPaneCompleted?.call(result);

@@ -83,14 +83,6 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     }
   }
 
-  static String _webViewImageModelBadgeLabel(String url) {
-    final model = Uri.tryParse(url)?.queryParameters['model']?.trim() ?? '';
-    if (model.isEmpty || model == 'gemini-nano-banana-2.1') {
-      return 'Nano Banana 2.1';
-    }
-    return model;
-  }
-
   Future<void> _send() async {
     await runGuardedUiAction(
       context,
@@ -108,9 +100,10 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final theme = Theme.of(context);
     final isApi = ctrl.mode == WorkspaceMode.api;
     final isAdvanced = ctrl.isAdvancedMode;
+    final isCompact = MediaQuery.sizeOf(context).width < 600;
     final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
 
-    final showTargetChips = ctrl.layout.count > 1;
+    final showTargetChips = ctrl.activePaneCount > 1;
     final showCompactStaggerNotice =
         !isAdvanced && ctrl.settings.broadcastStaggerEnabled;
     final showControlsRow =
@@ -126,7 +119,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        padding: isCompact
+            ? const EdgeInsets.fromLTRB(10, 6, 10, 8)
+            : const EdgeInsets.fromLTRB(12, 8, 12, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -231,11 +226,13 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
               ),
             if (ctrl.referenceImages.isNotEmpty) const SizedBox(height: 6),
             if (showControlsRow) ...[
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
                   if (showTargetChips) ...[
                     Text(
                       '送信対象',
@@ -243,60 +240,26 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    for (var i = 0; i < ctrl.layout.count; i++)
-                      FilterChip(
-                        showCheckmark: false,
-                        label: Text(
-                          !isApi &&
-                                  ctrl.settings.webViewAccountMode ==
-                                      WebViewAccountMode.dual
-                              ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
-                              : '画面${i + 1}',
+                    for (var i = 0; i < ctrl.activePaneCount; i++)
+                      Tooltip(
+                        message: ctrl.targetPanes[i]
+                            ? '画面${i + 1} を送信対象から外す'
+                            : '画面${i + 1} を送信対象に含める',
+                        child: FilterChip(
+                          showCheckmark: false,
+                          label: Text(
+                            !isApi &&
+                                    ctrl.settings.webViewAccountMode ==
+                                        WebViewAccountMode.dual
+                                ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
+                                : '画面${i + 1}',
+                          ),
+                          selected: ctrl.targetPanes[i],
+                          onSelected: (_) => ctrl.toggleTargetPane(i),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
                         ),
-                        selected: ctrl.targetPanes[i],
-                        onSelected: (_) => ctrl.toggleTargetPane(i),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                  ],
-                  if (isApi) ...[
-                    DropdownButton<String>(
-                      value: AppSettings.supportedAspectRatios.contains(
-                            ctrl.settings.aspectRatio,
-                          )
-                          ? ctrl.settings.aspectRatio
-                          : '1:1',
-                      isDense: true,
-                      underline: const SizedBox.shrink(),
-                      items: AppSettings.supportedAspectRatios
-                          .map(
-                            (r) => DropdownMenuItem(
-                              value: r,
-                              child: Text('比率 $r'),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) {
-                        if (value != null) {
-                          runGuardedUiAction(
-                            context,
-                            () => ctrl.mutateSettings(
-                              (current) => current.copyWith(aspectRatio: value),
-                            ),
-                            errorPrefix: 'アスペクト比の変更に失敗しました',
-                          );
-                        }
-                      },
-                    ),
-                    if (isAdvanced)
-                      Chip(
-                        avatar: const Icon(Icons.memory, size: 14),
-                        label: Text(
-                          ctrl.settings.effectiveApiModelId,
-                          style: theme.textTheme.labelSmall,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                   ],
                   if (showCompactStaggerNotice)
@@ -348,17 +311,6 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                           visualDensity: VisualDensity.compact,
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                      ),
-                      Chip(
-                        avatar: const Icon(Icons.auto_awesome, size: 14),
-                        label: Text(
-                          _webViewImageModelBadgeLabel(
-                            ctrl.settings.aiStudioImageUrl,
-                          ),
-                          style: theme.textTheme.labelSmall,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                     ],
                   ],
@@ -442,7 +394,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       ),
                     ),
                   ],
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 8),
             ],
@@ -487,17 +440,30 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                FilledButton.icon(
-                  onPressed: ctrl.isBroadcasting ? null : _send,
-                  icon: ctrl.isBroadcasting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Icon(isApi ? Icons.auto_awesome : Icons.send),
-                  label: Text(isApi ? '並列生成' : '一斉送信'),
-                ),
+                if (isCompact)
+                  IconButton.filled(
+                    tooltip: isApi ? '選択画面に並列生成' : '選択画面へ一斉送信',
+                    onPressed: ctrl.isBroadcasting ? null : _send,
+                    icon: ctrl.isBroadcasting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(isApi ? Icons.auto_awesome : Icons.send),
+                  )
+                else
+                  FilledButton.icon(
+                    onPressed: ctrl.isBroadcasting ? null : _send,
+                    icon: ctrl.isBroadcasting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(isApi ? Icons.auto_awesome : Icons.send),
+                    label: Text(isApi ? '並列生成' : '一斉送信'),
+                  ),
               ],
             ),
           ],

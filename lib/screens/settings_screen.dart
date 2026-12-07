@@ -322,24 +322,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   horizontal: 16,
                   vertical: 8,
                 ),
-                child: SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: Icon(
-                    Icons.tune,
-                    color: settings.advancedMode
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.onSurfaceVariant,
-                  ),
-                  title: const Text('アドバンスモード'),
-                  subtitle: const Text(
-                    '有効にすると、メイン画面に「最新バッチを精査」「画像回収」「自動送信」「タイムラグ」「モデル表示」「2アカウント切替・全画面リセット」などの詳細コントロールを表示します。',
-                  ),
-                  value: settings.advancedMode,
-                  onChanged: (v) => runGuardedUiAction(
-                    context,
-                    () => ctrl.setAdvancedMode(v),
-                    errorPrefix: 'アドバンスモードの更新に失敗しました',
-                  ),
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: Icon(
+                        Icons.tune,
+                        color: settings.advancedMode
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                      title: const Text('アドバンスモード'),
+                      subtitle: const Text(
+                        '有効にすると、メイン画面に「最新バッチを精査」「画像回収」「自動送信」「タイムラグ」「2アカウント切替・全画面リセット」などの詳細コントロールを表示します。',
+                      ),
+                      value: settings.advancedMode,
+                      onChanged: (v) => runGuardedUiAction(
+                        context,
+                        () => ctrl.setAdvancedMode(v),
+                        errorPrefix: 'アドバンスモードの更新に失敗しました',
+                      ),
+                    ),
+                    const Divider(height: 8),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      secondary: Icon(
+                        Icons.layers_outlined,
+                        color: settings.headlessMode
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.onSurfaceVariant,
+                      ),
+                      title: const Text('ヘッドレスモード'),
+                      subtitle: const Text(
+                        '画面には1ページのみ表示し、バックグラウンドで4画面へ同じプロンプトを同時送信します（WebView モード / Android 推奨）。',
+                      ),
+                      value: settings.headlessMode,
+                      onChanged: (v) => runGuardedUiAction(
+                        context,
+                        () => ctrl.setHeadlessMode(v),
+                        errorPrefix: 'ヘッドレスモードの更新に失敗しました',
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -394,9 +418,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         if (value != null) {
                           runGuardedUiAction(
                             context,
-                            () => ctrl.mutateSettings(
-                              (current) => current.copyWith(apiModelId: value),
-                            ),
+                            () => ctrl.setImageModelPreset(value),
                             errorPrefix: 'モデルの変更に失敗しました',
                           );
                         }

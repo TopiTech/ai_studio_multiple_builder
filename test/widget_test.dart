@@ -15,6 +15,7 @@ import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
 import 'package:ai_studio_multiple_builder/widgets/api_pane_grid.dart';
+import 'package:ai_studio_multiple_builder/widgets/generation_settings_bar.dart';
 import 'package:ai_studio_multiple_builder/widgets/master_prompt_bar.dart';
 import 'package:ai_studio_multiple_builder/widgets/safe_file_image.dart';
 import 'package:ai_studio_multiple_builder/widgets/synchronized_compare_view.dart';
@@ -1833,7 +1834,13 @@ void main() {
           ),
         );
         await tester.pump();
-        await tester.tap(find.text('API 接続テスト'));
+                  await tester.scrollUntilVisible(
+            find.text('API 接続テスト'),
+            200,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('API 接続テスト'));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)),
         );
@@ -2063,7 +2070,9 @@ void main() {
         expect(find.text('タイムラグ'), findsOneWidget);
         expect(find.text('2秒'), findsOneWidget);
 
-        await tester.tap(find.text('タイムラグ'));
+                  await tester.ensureVisible(find.text('タイムラグ'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('タイムラグ'));
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)),
         );
@@ -2827,8 +2836,10 @@ void main() {
           () => controller.setWebViewContentMode(WebViewContentMode.image),
         );
         await tester.pump();
-        expect(find.text('画像回収'), findsOneWidget);
-        expect(find.text('Nano Banana 2.1'), findsOneWidget);
+                  expect(find.text('画像回収'), findsOneWidget);
+          // The image model picker now lives in GenerationSettingsBar rather
+          // than in the prompt bar's advanced chips.
+          expect(find.text('Nano Banana 2.1'), findsNothing);
 
         // SettingsScreen exposes default WebView mode & image URL validation.
         await tester.pumpWidget(
@@ -3557,9 +3568,10 @@ void main() {
       );
       await tester.pump();
 
-      // Default mode hides 最新バッチを精査 and model badge.
+      // Default mode hides 最新バッチを精査, but the image model picker is
+      // always available in the generation settings bar.
       expect(find.text('最新バッチを精査'), findsNothing);
-      expect(find.text(controller.settings.effectiveApiModelId), findsNothing);
+      expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
 
       // Toggle Advanced Mode ON via SettingsScreen.
       await tester.pumpWidget(
@@ -3576,7 +3588,8 @@ void main() {
       await tester.pump();
       expect(controller.isAdvancedMode, isTrue);
 
-      // WorkspaceScreen now displays 最新バッチを精査 and model badge.
+      // WorkspaceScreen now displays 最新バッチを精査 and keeps the model
+      // picker visible.
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -3589,10 +3602,219 @@ void main() {
       );
       await tester.pump();
       expect(find.text('最新バッチを精査'), findsOneWidget);
-      expect(find.text(controller.settings.effectiveApiModelId), findsOneWidget);
+      expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
+  });
+
+  group('Headless mode, global model, resolution and thinking settings', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_headless_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('persists resolution, thinking, and headless mode', () async {
+      final service = SettingsService();
+      await service.save(
+        const AppSettings(
+          imageResolution: ImageResolution.fourK,
+          thinkingLevel: ThinkingLevel.high,
+          headlessMode: true,
+        ),
+      );
+
+      final loaded = await service.load();
+      expect(loaded.imageResolution, ImageResolution.fourK);
+      expect(loaded.thinkingLevel, ThinkingLevel.high);
+      expect(loaded.headlessMode, isTrue);
+    });
+
+    test('model presets normalize resolution and thinking support', () {
+      final nano = GeminiImageModelPreset.findByModelId(
+        'gemini-nano-banana-2.1',
+      );
+      final pro = GeminiImageModelPreset.findByModelId('gemini-3-pro-image');
+      final legacy = GeminiImageModelPreset.findByModelId(
+        'gemini-2.5-flash-image',
+      );
+
+      expect(nano, isNotNull);
+      expect(pro, isNotNull);
+      expect(legacy, isNotNull);
+      expect(
+        nano!.normalizeResolution(ImageResolution.fourK),
+        ImageResolution.fourK,
+      );
+      expect(pro!.supportsThinking, isFalse);
+      expect(pro.thinkingApiValue(ThinkingLevel.high), isNull);
+      expect(
+        legacy!.normalizeResolution(ImageResolution.fourK),
+        ImageResolution.oneK,
+      );
+      expect(legacy.supportedThinkingLevels, isEmpty);
+    });
+
+    test('headless mode keeps four runtime panes in WebView mode only', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      controller.setLayout(PaneLayout.single);
+      expect(controller.activePaneCount, 1);
+
+      await controller.setHeadlessMode(true);
+      expect(controller.settings.headlessMode, isTrue);
+      expect(controller.isHeadlessActive, isTrue);
+      expect(controller.activePaneCount, 4);
+      expect(controller.targetPanes, [true, true, true, true]);
+      expect(controller.visiblePanesForAccount(0), <int>[0, 1, 2, 3]);
+      controller.setFocusedPaneIndex(3);
+      expect(controller.focusedPaneIndex, 3);
+
+      // API mode still follows the visible grid layout.
+      controller.setMode(WorkspaceMode.api);
+      expect(controller.isHeadlessActive, isFalse);
+      expect(controller.activePaneCount, 1);
+
+      await controller.setHeadlessMode(false);
+      expect(controller.settings.headlessMode, isFalse);
+    });
+
+    test('setImageModelPreset updates the AI Studio URL and clamps settings', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      await controller.setImageResolution(ImageResolution.fourK);
+      await controller.setImageModelPreset('gemini-3-pro-image');
+
+      expect(controller.settings.effectiveApiModelId, 'gemini-3-pro-image');
+      expect(controller.settings.customApiModelId, isEmpty);
+      expect(
+        AppSettings.imageModelIdFromUrl(controller.settings.aiStudioImageUrl),
+        'gemini-3-pro-image',
+      );
+      expect(controller.settings.effectiveThinkingLevel, ThinkingLevel.high);
+      expect(controller.settings.effectiveThinkingLevelApiValue, isNull);
+
+      await controller.setImageModelPreset('gemini-2.5-flash-image');
+      expect(
+        controller.settings.effectiveImageResolution,
+        ImageResolution.oneK,
+      );
+      expect(controller.settings.effectiveImageSizeApiValue, '1K');
+      expect(controller.settings.effectiveThinkingLevelApiValue, isNull);
+    });
+
+    test('GeminiApiService sends imageSize and thinkingLevel, omitting nulls', () async {
+      final bodies = <Map<String, dynamic>>[];
+      final MockClient mockClient = MockClient((request) async {
+        bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          jsonEncode({'candidates': <dynamic>[]}),
+          200,
+        );
+      });
+      final service = GeminiApiService(httpClient: mockClient);
+
+      await service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'k',
+        modelId: 'gemini-nano-banana-2.1',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '16:9',
+        imageSize: '4K',
+        thinkingLevel: 'high',
+      );
+      final config =
+          bodies.single['generationConfig'] as Map<String, dynamic>;
+      final imageConfig = config['imageConfig'] as Map<String, dynamic>;
+      expect(imageConfig['aspectRatio'], '16:9');
+      expect(imageConfig['imageSize'], '4K');
+      final thinkingConfig = config['thinkingConfig'] as Map<String, dynamic>;
+      expect(thinkingConfig['thinkingLevel'], 'high');
+
+      await service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'k',
+        modelId: 'gemini-nano-banana-2.1',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: 'auto',
+      );
+      final plainConfig =
+          bodies.last['generationConfig'] as Map<String, dynamic>;
+      expect(plainConfig.containsKey('imageConfig'), isFalse);
+      expect(plainConfig.containsKey('thinkingConfig'), isFalse);
+    });
+
+    testWidgets(
+      'GenerationSettingsBar exposes model, resolution, thinking, and aspect pickers',
+      (tester) async {
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await tester.runAsync(() async {
+          await controller.initialize();
+          controller.setMode(WorkspaceMode.api);
+        });
+
+        try {
+          await tester.binding.setSurfaceSize(const Size(360, 740));
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: GenerationSettingsBar(controller: controller),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
+          expect(find.textContaining('解像度'), findsOneWidget);
+          expect(find.textContaining('思考'), findsOneWidget);
+          expect(find.textContaining('比率'), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        } finally {
+          await tester.binding.setSurfaceSize(null);
+        }
+      },
+    );
   });
 
   group('Comprehensive audit round 2 hardening', () {

@@ -119,6 +119,33 @@ class WorkspaceController extends ChangeNotifier {
   int _focusedPaneIndex = 0;
   int get focusedPaneIndex => _focusedPaneIndex;
 
+  /// Android headless mode: one pane is painted while all four WebViews stay
+  /// mounted in the background and accept the same broadcast.
+  bool get headlessMode => _settings.headlessMode;
+
+  bool get isHeadlessActive =>
+      _settings.headlessMode && _mode == WorkspaceMode.webview;
+
+  int get activePaneCount => isHeadlessActive ? 4 : _layout.count;
+
+  String get selectedImageModelId {
+    if (_mode == WorkspaceMode.webview &&
+        _webViewContentMode == WebViewContentMode.image) {
+      final urlModel = AppSettings.imageModelIdFromUrl(activeAiStudioUrl);
+      if (urlModel != null &&
+          GeminiImageModelPreset.findByModelId(urlModel) != null) {
+        return urlModel;
+      }
+    }
+    final apiModel = _settings.effectiveApiModelId;
+    return GeminiImageModelPreset.findByModelId(apiModel)?.id ??
+        AppSettings.defaultApiModelId;
+  }
+
+  GeminiImageModelPreset get selectedImageModelPreset =>
+      GeminiImageModelPreset.findByModelId(selectedImageModelId) ??
+      GeminiImageModelPreset.presets.first;
+
   bool _forceGridOnCompact = false;
   bool get forceGridOnCompact => _forceGridOnCompact;
 
@@ -434,6 +461,9 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> _applySettingsUpdate(AppSettings updated) async {
     if (_isDisposed) return;
     final normalizedModelId = AppSettings.normalizeModelId(updated.apiModelId);
+    final normalizedCustomModelId = AppSettings.normalizeModelId(
+      updated.customApiModelId,
+    );
     final baseNormalized = updated.copyWith(
       aiStudioUrl: AppSettings.normalizeAiStudioUrl(updated.aiStudioUrl),
       aiStudioImageUrl: AppSettings.normalizeAiStudioImageUrl(
@@ -442,17 +472,34 @@ class WorkspaceController extends ChangeNotifier {
       apiModelId: normalizedModelId.isNotEmpty
           ? normalizedModelId
           : AppSettings.defaultApiModelId,
-      customApiModelId: AppSettings.normalizeModelId(updated.customApiModelId),
+      customApiModelId: normalizedCustomModelId,
       aspectRatio: AppSettings.normalizeAspectRatio(updated.aspectRatio),
       paneAccountAssignments: AppSettings.normalizePaneAccountAssignments(
         updated.paneAccountAssignments,
       ),
     );
+    final presetForSettings = GeminiImageModelPreset.findByModelId(
+      normalizedCustomModelId.isNotEmpty
+          ? normalizedCustomModelId
+          : baseNormalized.apiModelId,
+    );
+    final resolutionNormalized = presetForSettings == null
+        ? baseNormalized
+        : baseNormalized.copyWith(
+            imageResolution: presetForSettings.normalizeResolution(
+              baseNormalized.imageResolution,
+            ),
+            thinkingLevel: presetForSettings.normalizeThinkingLevel(
+              baseNormalized.thinkingLevel,
+            ),
+          );
     var normalized =
-        (baseNormalized.webViewAccountMode == WebViewAccountMode.dual &&
+        (resolutionNormalized.webViewAccountMode == WebViewAccountMode.dual &&
             !_profileManager.supportsMultiAccount)
-        ? baseNormalized.copyWith(webViewAccountMode: WebViewAccountMode.single)
-        : baseNormalized;
+        ? resolutionNormalized.copyWith(
+            webViewAccountMode: WebViewAccountMode.single,
+          )
+        : resolutionNormalized;
 
     String? pendingNotice;
     if (normalized.webViewAccountMode == WebViewAccountMode.dual) {
@@ -629,7 +676,7 @@ class WorkspaceController extends ChangeNotifier {
     if (_mode != WorkspaceMode.webview) return;
 
     final targetUri = WebUri(activeAiStudioUrl);
-    final visibleCount = _layout.count;
+    final visibleCount = activePaneCount;
     await Future.wait(
       List.generate(visibleCount, (i) async {
         if (_isDisposed || seq != _webViewContentModeSeq) return;
@@ -655,14 +702,14 @@ class WorkspaceController extends ChangeNotifier {
   void setLayout(PaneLayout layout) {
     if (_layout == layout) return;
     _layout = layout;
-    if (_focusedPaneIndex >= layout.count) {
+    if (!isHeadlessActive && _focusedPaneIndex >= layout.count) {
       _focusedPaneIndex = 0;
     }
     _safeNotifyListeners();
   }
 
   void setFocusedPaneIndex(int index) {
-    if (index < 0 || index >= _layout.count) return;
+    if (index < 0 || index >= activePaneCount) return;
     _focusedPaneIndex = index;
     _safeNotifyListeners();
   }
@@ -800,7 +847,7 @@ class WorkspaceController extends ChangeNotifier {
     final aiStudioUri = WebUri(activeAiStudioUrl);
     var synced = 0;
 
-    for (var i = 0; i < _layout.count; i++) {
+    for (var i = 0; i < activePaneCount; i++) {
       if (_isDisposed) return;
       if (i == sourcePaneIndex) continue;
       if (accountIndexForPane(i) != accountIndex) continue;
@@ -823,7 +870,7 @@ class WorkspaceController extends ChangeNotifier {
 
   List<int> visiblePanesForAccount(int accountIndex) {
     final result = <int>[];
-    for (var i = 0; i < _layout.count; i++) {
+    for (var i = 0; i < activePaneCount; i++) {
       if (accountIndexForPane(i) == accountIndex) {
         result.add(i);
       }
@@ -922,7 +969,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> openAllPanesToAiStudio() async {
     if (_isDisposed) return;
     final url = WebUri(activeAiStudioUrl);
-    for (var i = 0; i < _layout.count; i++) {
+    for (var i = 0; i < activePaneCount; i++) {
       if (_isDisposed) return;
       try {
         await _webControllers[i]?.loadUrl(urlRequest: URLRequest(url: url));
@@ -1023,7 +1070,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<int> manualCaptureFromVisiblePanes() async {
     if (_isDisposed) return 0;
     var triggered = 0;
-    for (var i = 0; i < _layout.count; i++) {
+    for (var i = 0; i < activePaneCount; i++) {
       if (_isDisposed) return triggered;
       final controller = _webControllers[i];
       if (controller == null) continue;
@@ -1209,7 +1256,7 @@ class WorkspaceController extends ChangeNotifier {
 
   List<int> _selectedVisiblePaneIndices() {
     final indices = <int>[];
-    for (var i = 0; i < _layout.count; i++) {
+    for (var i = 0; i < activePaneCount; i++) {
       if (_targetPanes[i]) indices.add(i);
     }
     return indices;
@@ -1265,6 +1312,89 @@ class WorkspaceController extends ChangeNotifier {
       _isBroadcasting = false;
       _safeNotifyListeners();
     }
+  }
+
+  Future<void> _navigateAllActivePanesToActiveUrl() async {
+    if (_isDisposed) return;
+    final targetUri = WebUri(activeAiStudioUrl);
+    final count = activePaneCount;
+    for (var i = 0; i < count; i++) {
+      if (_isDisposed) return;
+      final controller = _webControllers[i];
+      if (controller == null) continue;
+      try {
+        await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
+      } catch (_) {}
+    }
+    if (_isDisposed) return;
+    for (var i = 0; i < count; i++) {
+      if (_isDisposed) return;
+      if (_webControllers[i] != null) {
+        await installObserverOnPane(i, forceConfigUpdate: true);
+      }
+    }
+  }
+
+  Future<void> setHeadlessMode(bool enabled) async {
+    if (_isDisposed || _settings.headlessMode == enabled) return;
+    if (enabled) {
+      _targetPanes.setAll(0, const [true, true, true, true]);
+    }
+    await mutateSettings((current) => current.copyWith(headlessMode: enabled));
+    if (_isDisposed) return;
+    _lastGlobalNotice = enabled
+        ? 'ヘッドレスモードを有効にしました。画面には1ページのみ表示し、バックグラウンドの4画面へ同時送信します。'
+        : 'ヘッドレスモードを無効にしました。';
+    _safeNotifyListeners();
+  }
+
+  Future<void> setImageModelPreset(String modelId) async {
+    final preset = GeminiImageModelPreset.findByModelId(modelId);
+    if (_isDisposed || preset == null) return;
+    await mutateSettings(
+      (current) => current.copyWith(
+        apiModelId: preset.id,
+        customApiModelId: '',
+        aiStudioImageUrl: AppSettings.aiStudioImageUrlForModel(
+          current.aiStudioImageUrl,
+          preset.id,
+        ),
+        imageResolution: preset.normalizeResolution(current.imageResolution),
+        thinkingLevel: preset.normalizeThinkingLevel(current.thinkingLevel),
+      ),
+    );
+    if (_isDisposed) return;
+    if (_mode == WorkspaceMode.webview &&
+        _webViewContentMode == WebViewContentMode.image) {
+      await _navigateAllActivePanesToActiveUrl();
+    }
+    if (_isDisposed) return;
+    _lastGlobalNotice =
+        '画像モデルを ${preset.shortLabel} に切り替えました（全$activePaneCount画面）。';
+    _safeNotifyListeners();
+  }
+
+  Future<void> setImageResolution(ImageResolution resolution) {
+    return mutateSettings((current) {
+      final preset = GeminiImageModelPreset.findByModelId(
+        current.effectiveApiModelId,
+      );
+      return current.copyWith(
+        imageResolution:
+            preset?.normalizeResolution(resolution) ?? resolution,
+      );
+    });
+  }
+
+  Future<void> setThinkingLevel(ThinkingLevel level) {
+    return mutateSettings((current) {
+      final preset = GeminiImageModelPreset.findByModelId(
+        current.effectiveApiModelId,
+      );
+      return current.copyWith(
+        thinkingLevel: preset?.normalizeThinkingLevel(level) ?? level,
+      );
+    });
   }
 
   Future<void> setBroadcastStagger({
@@ -1660,6 +1790,8 @@ class WorkspaceController extends ChangeNotifier {
         prompt: prompt,
         referenceImages: refsSnapshot,
         aspectRatio: aspectRatio,
+        imageSize: _settings.effectiveImageSizeApiValue,
+        thinkingLevel: _settings.effectiveThinkingLevelApiValue,
         staggerIntervalMs: staggerIntervalMs,
         onPaneStarted: (paneIndex) {
           if (_isDisposed ||

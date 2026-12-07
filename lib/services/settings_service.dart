@@ -26,6 +26,9 @@ class SettingsService {
   static const _kBroadcastStaggerEnabled = 'broadcast_stagger_enabled';
   static const _kBroadcastStaggerIntervalMs = 'broadcast_stagger_interval_ms';
   static const _kAdvancedMode = 'advanced_mode';
+  static const _kImageResolution = 'image_resolution';
+  static const _kThinkingLevel = 'thinking_level';
+  static const _kHeadlessMode = 'headless_mode';
 
   List<int> _parsePaneAssignments(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
@@ -124,6 +127,13 @@ class SettingsService {
             AppSettings.defaultBroadcastStaggerIntervalMs,
       ),
       advancedMode: _safeGetBool(prefs, _kAdvancedMode) ?? false,
+      imageResolution: ImageResolution.fromApiValue(
+        _safeGetString(prefs, _kImageResolution),
+      ),
+      thinkingLevel: ThinkingLevel.fromApiValue(
+        _safeGetString(prefs, _kThinkingLevel),
+      ),
+      headlessMode: _safeGetBool(prefs, _kHeadlessMode) ?? false,
     );
   }
 
@@ -184,6 +194,9 @@ class SettingsService {
         ),
       ),
       prefs.setBool(_kAdvancedMode, settings.advancedMode),
+      prefs.setString(_kImageResolution, settings.imageResolution.apiValue),
+      prefs.setString(_kThinkingLevel, settings.thinkingLevel.apiValue),
+      prefs.setBool(_kHeadlessMode, settings.headlessMode),
     ]);
   }
 }
