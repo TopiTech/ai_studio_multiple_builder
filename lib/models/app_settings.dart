@@ -589,24 +589,31 @@ class AppSettings {
   ];
 
   static final RegExp _controlOrWhitespacePattern = RegExp(r'[\x00-\x20\x7F]');
-  static final RegExp _controlCharPattern = RegExp(r'[\x00-\x1F\x7F]');
+  static final RegExp _trailingDotsPattern = RegExp(r'\.+$');
+  static final RegExp _printableAsciiPattern = RegExp(r'^[\x20-\x7E]+$');
+  static final RegExp _printableAsciiNoSpacePattern = RegExp(r'^[\x21-\x7E]+$');
   static final RegExp _validModelIdPattern = RegExp(r'^[a-zA-Z0-9._-]+$');
   static const int maxCustomUserAgentLength = 1024;
   static const int maxModelIdLength = 128;
 
-  /// Rejects empty, overlong, or control-character User-Agent overrides.
-  /// Control characters (especially CR/LF) can corrupt HTTP request headers.
+  static String canonicalHost(String host) =>
+      host.trim().toLowerCase().replaceFirst(_trailingDotsPattern, '');
+
+  /// Rejects empty, overlong, non-ASCII, or control-character User-Agent overrides.
+  /// Control characters (especially CR/LF) and non-ASCII bytes can corrupt HTTP request headers.
   static bool isValidCustomUserAgent(String raw) {
     final trimmed = raw.trim();
     return trimmed.isNotEmpty &&
         trimmed.length <= maxCustomUserAgentLength &&
-        !_controlCharPattern.hasMatch(trimmed);
+        _printableAsciiPattern.hasMatch(trimmed);
   }
 
-  /// Validates a Gemini API key against control characters that could corrupt HTTP headers.
+  /// Validates a Gemini API key against whitespace, non-ASCII, and control characters
+  /// that could corrupt HTTP headers.
   static bool isValidApiKey(String raw) {
     final trimmed = raw.trim();
-    return trimmed.isNotEmpty && !_controlCharPattern.hasMatch(trimmed);
+    return trimmed.isNotEmpty &&
+        _printableAsciiNoSpacePattern.hasMatch(trimmed);
   }
 
   /// Validates a Gemini model identifier against path traversal and unexpected characters.
@@ -658,7 +665,8 @@ class AppSettings {
     }
     if (uri.userInfo.isNotEmpty) return false;
     if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
-    final host = uri.host.toLowerCase();
+    final host = canonicalHost(uri.host);
+    if (host.isEmpty) return false;
     final isGoogleOfficialHost =
         host == 'aistudio.google.com' ||
         host.endsWith('.aistudio.google.com') ||

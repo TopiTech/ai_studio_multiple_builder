@@ -171,14 +171,26 @@ function isExcludedActionButton(btn) {
     aria.includes('history') ||
     aria.includes('reset') ||
     aria.includes('close') ||
+    aria.includes('停止') ||
+    aria.includes('キャンセル') ||
+    aria.includes('再実行') ||
+    aria.includes('設定') ||
     title.includes('run settings') ||
     title.includes('toggle') ||
     title.includes('rerun') ||
-    title.includes('settings')
+    title.includes('settings') ||
+    title.includes('設定')
   ) {
     return true;
   }
-  if (cleanText === 'stop' || cleanText === 'cancel' || cleanText === 'rerun') {
+  if (
+    cleanText === 'stop' ||
+    cleanText === 'cancel' ||
+    cleanText === 'rerun' ||
+    cleanText === '停止' ||
+    cleanText === 'キャンセル' ||
+    cleanText === '再実行'
+  ) {
     return true;
   }
   if (btn.closest && btn.closest('ms-run-settings, ms-system-instructions, ms-chat-turn, ms-navbar, header, nav')) {
@@ -321,7 +333,18 @@ function findFileInput(inputEl) {
       } catch (_) {}
     }
   }
-  return findFirst(sel.fileInputSelectors, false);
+  let fallback = null;
+  for (const s of sel.fileInputSelectors) {
+    try {
+      const matches = document.querySelectorAll(s);
+      for (const el of matches) {
+        if (!el || isInsideNonPromptRegion(el)) continue;
+        if (!fallback) fallback = el;
+        if (isVisible(el)) return el;
+      }
+    } catch (_) {}
+  }
+  return fallback;
 }
 
 const report = {
@@ -345,7 +368,6 @@ function detectRateLimitBanner() {
     "you've reached your limit",
     'reached your limit',
     'try again later',
-    '429',
     'access denied',
     'permission denied',
     '制限に達しました',
@@ -370,6 +392,9 @@ function detectRateLimitBanner() {
         const txt = (node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
         if (!txt || txt.length > 400) continue;
         const lower = txt.toLowerCase();
+        if (/(?:^|\\D)429(?:\\D|\$)/.test(lower)) {
+          return txt;
+        }
         for (const kw of keywords) {
           if (lower.includes(kw)) {
             return txt;
@@ -481,10 +506,23 @@ try {
     const delayMs = (sel.submitDelayMs || 650) + (payload.extraSubmitDelayMs || 0);
     await new Promise((r) => setTimeout(r, delayMs));
 
+    const countVisibleStopButtons = () => {
+      let count = 0;
+      try {
+        const nodes = document.querySelectorAll(
+          'button[aria-label*="Stop" i], button[aria-label*="停止"], ms-stop-button, button.stop-button'
+        );
+        for (const node of nodes) {
+          if (isVisible(node)) count++;
+        }
+      } catch (_) {}
+      return count;
+    };
+
     const activeInput = findPromptInput();
     const beforePromptVal = readInputValue(activeInput);
     const beforeTurnCount = document.querySelectorAll('ms-chat-turn').length;
-    const beforeStopCount = document.querySelectorAll('button[aria-label*="Stop" i], ms-stop-button').length;
+    const beforeStopCount = countVisibleStopButtons();
 
     const maxEnableWaitMs = (Array.isArray(payload.files) && payload.files.length > 0) ? 6000 : 2500;
     const enableWaitStart = Date.now();
@@ -500,11 +538,11 @@ try {
       if (beforePromptVal && curVal.length === 0) return true;
       if (beforePromptVal && curVal !== beforePromptVal && curVal.length < beforePromptVal.length) return true;
       if (document.querySelectorAll('ms-chat-turn').length > beforeTurnCount) return true;
-      if (document.querySelectorAll('button[aria-label*="Stop" i], ms-stop-button').length > beforeStopCount) return true;
+      if (countVisibleStopButtons() > beforeStopCount) return true;
       if (clickedBtn) {
         if (!document.contains(clickedBtn) || !isVisible(clickedBtn)) return true;
         const curText = getCleanButtonText(clickedBtn).toLowerCase();
-        if (curText === 'stop' || curText === 'cancel') return true;
+        if (curText === 'stop' || curText === 'cancel' || curText === '停止' || curText === 'キャンセル') return true;
         if (isButtonDisabled(clickedBtn)) return true;
       }
       return false;
@@ -732,6 +770,9 @@ return JSON.stringify(report);
       const resp = await fetch(img.src, fetchOpts);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const blob = await resp.blob();
+      if (blob.size > 50 * 1024 * 1024) {
+        return null;
+      }
       const blobType = (blob.type || '').trim().toLowerCase();
       if (blobType.includes('svg') || (blobType && !blobType.startsWith('image/'))) {
         return null;
@@ -781,6 +822,13 @@ return JSON.stringify(report);
     }
   }
 
+  function isInsideNonOutputRegion(el) {
+    if (!el || !el.closest) return false;
+    return Boolean(
+      el.closest('ms-prompt-input-wrapper, ms-prompt-box, ms-chat-input, ms-navbar, header, nav, ms-run-settings')
+    );
+  }
+
   async function scanAndReportInternal(forceAll) {
     const cfg = window.__aiStudioMultiConfig;
     if (!cfg || !Array.isArray(cfg.selectors)) return 0;
@@ -794,7 +842,8 @@ return JSON.stringify(report);
 
     let sent = 0;
     for (const img of matched) {
-      const src = img && img.src ? img.src : '';
+      if (!img || img.tagName !== 'IMG' || isInsideNonOutputRegion(img)) continue;
+      const src = img.src ? img.src : '';
       if (!src) continue;
       const srcKey = hashKey(src);
       const preW = img.naturalWidth || 0;
@@ -1079,7 +1128,7 @@ function matchScore(candidateText, aliases) {
       ? new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:\$|[^a-z0-9:])', 'i')
       : new RegExp('(?:^|[\\s()\\[\\]/:：,、。・_-])' + escaped + '(?:\$|[\\s()\\[\\]/:：,、。・_-])', 'i');
     if (boundaryRe.test(t)) return 500 + priority;
-    if (t.includes(a)) return 100 + priority;
+    if (!isAsciiWord && a.length >= 2 && t.includes(a)) return 100 + priority;
   }
   return 0;
 }
@@ -1272,6 +1321,7 @@ async function applyToControl(ctrl, aliases) {
       }
     }
     if (!bestOpt) return { status: 'option_not_found' };
+    if (bestOpt.disabled) return { status: 'disabled' };
     ctrl.value = bestOpt.value;
     ctrl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     ctrl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
@@ -1358,6 +1408,10 @@ async function applyToControl(ctrl, aliases) {
         status: 'option_not_found',
         available: options.map((o) => getCleanText(o)).slice(0, 12),
       };
+    }
+    if (isControlDisabled(bestOpt)) {
+      await dismissOverlay();
+      return { status: 'disabled' };
     }
 
     const selectedText = getCleanText(bestOpt);
@@ -1521,7 +1575,6 @@ const rateKeywords = [
   "you've reached your limit",
   'reached your limit',
   'try again later',
-  '429',
   'access denied',
   'permission denied',
   '制限に達しました',
@@ -1548,6 +1601,11 @@ for (const s of alertSelectors) {
       const txt = (node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
       if (!txt || txt.length > 400) continue;
       const lower = txt.toLowerCase();
+      if (/(?:^|\\D)429(?:\\D|\$)/.test(lower)) {
+        rateLimited = true;
+        errorText = txt;
+        break;
+      }
       for (const kw of rateKeywords) {
         if (lower.includes(kw)) {
           rateLimited = true;
@@ -1568,7 +1626,14 @@ const imgs = new Set();
 for (const s of (cfg.generatedImageSelectors || [])) {
   try {
     document.querySelectorAll(s).forEach((el) => {
-      if (el && el.src && (el.naturalWidth || 0) >= cfg.minDim && (el.naturalHeight || 0) >= cfg.minDim) {
+      if (
+        el &&
+        el.tagName === 'IMG' &&
+        (!el.closest || !el.closest('ms-prompt-input-wrapper, ms-prompt-box, ms-chat-input, ms-navbar, header, nav, ms-run-settings')) &&
+        el.src &&
+        (el.naturalWidth || 0) >= cfg.minDim &&
+        (el.naturalHeight || 0) >= cfg.minDim
+      ) {
         imgs.add(el.src);
       }
     });

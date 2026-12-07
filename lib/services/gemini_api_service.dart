@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/app_settings.dart';
@@ -53,6 +53,7 @@ class GeminiApiService {
 
   static const int maxSingleReferenceBytes = 20 * 1024 * 1024;
   static const int maxTotalReferenceBytes = 50 * 1024 * 1024;
+  static const int _computeBase64ThresholdLength = 1024 * 1024;
   static const int _maxRetryDelayMs = 60000;
   static const Set<int> _retryableStatusCodes = {429, 500, 502, 503, 504};
   static const String _baseUrl =
@@ -142,7 +143,8 @@ class GeminiApiService {
     final seconds = int.tryParse(trimmed);
     if (seconds != null) {
       if (seconds <= 0) return 0;
-      return (seconds * 1000).clamp(0, _maxRetryDelayMs);
+      if (seconds >= _maxRetryDelayMs ~/ 1000) return _maxRetryDelayMs;
+      return seconds * 1000;
     }
     try {
       final retryAt = HttpDate.parse(trimmed);
@@ -247,6 +249,47 @@ class GeminiApiService {
     return null;
   }
 
+  String _buildRequestBodyJson({
+    required String prompt,
+    required List<Map<String, dynamic>> referenceParts,
+    required String aspectRatio,
+    String? imageSize,
+    String? thinkingLevel,
+  }) {
+    final parts = <Map<String, dynamic>>[];
+    if (prompt.trim().isNotEmpty) {
+      parts.add({'text': prompt.trim()});
+    }
+    parts.addAll(referenceParts);
+
+    final trimmedAspectRatio = aspectRatio.trim();
+    final hasExplicitAspectRatio =
+        trimmedAspectRatio.isNotEmpty &&
+        trimmedAspectRatio.toLowerCase() != 'auto';
+    final safeImageSize = _sanitizeImageSize(imageSize);
+    final safeThinkingLevel = _sanitizeThinkingLevel(thinkingLevel);
+    final hasImageConfig = hasExplicitAspectRatio || safeImageSize != null;
+    final body = <String, dynamic>{
+      'contents': [
+        {
+          'role': 'user',
+          'parts': parts,
+        },
+      ],
+      'generationConfig': {
+        'responseModalities': ['TEXT', 'IMAGE'],
+        if (hasImageConfig)
+          'imageConfig': {
+            if (hasExplicitAspectRatio) 'aspectRatio': trimmedAspectRatio,
+            if (safeImageSize != null) 'imageSize': safeImageSize,
+          },
+        if (safeThinkingLevel != null)
+          'thinkingConfig': {'thinkingLevel': safeThinkingLevel},
+      },
+    };
+    return jsonEncode(body);
+  }
+
   Future<GeminiImageGenerationResult> _generateSingleImageInternal({
     required int paneIndex,
     required String apiKey,
@@ -257,6 +300,7 @@ class GeminiApiService {
     String? imageSize,
     String? thinkingLevel,
     List<Map<String, dynamic>>? preEncodedReferenceParts,
+    String? preEncodedBody,
     void Function(String status)? onStatusUpdate,
   }) async {
     final stopwatch = Stopwatch()..start();
@@ -287,57 +331,33 @@ class GeminiApiService {
     final normalizedModelId = AppSettings.normalizeModelId(modelId);
 
     try {
-      final parts = <Map<String, dynamic>>[];
-      if (prompt.trim().isNotEmpty) {
-        parts.add({'text': prompt.trim()});
-      }
-
-      if (preEncodedReferenceParts != null) {
-        parts.addAll(preEncodedReferenceParts);
+      final String encodedBody;
+      if (preEncodedBody != null) {
+        encodedBody = preEncodedBody;
       } else {
-        parts.addAll(await _encodeReferenceParts(referenceImages));
-      }
-
-      if (_isDisposed) {
-        stopwatch.stop();
-        return GeminiImageGenerationResult(
-          paneIndex: paneIndex,
-          durationMs: stopwatch.elapsedMilliseconds,
-          errorMessage: '処理がキャンセルされました。',
+        final referenceParts =
+            preEncodedReferenceParts ??
+            await _encodeReferenceParts(referenceImages);
+        if (_isDisposed) {
+          stopwatch.stop();
+          return GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: stopwatch.elapsedMilliseconds,
+            errorMessage: '処理がキャンセルされました。',
+          );
+        }
+        encodedBody = _buildRequestBodyJson(
+          prompt: prompt,
+          referenceParts: referenceParts,
+          aspectRatio: aspectRatio,
+          imageSize: imageSize,
+          thinkingLevel: thinkingLevel,
         );
       }
 
       final uri = Uri.parse(
         '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}:generateContent',
       );
-
-      final trimmedAspectRatio = aspectRatio.trim();
-      final hasExplicitAspectRatio =
-          trimmedAspectRatio.isNotEmpty &&
-          trimmedAspectRatio.toLowerCase() != 'auto';
-      final safeImageSize = _sanitizeImageSize(imageSize);
-      final safeThinkingLevel = _sanitizeThinkingLevel(thinkingLevel);
-      final hasImageConfig = hasExplicitAspectRatio || safeImageSize != null;
-      final body = <String, dynamic>{
-        'contents': [
-          {
-            'role': 'user',
-            'parts': parts,
-          },
-        ],
-        'generationConfig': {
-          'responseModalities': ['TEXT', 'IMAGE'],
-          if (hasImageConfig)
-            'imageConfig': {
-              if (hasExplicitAspectRatio) 'aspectRatio': trimmedAspectRatio,
-              if (safeImageSize != null) 'imageSize': safeImageSize,
-            },
-          if (safeThinkingLevel != null)
-            'thinkingConfig': {'thinkingLevel': safeThinkingLevel},
-        },
-      };
-
-      final encodedBody = jsonEncode(body);
       final headers = {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey.trim(),
@@ -414,6 +434,25 @@ class GeminiApiService {
             continue;
           }
           rethrow;
+        } on IOException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries && !_isDisposed) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            onStatusUpdate?.call(
+              '通信エラー: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+            );
+            final ok = await _delayCancellable(delayMs);
+            if (!ok) {
+              stopwatch.stop();
+              return GeminiImageGenerationResult(
+                paneIndex: paneIndex,
+                durationMs: stopwatch.elapsedMilliseconds,
+                errorMessage: '処理がキャンセルされました。',
+              );
+            }
+            continue;
+          }
+          rethrow;
         }
 
         if (_isDisposed) {
@@ -430,7 +469,7 @@ class GeminiApiService {
             attempt: attempt,
             retryAfterHeader: response.headers['retry-after'],
           );
-          if (response.statusCode == 429) {
+          if (response.statusCode == 429 && attempt < _maxRetries) {
             _recordRateLimitCooldown(delayMs);
           }
           if (attempt < _maxRetries) {
@@ -494,6 +533,7 @@ class GeminiApiService {
           errorMessage: '$prefix: $apiMsg',
         );
       }
+      _rateLimitCooldownUntil = null;
 
       if (decoded == null) {
         return GeminiImageGenerationResult(
@@ -548,7 +588,17 @@ class GeminiApiService {
               final rawData = ImageMediaUtils.normalizeBase64Data(
                 inlineData['data'] as String,
               );
-              final decodedBytes = base64Decode(rawData);
+              final decodedBytes =
+                  rawData.length >= _computeBase64ThresholdLength
+                  ? await compute(base64Decode, rawData)
+                  : base64Decode(rawData);
+              if (_isDisposed) {
+                return GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: stopwatch.elapsedMilliseconds,
+                  errorMessage: '処理がキャンセルされました。',
+                );
+              }
               if (decodedBytes.isEmpty) {
                 return GeminiImageGenerationResult(
                   paneIndex: paneIndex,
@@ -661,7 +711,7 @@ class GeminiApiService {
       return results;
     }
 
-    List<Map<String, dynamic>>? preEncodedReferenceParts;
+    List<Map<String, dynamic>> preEncodedReferenceParts = const [];
     if (referenceImages.isNotEmpty) {
       try {
         preEncodedReferenceParts = await _encodeReferenceParts(referenceImages);
@@ -679,6 +729,28 @@ class GeminiApiService {
         return results;
       }
     }
+
+    if (_isDisposed) {
+      final results = <GeminiImageGenerationResult>[];
+      for (final paneIndex in paneIndices) {
+        final cancelled = GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: 0,
+          errorMessage: '処理がキャンセルされました。',
+        );
+        await onPaneCompleted?.call(cancelled);
+        results.add(cancelled);
+      }
+      return results;
+    }
+
+    final sharedEncodedBody = _buildRequestBodyJson(
+      prompt: prompt,
+      referenceParts: preEncodedReferenceParts,
+      aspectRatio: aspectRatio,
+      imageSize: imageSize,
+      thinkingLevel: thinkingLevel,
+    );
 
     final safeStaggerMs = staggerIntervalMs < 0 ? 0 : staggerIntervalMs;
     final futures = <Future<GeminiImageGenerationResult>>[];
@@ -718,6 +790,7 @@ class GeminiApiService {
           imageSize: imageSize,
           thinkingLevel: thinkingLevel,
           preEncodedReferenceParts: preEncodedReferenceParts,
+          preEncodedBody: sharedEncodedBody,
           onStatusUpdate: onPaneStatusUpdate == null
               ? null
               : (status) => onPaneStatusUpdate(paneIndex, status),

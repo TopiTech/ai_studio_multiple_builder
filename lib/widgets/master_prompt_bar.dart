@@ -46,7 +46,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
   }
 
   KeyEventResult _handlePromptKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
@@ -54,7 +56,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     if (!HardwareKeyboard.instance.isControlPressed) {
       return KeyEventResult.ignored;
     }
-    if (!widget.controller.isBroadcasting &&
+    if (event is KeyDownEvent &&
+        !widget.controller.isBroadcasting &&
         !widget.controller.isHeadlessAutoBatchRunning) {
       unawaited(_send());
     }

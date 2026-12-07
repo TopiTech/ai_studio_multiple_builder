@@ -341,6 +341,7 @@ class LibraryRepository {
     bool onlyWithImages = false,
     int? limit,
   }) async {
+    if (limit != null && limit <= 0) return [];
     final db = await _getDb();
     final whereParts = <String>[];
     final whereArgs = <Object?>[];

@@ -314,12 +314,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final ok = await widget.controller.logoutAccount(accountIndex);
       if (!mounted) return;
       final label = widget.controller.settings.accountLabel(accountIndex);
+      final String message;
+      if (ok) {
+        message = '$label からログアウトしました。';
+      } else if (widget.controller.isBroadcasting ||
+          widget.controller.isHeadlessAutoBatchRunning) {
+        message =
+            widget.controller.lastGlobalNotice ?? '$label のログアウトを実行できませんでした。';
+      } else {
+        message = '$label の Cookie 削除に失敗しました。';
+      }
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ok ? '$label からログアウトしました。' : '$label の Cookie 削除に失敗しました。',
-          ),
-        ),
+        SnackBar(content: Text(message)),
       );
     } catch (e) {
       if (!mounted) return;
@@ -742,6 +748,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         }
                       },
                     ),
+                    if (settings.userAgentPreset != UserAgentPreset.custom &&
+                        _uaError != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        _uaError!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                    ],
                     if (settings.userAgentPreset == UserAgentPreset.custom) ...[
                       const SizedBox(height: 12),
                       TextField(

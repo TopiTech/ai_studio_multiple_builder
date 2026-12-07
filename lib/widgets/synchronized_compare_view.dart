@@ -161,7 +161,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     required bool pickedOnly,
   }) async {
     if (_isExporting) return;
-    _isExporting = true;
+    setState(() => _isExporting = true);
     try {
       final dirUri = await FilePicker.pickDirectory(
         dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
@@ -220,9 +220,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         context,
       ).showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
     } finally {
-      _isExporting = false;
       if (mounted) {
+        setState(() => _isExporting = false);
         _focusNode.requestFocus();
+      } else {
+        _isExporting = false;
       }
     }
   }
@@ -332,7 +334,14 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 ),
                 PopupMenuButton<String>(
                   tooltip: 'エクスポート',
-                  icon: const Icon(Icons.file_download_outlined),
+                  enabled: !_isExporting,
+                  icon: _isExporting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.file_download_outlined),
                   onSelected: (value) {
                     if (value == 'picked') {
                       _exportSession(session, pickedOnly: true);

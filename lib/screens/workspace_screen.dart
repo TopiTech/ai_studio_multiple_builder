@@ -378,6 +378,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             final isWebView = ctrl.mode == WorkspaceMode.webview;
             final isDual =
                 ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+            final isBusy =
+                ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning;
             final acc1 = ctrl.settings.accountLabel(0);
             final acc2 = ctrl.settings.accountLabel(1);
 
@@ -421,20 +423,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           )
                           .toList(),
                       selected: {ctrl.layout},
-                      onSelectionChanged: (set) {
-                        if (ctrl.headlessMode) {
-                          runSheetAction(
-                            () async {
-                              await ctrl.setHeadlessMode(false);
-                              ctrl.setLayout(set.first);
+                      onSelectionChanged: isBusy
+                          ? null
+                          : (set) {
+                              if (ctrl.headlessMode) {
+                                runSheetAction(
+                                  () async {
+                                    await ctrl.setHeadlessMode(false);
+                                    if (!ctrl.headlessMode) {
+                                      ctrl.setLayout(set.first);
+                                    }
+                                  },
+                                  errorPrefix: 'レイアウト変更に失敗しました',
+                                  closeSheet: false,
+                                );
+                              } else {
+                                ctrl.setLayout(set.first);
+                              }
                             },
-                            errorPrefix: 'レイアウト変更に失敗しました',
-                            closeSheet: false,
-                          );
-                        } else {
-                          ctrl.setLayout(set.first);
-                        }
-                      },
                     ),
                     if (isWebView && ctrl.activePaneCount > 1) ...[
                       const SizedBox(height: 14),
@@ -474,16 +480,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       const Divider(height: 1),
                       ListTile(
                         contentPadding: EdgeInsets.zero,
+                        enabled: !isBusy,
                         leading: const Icon(Icons.open_in_browser),
                         title: Text(
                           ctrl.isWebViewImageMode
                               ? '全画面を画像生成の初期画面へ移動'
                               : '全画面をテキストの初期画面へ移動',
                         ),
-                        onTap: () => runSheetAction(
-                          ctrl.openAllPanesToAiStudio,
-                          errorPrefix: '画面の更新に失敗しました',
-                        ),
+                        onTap: isBusy
+                            ? null
+                            : () => runSheetAction(
+                                ctrl.openAllPanesToAiStudio,
+                                errorPrefix: '画面の更新に失敗しました',
+                              ),
                       ),
                       if (ctrl.isAdvancedMode && ctrl.isWebViewImageMode)
                         ListTile(
@@ -515,11 +524,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                             ),
                           ],
                           selected: {ctrl.settings.webViewAccountMode},
-                          onSelectionChanged: (set) => runSheetAction(
-                            () => ctrl.setWebViewAccountMode(set.first),
-                            errorPrefix: 'アカウントモードの切替に失敗しました',
-                            closeSheet: false,
-                          ),
+                          onSelectionChanged: isBusy
+                              ? null
+                              : (set) => runSheetAction(
+                                  () => ctrl.setWebViewAccountMode(set.first),
+                                  errorPrefix: 'アカウントモードの切替に失敗しました',
+                                  closeSheet: false,
+                                ),
                         ),
                       ],
                       const SizedBox(height: 8),
@@ -528,26 +539,32 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         runSpacing: 6,
                         children: [
                           OutlinedButton.icon(
-                            onPressed: () => runSheetAction(
-                              () => ctrl.openAccountLogin(0),
-                              errorPrefix: 'アカウント操作に失敗しました',
-                            ),
+                            onPressed: isBusy
+                                ? null
+                                : () => runSheetAction(
+                                    () => ctrl.openAccountLogin(0),
+                                    errorPrefix: 'アカウント操作に失敗しました',
+                                  ),
                             icon: const Icon(Icons.login, size: 16),
                             label: Text('$acc1 ログイン'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: () => runSheetAction(
-                              () => ctrl.reloadAccountPanes(0),
-                              errorPrefix: 'アカウント操作に失敗しました',
-                            ),
+                            onPressed: isBusy
+                                ? null
+                                : () => runSheetAction(
+                                    () => ctrl.reloadAccountPanes(0),
+                                    errorPrefix: 'アカウント操作に失敗しました',
+                                  ),
                             icon: const Icon(Icons.refresh, size: 16),
                             label: Text('$acc1 更新'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: () => runSheetAction(
-                              () => ctrl.logoutAccount(0),
-                              errorPrefix: 'アカウント操作に失敗しました',
-                            ),
+                            onPressed: isBusy
+                                ? null
+                                : () => runSheetAction(
+                                    () => ctrl.logoutAccount(0),
+                                    errorPrefix: 'アカウント操作に失敗しました',
+                                  ),
                             icon: const Icon(Icons.logout, size: 16),
                             label: Text('$acc1 ログアウト'),
                           ),
@@ -560,51 +577,55 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           runSpacing: 6,
                           children: [
                             OutlinedButton.icon(
-                              onPressed: () => runSheetAction(
-                                () => ctrl.openAccountLogin(1),
-                                errorPrefix: 'アカウント操作に失敗しました',
-                              ),
+                              onPressed: isBusy
+                                  ? null
+                                  : () => runSheetAction(
+                                      () => ctrl.openAccountLogin(1),
+                                      errorPrefix: 'アカウント操作に失敗しました',
+                                    ),
                               icon: const Icon(Icons.login, size: 16),
                               label: Text('$acc2 ログイン'),
                             ),
                             OutlinedButton.icon(
-                              onPressed: () => runSheetAction(
-                                () => ctrl.reloadAccountPanes(1),
-                                errorPrefix: 'アカウント操作に失敗しました',
-                              ),
+                              onPressed: isBusy
+                                  ? null
+                                  : () => runSheetAction(
+                                      () => ctrl.reloadAccountPanes(1),
+                                      errorPrefix: 'アカウント操作に失敗しました',
+                                    ),
                               icon: const Icon(Icons.refresh, size: 16),
                               label: Text('$acc2 更新'),
                             ),
                             OutlinedButton.icon(
-                              onPressed: () => runSheetAction(
-                                () => ctrl.logoutAccount(1),
-                                errorPrefix: 'アカウント操作に失敗しました',
-                              ),
+                              onPressed: isBusy
+                                  ? null
+                                  : () => runSheetAction(
+                                      () => ctrl.logoutAccount(1),
+                                      errorPrefix: 'アカウント操作に失敗しました',
+                                    ),
                               icon: const Icon(Icons.logout, size: 16),
                               label: Text('$acc2 ログアウト'),
                             ),
                             OutlinedButton(
-                              onPressed: () => runSheetAction(
-                                () => ctrl.setPaneAccountAssignments(const [
-                                  0,
-                                  1,
-                                  0,
-                                  1,
-                                ]),
-                                errorPrefix: 'アカウント配置の変更に失敗しました',
-                              ),
+                              onPressed: isBusy
+                                  ? null
+                                  : () => runSheetAction(
+                                      () => ctrl.setPaneAccountAssignments(
+                                        const [0, 1, 0, 1],
+                                      ),
+                                      errorPrefix: 'アカウント配置の変更に失敗しました',
+                                    ),
                               child: const Text('左右分割 (1・3=A1 / 2・4=A2)'),
                             ),
                             OutlinedButton(
-                              onPressed: () => runSheetAction(
-                                () => ctrl.setPaneAccountAssignments(const [
-                                  0,
-                                  0,
-                                  1,
-                                  1,
-                                ]),
-                                errorPrefix: 'アカウント配置の変更に失敗しました',
-                              ),
+                              onPressed: isBusy
+                                  ? null
+                                  : () => runSheetAction(
+                                      () => ctrl.setPaneAccountAssignments(
+                                        const [0, 0, 1, 1],
+                                      ),
+                                      errorPrefix: 'アカウント配置の変更に失敗しました',
+                                    ),
                               child: const Text('上下分割 (1・2=A1 / 3・4=A2)'),
                             ),
                           ],
@@ -853,7 +874,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         descendantsAreFocusable: false,
         child: IgnorePointer(
           child: OutlinedButton.icon(
-            onPressed: ctrl.isBroadcasting ? null : () {},
+            onPressed:
+                (ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning)
+                ? null
+                : () {},
             icon: Icon(
               isDual ? Icons.people_outline : Icons.manage_accounts_outlined,
               size: 15,
