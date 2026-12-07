@@ -386,7 +386,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       title: const Text('ヘッドレスモード'),
                       subtitle: const Text(
-                        '画面には1ページのみ表示し、バックグラウンドで4画面へ同じプロンプトを同時送信します（WebView モード / Android 推奨）。',
+                        '横長・デスクトップ画面でグリッドの代わりに1ページのみ表示し、バックグラウンドで4画面へ同時送信します（モバイルのタブ表示では標準でこの動作になります）。',
                       ),
                       value: settings.headlessMode,
                       onChanged: (v) => runGuardedUiAction(

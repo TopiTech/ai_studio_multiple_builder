@@ -12,10 +12,14 @@ class WebviewPaneWidget extends StatefulWidget {
     super.key,
     required this.paneIndex,
     required this.controller,
+    this.showHeader = true,
+    this.edgeToEdge = false,
   });
 
   final int paneIndex;
   final WorkspaceController controller;
+  final bool showHeader;
+  final bool edgeToEdge;
 
   @override
   State<WebviewPaneWidget> createState() => _WebviewPaneWidgetState();
@@ -97,21 +101,24 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 : state.currentUrl));
 
     return Container(
-      decoration: BoxDecoration(
-        border: Border.all(
-          color: ctrl.targetPanes[widget.paneIndex]
-              ? (accountIndex == 0
-                    ? theme.colorScheme.primary.withValues(alpha: 0.65)
-                    : theme.colorScheme.tertiary.withValues(alpha: 0.75))
-              : theme.dividerColor,
-          width: ctrl.targetPanes[widget.paneIndex] ? 1.5 : 1,
-        ),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      clipBehavior: Clip.antiAlias,
+      decoration: widget.edgeToEdge
+          ? null
+          : BoxDecoration(
+              border: Border.all(
+                color: ctrl.targetPanes[widget.paneIndex]
+                    ? (accountIndex == 0
+                          ? theme.colorScheme.primary.withValues(alpha: 0.65)
+                          : theme.colorScheme.tertiary.withValues(alpha: 0.75))
+                    : theme.dividerColor,
+                width: ctrl.targetPanes[widget.paneIndex] ? 1.5 : 1,
+              ),
+              borderRadius: BorderRadius.circular(8),
+            ),
+      clipBehavior: widget.edgeToEdge ? Clip.none : Clip.antiAlias,
       child: Column(
         children: [
-          Container(
+          if (widget.showHeader)
+            Container(
             height: 34,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             color: theme.colorScheme.surfaceContainerHighest,

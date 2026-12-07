@@ -28,6 +28,7 @@ class MasterPromptBar extends StatefulWidget {
 class _MasterPromptBarState extends State<MasterPromptBar> {
   bool _autoSubmitWebview = true;
   bool _isPickingImages = false;
+  bool _showCompactTargets = false;
 
   Future<void> _pickReferenceImages() async {
     if (_isPickingImages) return;
@@ -106,8 +107,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final showTargetChips = ctrl.activePaneCount > 1;
     final showCompactStaggerNotice =
         !isAdvanced && ctrl.settings.broadcastStaggerEnabled;
-    final showControlsRow =
-        showTargetChips || isAdvanced || showCompactStaggerNotice;
+    final useCompactTargetToggle =
+        isCompact && showTargetChips && !isAdvanced && !showCompactStaggerNotice;
+    final showControlsRow = useCompactTargetToggle
+        ? _showCompactTargets
+        : (showTargetChips || isAdvanced || showCompactStaggerNotice);
+    final selectedTargetCount = ctrl.targetPanes
+        .take(ctrl.activePaneCount)
+        .where((enabled) => enabled)
+        .length;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -120,7 +128,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       ),
       child: Padding(
         padding: isCompact
-            ? const EdgeInsets.fromLTRB(10, 6, 10, 8)
+            ? const EdgeInsets.fromLTRB(8, 5, 8, 6)
             : const EdgeInsets.fromLTRB(12, 8, 12, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -399,7 +407,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
             ],
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -408,14 +416,70 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                   tooltip: ctrl.isWebViewTextMode
                       ? '添付画像を追加（最大14枚）'
                       : '参照画像を追加（最大14枚）',
+                  visualDensity: isCompact ? VisualDensity.compact : null,
                   onPressed: _isPickingImages ? null : _pickReferenceImages,
                   icon: Badge(
                     isLabelVisible: ctrl.referenceImages.isNotEmpty,
                     label: Text('${ctrl.referenceImages.length}'),
-                    child: const Icon(Icons.add_photo_alternate_outlined),
+                    child: Icon(
+                      Icons.add_photo_alternate_outlined,
+                      size: isCompact ? 20 : 24,
+                    ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                if (useCompactTargetToggle) ...[
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: '送信対象画面を選択 ($selectedTargetCount/${ctrl.activePaneCount})',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => setState(
+                        () => _showCompactTargets = !_showCompactTargets,
+                      ),
+                      child: Container(
+                        height: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 7),
+                        decoration: BoxDecoration(
+                          color: _showCompactTargets
+                              ? theme.colorScheme.primaryContainer
+                              : theme.colorScheme.surface,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _showCompactTargets
+                                ? theme.colorScheme.primary.withValues(
+                                    alpha: 0.6,
+                                  )
+                                : theme.colorScheme.outlineVariant,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '$selectedTargetCount/${ctrl.activePaneCount}',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: _showCompactTargets
+                                    ? theme.colorScheme.onPrimaryContainer
+                                    : theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            Icon(
+                              _showCompactTargets
+                                  ? Icons.expand_more
+                                  : Icons.expand_less,
+                              size: 14,
+                              color: _showCompactTargets
+                                  ? theme.colorScheme.onPrimaryContainer
+                                  : theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                SizedBox(width: isCompact ? 6 : 8),
                 Expanded(
                   child: TextField(
                     controller: widget.promptController,
@@ -426,14 +490,20 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       filled: true,
                       fillColor: theme.colorScheme.surface,
                       hintText: isApi
-                          ? '選択ペインに並列生成するプロンプトを入力...'
+                          ? (isCompact
+                                ? 'プロンプトを入力...'
+                                : '選択ペインに並列生成するプロンプトを入力...')
                           : (ctrl.isWebViewImageMode
-                                ? 'AI Studio (画像生成) に一斉送信するプロンプトを入力...'
-                                : 'AI Studio (テキスト) に一斉送信するプロンプトを入力...'),
+                                ? (isCompact
+                                      ? '画像生成プロンプトを一斉送信...'
+                                      : 'AI Studio (画像生成) に一斉送信するプロンプトを入力...')
+                                : (isCompact
+                                      ? 'プロンプトを一斉送信...'
+                                      : 'AI Studio (テキスト) に一斉送信するプロンプトを入力...')),
                       isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: isCompact ? 10 : 12,
+                        vertical: isCompact ? 8 : 10,
                       ),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
@@ -441,10 +511,11 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                SizedBox(width: isCompact ? 6 : 8),
                 if (isCompact)
                   IconButton.filled(
                     tooltip: isApi ? '選択画面に並列生成' : '選択画面へ一斉送信',
+                    visualDensity: VisualDensity.compact,
                     onPressed: ctrl.isBroadcasting ? null : _send,
                     icon: ctrl.isBroadcasting
                         ? const SizedBox(
@@ -452,7 +523,10 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                             height: 18,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : Icon(isApi ? Icons.auto_awesome : Icons.send),
+                        : Icon(
+                            isApi ? Icons.auto_awesome : Icons.send,
+                            size: 19,
+                          ),
                   )
                 else
                   FilledButton.icon(

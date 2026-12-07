@@ -16,6 +16,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedTab = 0;
+  bool _isWorkspaceFocusMode = false;
   late bool _isInitialized;
 
   @override
@@ -72,10 +73,19 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final isWide = MediaQuery.sizeOf(context).width >= 820;
+    final isCompactWorkspace = !isWide && _selectedTab == 0;
+    final hideBottomNav = isCompactWorkspace && _isWorkspaceFocusMode;
     final pages = [
       WorkspaceScreen(
         controller: widget.controller,
-        onOpenSettings: () => setState(() => _selectedTab = 2),
+        onOpenSettings: () => setState(() {
+          _isWorkspaceFocusMode = false;
+          _selectedTab = 2;
+        }),
+        isFocusMode: isCompactWorkspace && _isWorkspaceFocusMode,
+        onToggleFocusMode: () => setState(
+          () => _isWorkspaceFocusMode = !_isWorkspaceFocusMode,
+        ),
       ),
       LibraryScreen(controller: widget.controller),
       SettingsScreen(controller: widget.controller),
@@ -99,89 +109,106 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     ];
 
+    final mainContent = Row(
+      children: [
+        if (isWide)
+          NavigationRail(
+            selectedIndex: _selectedTab,
+            onDestinationSelected: (i) => setState(() => _selectedTab = i),
+            labelType: NavigationRailLabelType.all,
+            destinations: [
+              const NavigationRailDestination(
+                icon: Icon(Icons.grid_view_outlined),
+                selectedIcon: Icon(Icons.grid_view),
+                label: Text('ワークスペース'),
+              ),
+              NavigationRailDestination(
+                icon: _buildLibraryBadge(Icons.photo_library_outlined),
+                selectedIcon: _buildLibraryBadge(Icons.photo_library),
+                label: const Text('画像ライブラリ'),
+              ),
+              const NavigationRailDestination(
+                icon: Icon(Icons.settings_outlined),
+                selectedIcon: Icon(Icons.settings),
+                label: Text('設定'),
+              ),
+            ],
+          ),
+        if (isWide) const VerticalDivider(width: 1),
+        Expanded(
+          key: const ValueKey('home_main_content'),
+          child: IndexedStack(index: _selectedTab, children: pages),
+        ),
+      ],
+    );
+
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'AI Studio Multiple Builder',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-        centerTitle: false,
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(
-            height: 1,
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
-        ),
-        actions: [
-          ListenableBuilder(
-            listenable: widget.controller,
-            builder: (context, _) {
-              if (!widget.controller.isAdvancedMode) {
-                return const SizedBox.shrink();
-              }
-              final scheme = Theme.of(context).colorScheme;
-              return Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: ActionChip(
-                  avatar: Icon(Icons.tune, size: 14, color: scheme.primary),
-                  label: Text(
-                    'アドバンス',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  side: BorderSide(color: scheme.primary.withValues(alpha: 0.4)),
-                  backgroundColor: scheme.primaryContainer.withValues(
-                    alpha: 0.45,
-                  ),
-                  tooltip: '設定でアドバンスモードを変更',
-                  onPressed: () => setState(() => _selectedTab = 2),
+      appBar: isCompactWorkspace
+          ? null
+          : AppBar(
+              title: const Text(
+                'AI Studio Multiple Builder',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+              centerTitle: false,
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(1),
+                child: Divider(
+                  height: 1,
+                  color: Theme.of(context).colorScheme.outlineVariant,
                 ),
-              );
-            },
-          ),
-        ],
-      ),
-      body: Row(
-        children: [
-          if (isWide)
-            NavigationRail(
-              selectedIndex: _selectedTab,
-              onDestinationSelected: (i) => setState(() => _selectedTab = i),
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                const NavigationRailDestination(
-                  icon: Icon(Icons.grid_view_outlined),
-                  selectedIcon: Icon(Icons.grid_view),
-                  label: Text('ワークスペース'),
-                ),
-                NavigationRailDestination(
-                  icon: _buildLibraryBadge(Icons.photo_library_outlined),
-                  selectedIcon: _buildLibraryBadge(Icons.photo_library),
-                  label: const Text('画像ライブラリ'),
-                ),
-                const NavigationRailDestination(
-                  icon: Icon(Icons.settings_outlined),
-                  selectedIcon: Icon(Icons.settings),
-                  label: Text('設定'),
+              ),
+              actions: [
+                ListenableBuilder(
+                  listenable: widget.controller,
+                  builder: (context, _) {
+                    if (!widget.controller.isAdvancedMode) {
+                      return const SizedBox.shrink();
+                    }
+                    final scheme = Theme.of(context).colorScheme;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: ActionChip(
+                        avatar: Icon(
+                          Icons.tune,
+                          size: 14,
+                          color: scheme.primary,
+                        ),
+                        label: Text(
+                          'アドバンス',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        side: BorderSide(
+                          color: scheme.primary.withValues(alpha: 0.4),
+                        ),
+                        backgroundColor: scheme.primaryContainer.withValues(
+                          alpha: 0.45,
+                        ),
+                        tooltip: '設定でアドバンスモードを変更',
+                        onPressed: () => setState(() => _selectedTab = 2),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
-          if (isWide) const VerticalDivider(width: 1),
-          Expanded(
-            key: const ValueKey('home_main_content'),
-            child: IndexedStack(index: _selectedTab, children: pages),
-          ),
-        ],
-      ),
-      bottomNavigationBar: isWide
+      body: isCompactWorkspace
+          ? SafeArea(bottom: hideBottomNav, child: mainContent)
+          : mainContent,
+      bottomNavigationBar: (isWide || hideBottomNav)
           ? null
           : NavigationBar(
+              height: 58,
               selectedIndex: _selectedTab,
-              onDestinationSelected: (i) => setState(() => _selectedTab = i),
+              onDestinationSelected: (i) => setState(() {
+                if (i != 0) _isWorkspaceFocusMode = false;
+                _selectedTab = i;
+              }),
               destinations: destinations,
             ),
     );

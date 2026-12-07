@@ -134,7 +134,7 @@ class GenerationSettingsBar extends StatelessWidget {
                 errorPrefix: 'WebView 設定の同期に失敗しました',
               ),
             ),
-          if (controller.isHeadlessActive)
+          if (controller.isHeadlessActive && !isCompact)
             const _SettingBadge(
               icon: Icons.layers_outlined,
               label: '1画面表示 / 4面送信',
@@ -147,7 +147,9 @@ class GenerationSettingsBar extends StatelessWidget {
           ),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+            padding: isCompact
+                ? const EdgeInsets.fromLTRB(8, 4, 8, 2)
+                : const EdgeInsets.fromLTRB(12, 6, 12, 2),
             child: Row(
               children: [
                 for (var i = 0; i < controls.length; i++) ...[

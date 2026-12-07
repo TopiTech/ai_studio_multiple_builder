@@ -5475,5 +5475,96 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets(
+      'Compact HomeScreen hides redundant AppBar and Headless chip, supports Focus mode and collapsible targets',
+      (tester) async {
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        final promptCtrl = TextEditingController();
+        addTearDown(() {
+          promptCtrl.dispose();
+          controller.dispose();
+        });
+        await tester.runAsync(() async {
+          await controller.initialize();
+          controller.setMode(WorkspaceMode.api);
+        });
+
+        final originalOnError = FlutterError.onError;
+        final errors = <FlutterErrorDetails>[];
+        FlutterError.onError = errors.add;
+        tester.view.physicalSize = const Size(360, 740);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        try {
+          await tester.pumpWidget(
+            MaterialApp(home: HomeScreen(controller: controller)),
+          );
+          await tester.pump();
+
+          final mediaSize = MediaQuery.sizeOf(
+            tester.element(find.byType(MasterPromptBar)),
+          );
+          expect(mediaSize.width, 360);
+          expect(controller.isAdvancedMode, isFalse);
+          expect(controller.settings.broadcastStaggerEnabled, isFalse);
+
+          // Compact workspace tab omits the top AppBar to maximize viewport.
+          expect(find.byType(AppBar), findsNothing);
+          // Redundant headless toggle is not shown on compact screens.
+          expect(find.text('ヘッドレス'), findsNothing);
+          // Compact bottom navigation bar is visible.
+          expect(find.byType(NavigationBar), findsOneWidget);
+          // MasterPromptBar collapses target chips behind the inline 4/4 pill.
+          expect(find.text('送信対象'), findsNothing);
+          expect(find.text('4/4'), findsOneWidget);
+
+          // Tapping 4/4 expands target chips and allows toggling a pane.
+          await tester.tap(find.text('4/4'));
+          await tester.pump();
+          expect(find.text('送信対象'), findsOneWidget);
+          await tester.tap(find.text('画面4'));
+          await tester.pump();
+          expect(find.text('3/4'), findsOneWidget);
+
+          // Open compact workspace controls bottom sheet.
+          await tester.tap(find.byTooltip('表示・アカウント設定'));
+          await tester.pumpAndSettle();
+          expect(find.text('ワークスペース設定'), findsOneWidget);
+          Navigator.of(tester.element(find.text('ワークスペース設定'))).pop();
+          await tester.pumpAndSettle();
+
+          // Enter Focus Mode: hides NavigationBar and MasterPromptBar.
+          await tester.tap(find.byTooltip('集中表示（全画面拡大）'));
+          await tester.pump();
+          expect(find.byType(NavigationBar), findsNothing);
+          expect(find.byType(MasterPromptBar), findsNothing);
+          expect(find.text('集中表示中'), findsOneWidget);
+
+          // Exit Focus Mode restores NavigationBar and MasterPromptBar.
+          await tester.tap(find.text('戻る'));
+          await tester.pump();
+          expect(find.byType(NavigationBar), findsOneWidget);
+          expect(find.byType(MasterPromptBar), findsOneWidget);
+
+          // Switching to Library tab restores the AppBar.
+          await tester.tap(find.text('画像ライブラリ'));
+          await tester.pump();
+          expect(find.byType(AppBar), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        } finally {
+          FlutterError.onError = originalOnError;
+        }
+        expect(errors, isEmpty);
+      },
+    );
   });
 }

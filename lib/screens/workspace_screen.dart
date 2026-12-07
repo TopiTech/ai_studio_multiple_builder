@@ -14,10 +14,14 @@ class WorkspaceScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    this.isFocusMode = false,
+    this.onToggleFocusMode,
   });
 
   final WorkspaceController controller;
   final VoidCallback onOpenSettings;
+  final bool isFocusMode;
+  final VoidCallback? onToggleFocusMode;
 
   @override
   State<WorkspaceScreen> createState() => _WorkspaceScreenState();
@@ -26,6 +30,18 @@ class WorkspaceScreen extends StatefulWidget {
 class _WorkspaceScreenState extends State<WorkspaceScreen> {
   final TextEditingController _promptController = TextEditingController();
   final List<GlobalKey> _webviewKeys = List.generate(4, (_) => GlobalKey());
+  bool _localFocusMode = false;
+
+  bool get _effectiveFocusMode =>
+      widget.onToggleFocusMode != null ? widget.isFocusMode : _localFocusMode;
+
+  void _toggleFocusMode() {
+    if (widget.onToggleFocusMode != null) {
+      widget.onToggleFocusMode!();
+    } else {
+      setState(() => _localFocusMode = !_localFocusMode);
+    }
+  }
 
   @override
   void dispose() {
@@ -47,9 +63,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   void _openLatestSessionCompare() {
     final latest = widget.controller.latestSession;
     if (latest == null) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
       return;
     }
     _openSessionCompare(latest.id);
@@ -60,13 +75,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final ctrl = widget.controller;
     final theme = Theme.of(context);
     final isCompactWidth = MediaQuery.sizeOf(context).width < 760;
+    final isFocusMode = isCompactWidth && _effectiveFocusMode;
 
     return ListenableBuilder(
       listenable: ctrl,
       builder: (context, _) {
         return Column(
           children: [
-            _buildHeader(ctrl, isCompactWidth: isCompactWidth),
+            if (!isFocusMode)
+              isCompactWidth
+                  ? _buildCompactHeader(ctrl)
+                  : _buildWideHeader(ctrl),
+            if (isFocusMode &&
+                (ctrl.mode == WorkspaceMode.api || ctrl.forceGridOnCompact))
+              _buildFocusExitStrip(ctrl),
             if (ctrl.lastGlobalNotice != null)
               Container(
                 width: double.infinity,
@@ -115,48 +137,496 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       promptController: _promptController,
                       onInspectSession: _openSessionCompare,
                     )
-                  : _buildWebviewArea(isCompactWidth),
+                  : _buildWebviewArea(isCompactWidth, isFocusMode: isFocusMode),
             ),
-            GenerationSettingsBar(controller: ctrl),
-            MasterPromptBar(
-              controller: ctrl,
-              promptController: _promptController,
-              onOpenSettings: widget.onOpenSettings,
-            ),
+            if (!isFocusMode) ...[
+              GenerationSettingsBar(controller: ctrl),
+              MasterPromptBar(
+                controller: ctrl,
+                promptController: _promptController,
+                onOpenSettings: widget.onOpenSettings,
+              ),
+            ],
           ],
         );
       },
     );
   }
 
-  ButtonStyle _compactSegmentStyle() {
+  ButtonStyle _compactSegmentStyle({double horizontalPadding = 10}) {
     return SegmentedButton.styleFrom(
       visualDensity: VisualDensity.compact,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+      minimumSize: Size.zero,
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 0),
     );
   }
 
-  Widget _buildHeader(
-    WorkspaceController ctrl, {
-    required bool isCompactWidth,
-  }) {
+  Widget _buildFocusExitStrip(WorkspaceController ctrl) {
+    final theme = Theme.of(context);
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        border: Border(
+          bottom: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.fullscreen, size: 15, color: theme.colorScheme.primary),
+          const SizedBox(width: 6),
+          Text(
+            '集中表示中',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.primary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const Spacer(),
+          TextButton.icon(
+            onPressed: _toggleFocusMode,
+            icon: const Icon(Icons.fullscreen_exit, size: 16),
+            label: const Text('戻る'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompactHeader(WorkspaceController ctrl) {
+    final theme = Theme.of(context);
+    final tightStyle = _compactSegmentStyle(horizontalPadding: 8);
+
+    final modeSelector = SegmentedButton<WorkspaceMode>(
+      showSelectedIcon: false,
+      style: tightStyle,
+      segments: const [
+        ButtonSegment(
+          value: WorkspaceMode.webview,
+          icon: Icon(Icons.web, size: 14),
+          label: Text('Web', style: TextStyle(fontSize: 12)),
+        ),
+        ButtonSegment(
+          value: WorkspaceMode.api,
+          icon: Icon(Icons.bolt, size: 14),
+          label: Text('API', style: TextStyle(fontSize: 12)),
+        ),
+      ],
+      selected: {ctrl.mode},
+      onSelectionChanged: (set) => ctrl.setMode(set.first),
+    );
+
+    final contentSelector = SegmentedButton<WebViewContentMode>(
+      showSelectedIcon: false,
+      style: tightStyle,
+      segments: const [
+        ButtonSegment(
+          value: WebViewContentMode.text,
+          icon: Icon(Icons.chat_outlined, size: 14),
+          label: Text('テキスト', style: TextStyle(fontSize: 12)),
+        ),
+        ButtonSegment(
+          value: WebViewContentMode.image,
+          icon: Icon(Icons.image_outlined, size: 14),
+          label: Text('画像', style: TextStyle(fontSize: 12)),
+        ),
+      ],
+      selected: {ctrl.webViewContentMode},
+      onSelectionChanged: (set) => runGuardedUiAction(
+        context,
+        () => ctrl.setWebViewContentMode(set.first),
+        errorPrefix: 'WebView モードの切替に失敗しました',
+      ),
+    );
+
+    final apiLayoutButton = PopupMenuButton<PaneLayout>(
+      tooltip: '画面数を選択',
+      initialValue: ctrl.layout,
+      onSelected: ctrl.setLayout,
+      itemBuilder: (context) => [
+        for (final layout in PaneLayout.values)
+          PopupMenuItem(
+            value: layout,
+            child: Row(
+              children: [
+                if (ctrl.layout == layout)
+                  Icon(Icons.check, size: 16, color: theme.colorScheme.primary)
+                else
+                  const SizedBox(width: 16),
+                const SizedBox(width: 8),
+                Text(layout.label),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.grid_view, size: 14, color: theme.colorScheme.primary),
+            const SizedBox(width: 4),
+            Text(ctrl.layout.label, style: theme.textTheme.labelMedium),
+            const Icon(Icons.arrow_drop_down, size: 16),
+          ],
+        ),
+      ),
+    );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        border: Border(
+          bottom: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    modeSelector,
+                    const SizedBox(width: 6),
+                    if (ctrl.mode == WorkspaceMode.webview)
+                      contentSelector
+                    else
+                      apiLayoutButton,
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            if (ctrl.isAdvancedMode &&
+                (ctrl.mode == WorkspaceMode.api || ctrl.isWebViewImageMode))
+              IconButton(
+                tooltip: '最新バッチを精査',
+                iconSize: 19,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.compare),
+                onPressed: _openLatestSessionCompare,
+              ),
+            IconButton(
+              tooltip: '表示・アカウント設定',
+              iconSize: 19,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.tune),
+              onPressed: () => _showCompactControlsSheet(ctrl),
+            ),
+            IconButton(
+              tooltip: '集中表示（全画面拡大）',
+              iconSize: 20,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.fullscreen),
+              onPressed: _toggleFocusMode,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showCompactControlsSheet(WorkspaceController ctrl) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return ListenableBuilder(
+          listenable: ctrl,
+          builder: (context, _) {
+            final theme = Theme.of(context);
+            final isWebView = ctrl.mode == WorkspaceMode.webview;
+            final isDual =
+                ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+            final acc1 = ctrl.settings.accountLabel(0);
+            final acc2 = ctrl.settings.accountLabel(1);
+
+            void runSheetAction(
+              Future<void> Function() action, {
+              required String errorPrefix,
+              bool closeSheet = true,
+            }) {
+              if (closeSheet) Navigator.of(sheetContext).pop();
+              runGuardedUiAction(
+                this.context,
+                action,
+                errorPrefix: errorPrefix,
+              );
+            }
+
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'ワークスペース設定',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text('画面数', style: theme.textTheme.labelMedium),
+                    const SizedBox(height: 6),
+                    SegmentedButton<PaneLayout>(
+                      showSelectedIcon: false,
+                      segments: PaneLayout.values
+                          .map(
+                            (layout) => ButtonSegment(
+                              value: layout,
+                              label: Text(layout.label),
+                            ),
+                          )
+                          .toList(),
+                      selected: {ctrl.layout},
+                      onSelectionChanged: (set) {
+                        if (ctrl.headlessMode) {
+                          runSheetAction(
+                            () async {
+                              await ctrl.setHeadlessMode(false);
+                              ctrl.setLayout(set.first);
+                            },
+                            errorPrefix: 'レイアウト変更に失敗しました',
+                            closeSheet: false,
+                          );
+                        } else {
+                          ctrl.setLayout(set.first);
+                        }
+                      },
+                    ),
+                    if (isWebView && ctrl.activePaneCount > 1) ...[
+                      const SizedBox(height: 14),
+                      Text('表示形式', style: theme.textTheme.labelMedium),
+                      const SizedBox(height: 6),
+                      SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment(
+                            value: false,
+                            icon: Icon(Icons.tab_outlined, size: 16),
+                            label: Text('タブ表示 (推奨)'),
+                          ),
+                          ButtonSegment(
+                            value: true,
+                            icon: Icon(Icons.grid_view, size: 16),
+                            label: Text('グリッド表示'),
+                          ),
+                        ],
+                        selected: {ctrl.forceGridOnCompact},
+                        onSelectionChanged: (set) {
+                          if (set.first != ctrl.forceGridOnCompact) {
+                            ctrl.toggleForceGridOnCompact();
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'タブ表示は1画面を大きく表示しながら、全画面へバックグラウンド同時送信します。',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    if (isWebView) ...[
+                      const SizedBox(height: 14),
+                      const Divider(height: 1),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.open_in_browser),
+                        title: Text(
+                          ctrl.isWebViewImageMode
+                              ? '全画面を画像生成の初期画面へ移動'
+                              : '全画面をテキストの初期画面へ移動',
+                        ),
+                        onTap: () => runSheetAction(
+                          ctrl.openAllPanesToAiStudio,
+                          errorPrefix: '画面の更新に失敗しました',
+                        ),
+                      ),
+                      if (ctrl.isAdvancedMode && ctrl.isWebViewImageMode)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.compare),
+                          title: const Text('最新バッチを精査'),
+                          onTap: () {
+                            Navigator.of(sheetContext).pop();
+                            _openLatestSessionCompare();
+                          },
+                        ),
+                      const Divider(height: 1),
+                      const SizedBox(height: 12),
+                      Text('アカウント管理', style: theme.textTheme.labelMedium),
+                      if (ctrl.isAdvancedMode) ...[
+                        const SizedBox(height: 8),
+                        SegmentedButton<WebViewAccountMode>(
+                          showSelectedIcon: false,
+                          segments: const [
+                            ButtonSegment(
+                              value: WebViewAccountMode.single,
+                              icon: Icon(Icons.person_outline, size: 16),
+                              label: Text('1アカウント'),
+                            ),
+                            ButtonSegment(
+                              value: WebViewAccountMode.dual,
+                              icon: Icon(Icons.people_outline, size: 16),
+                              label: Text('2アカウント'),
+                            ),
+                          ],
+                          selected: {ctrl.settings.webViewAccountMode},
+                          onSelectionChanged: (set) => runSheetAction(
+                            () => ctrl.setWebViewAccountMode(set.first),
+                            errorPrefix: 'アカウントモードの切替に失敗しました',
+                            closeSheet: false,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () => runSheetAction(
+                              () => ctrl.openAccountLogin(0),
+                              errorPrefix: 'アカウント操作に失敗しました',
+                            ),
+                            icon: const Icon(Icons.login, size: 16),
+                            label: Text('$acc1 ログイン'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => runSheetAction(
+                              () => ctrl.reloadAccountPanes(0),
+                              errorPrefix: 'アカウント操作に失敗しました',
+                            ),
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: Text('$acc1 更新'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => runSheetAction(
+                              () => ctrl.logoutAccount(0),
+                              errorPrefix: 'アカウント操作に失敗しました',
+                            ),
+                            icon: const Icon(Icons.logout, size: 16),
+                            label: Text('$acc1 ログアウト'),
+                          ),
+                        ],
+                      ),
+                      if (isDual) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () => runSheetAction(
+                                () => ctrl.openAccountLogin(1),
+                                errorPrefix: 'アカウント操作に失敗しました',
+                              ),
+                              icon: const Icon(Icons.login, size: 16),
+                              label: Text('$acc2 ログイン'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => runSheetAction(
+                                () => ctrl.reloadAccountPanes(1),
+                                errorPrefix: 'アカウント操作に失敗しました',
+                              ),
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: Text('$acc2 更新'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => runSheetAction(
+                                () => ctrl.logoutAccount(1),
+                                errorPrefix: 'アカウント操作に失敗しました',
+                              ),
+                              icon: const Icon(Icons.logout, size: 16),
+                              label: Text('$acc2 ログアウト'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () => runSheetAction(
+                                () => ctrl.setPaneAccountAssignments(const [
+                                  0,
+                                  1,
+                                  0,
+                                  1,
+                                ]),
+                                errorPrefix: 'アカウント配置の変更に失敗しました',
+                              ),
+                              child: const Text('左右分割 (1・3=A1 / 2・4=A2)'),
+                            ),
+                            OutlinedButton(
+                              onPressed: () => runSheetAction(
+                                () => ctrl.setPaneAccountAssignments(const [
+                                  0,
+                                  0,
+                                  1,
+                                  1,
+                                ]),
+                                errorPrefix: 'アカウント配置の変更に失敗しました',
+                              ),
+                              child: const Text('上下分割 (1・2=A1 / 3・4=A2)'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildWideHeader(WorkspaceController ctrl) {
     final theme = Theme.of(context);
     final style = _compactSegmentStyle();
 
     final modeSelector = SegmentedButton<WorkspaceMode>(
       showSelectedIcon: false,
       style: style,
-      segments: [
-        const ButtonSegment(
+      segments: const [
+        ButtonSegment(
           value: WorkspaceMode.webview,
           icon: Icon(Icons.web, size: 15),
           label: Text('WebView'),
         ),
         ButtonSegment(
           value: WorkspaceMode.api,
-          icon: const Icon(Icons.bolt, size: 15),
-          label: Text(isCompactWidth ? 'API' : '有料 API'),
+          icon: Icon(Icons.bolt, size: 15),
+          label: Text('有料 API'),
         ),
       ],
       selected: {ctrl.mode},
@@ -166,16 +636,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final contentSelector = SegmentedButton<WebViewContentMode>(
       showSelectedIcon: false,
       style: style,
-      segments: [
-        const ButtonSegment(
+      segments: const [
+        ButtonSegment(
           value: WebViewContentMode.text,
           icon: Icon(Icons.chat_outlined, size: 15),
           label: Text('テキスト'),
         ),
         ButtonSegment(
           value: WebViewContentMode.image,
-          icon: const Icon(Icons.image_outlined, size: 15),
-          label: Text(isCompactWidth ? '画像' : '画像生成'),
+          icon: Icon(Icons.image_outlined, size: 15),
+          label: Text('画像生成'),
         ),
       ],
       selected: {ctrl.webViewContentMode},
@@ -222,24 +692,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
 
     final isAdvanced = ctrl.isAdvancedMode;
-    final tabGridChip =
-        isCompactWidth &&
-            ctrl.mode == WorkspaceMode.webview &&
-            !ctrl.headlessMode &&
-            ctrl.layout != PaneLayout.single
-        ? FilterChip(
-            label: Text(ctrl.forceGridOnCompact ? 'グリッド表示' : 'タブ表示'),
-            avatar: Icon(
-              ctrl.forceGridOnCompact ? Icons.grid_view : Icons.tab_outlined,
-              size: 15,
-            ),
-            visualDensity: VisualDensity.compact,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            selected: ctrl.forceGridOnCompact,
-            onSelected: (_) => ctrl.toggleForceGridOnCompact(),
-          )
-        : null;
-
     final accountModeSelector = isAdvanced && ctrl.mode == WorkspaceMode.webview
         ? SegmentedButton<WebViewAccountMode>(
             showSelectedIcon: false,
@@ -314,73 +766,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
       ),
       child: Padding(
-        padding: isCompactWidth
-            ? const EdgeInsets.fromLTRB(10, 4, 6, 4)
-            : const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: isCompactWidth
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      modeSelector,
-                      const Spacer(),
-                      if (ctrl.mode == WorkspaceMode.webview) headlessChip,
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        if (ctrl.mode == WorkspaceMode.webview) ...[
-                          contentSelector,
-                          const SizedBox(width: 6),
-                        ],
-                        if (ctrl.mode == WorkspaceMode.api ||
-                            !ctrl.headlessMode) ...[
-                          layoutSelector,
-                          const SizedBox(width: 6),
-                        ],
-                        if (tabGridChip != null) ...[
-                          tabGridChip,
-                          const SizedBox(width: 6),
-                        ],
-                        if (accountModeSelector != null) ...[
-                          accountModeSelector,
-                          const SizedBox(width: 6),
-                        ],
-                        if (accountMenu != null) ...[
-                          accountMenu,
-                          const SizedBox(width: 6),
-                        ],
-                        if (refreshAllButton != null) ...[
-                          refreshAllButton,
-                          const SizedBox(width: 6),
-                        ],
-                        if (compareButton != null) compareButton,
-                      ],
-                    ),
-                  ),
-                ],
-              )
-            : Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  modeSelector,
-                  if (ctrl.mode == WorkspaceMode.webview) contentSelector,
-                  if (ctrl.mode == WorkspaceMode.api || !ctrl.headlessMode)
-                    layoutSelector,
-                  if (ctrl.mode == WorkspaceMode.webview) headlessChip,
-                  if (tabGridChip != null) tabGridChip,
-                  if (accountModeSelector != null) accountModeSelector,
-                  if (accountMenu != null) accountMenu,
-                  if (refreshAllButton != null) refreshAllButton,
-                  if (compareButton != null) compareButton,
-                ],
-              ),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            modeSelector,
+            if (ctrl.mode == WorkspaceMode.webview) contentSelector,
+            if (ctrl.mode == WorkspaceMode.api || !ctrl.headlessMode)
+              layoutSelector,
+            if (ctrl.mode == WorkspaceMode.webview) headlessChip,
+            if (accountModeSelector != null) accountModeSelector,
+            if (accountMenu != null) accountMenu,
+            if (refreshAllButton != null) refreshAllButton,
+            if (compareButton != null) compareButton,
+          ],
+        ),
       ),
     );
   }
@@ -477,8 +879,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     );
   }
 
-  Widget _buildWebviewArea(bool isCompactWidth) {
+  Widget _buildWebviewArea(bool isCompactWidth, {required bool isFocusMode}) {
     final ctrl = widget.controller;
+
+    // On compact screens (e.g. Android), Tab view already displays 1 pane at a
+    // time while broadcasting to all mounted panes in the background. Unify
+    // single-pane, tabbed multi-pane, and any persisted headless setting into
+    // one sleek integrated bar + edge-to-edge WebView unless grid is forced.
+    if (isCompactWidth && (ctrl.isHeadlessActive || !ctrl.forceGridOnCompact)) {
+      return _buildCompactTabbedWebviewArea(
+        paneCount: ctrl.activePaneCount,
+        isFocusMode: isFocusMode,
+      );
+    }
+
     if (ctrl.isHeadlessActive) {
       return _buildHeadlessWebviewArea();
     }
@@ -495,47 +909,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
     if (count == 1) {
       return Padding(padding: const EdgeInsets.all(8), child: panes.first);
-    }
-
-    if (isCompactWidth && !ctrl.forceGridOnCompact) {
-      return Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: List.generate(count, (i) {
-                    final selected = ctrl.focusedPaneIndex == i;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: ChoiceChip(
-                        showCheckmark: false,
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        label: Text('画面 ${i + 1}'),
-                        selected: selected,
-                        onSelected: (_) => ctrl.setFocusedPaneIndex(i),
-                      ),
-                    );
-                  }),
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: IndexedStack(
-                index: ctrl.focusedPaneIndex.clamp(0, count - 1),
-                children: panes,
-              ),
-            ),
-          ),
-        ],
-      );
     }
 
     if (count == 2) {
@@ -576,6 +949,288 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  /// Unified mobile/compact WebView layout: merges pane switcher tabs and
+  /// active-pane controls into a single 34dp strip and renders the WebView
+  /// edge-to-edge without a duplicate internal header.
+  Widget _buildCompactTabbedWebviewArea({
+    required int paneCount,
+    required bool isFocusMode,
+  }) {
+    final ctrl = widget.controller;
+    final theme = Theme.of(context);
+    final focusedIndex = ctrl.focusedPaneIndex.clamp(0, paneCount - 1);
+    final focusedState = ctrl.paneStates[focusedIndex];
+    final isDualAccount =
+        ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+    final focusedAccountIndex = ctrl.accountIndexForPane(focusedIndex);
+    final showCapture = ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
+    final isLoginPage = WorkspaceController.isGoogleLoginUrl(
+      focusedState.currentUrl,
+    );
+
+    final panes = List.generate(
+      paneCount,
+      (i) => WebviewPaneWidget(
+        key: _webviewKeys[i],
+        paneIndex: i,
+        controller: ctrl,
+        showHeader: false,
+        edgeToEdge: true,
+      ),
+    );
+
+    return Column(
+      children: [
+        Container(
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest.withValues(
+              alpha: 0.75,
+            ),
+            border: Border(
+              bottom: BorderSide(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              if (paneCount > 1)
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: List.generate(paneCount, (i) {
+                        final selected = focusedIndex == i;
+                        final state = ctrl.paneStates[i];
+                        final isTarget = ctrl.targetPanes[i];
+                        final accountIndex = ctrl.accountIndexForPane(i);
+                        final accent = accountIndex == 0
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.tertiary;
+
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Tooltip(
+                            message: '画面${i + 1}を表示（長押しで送信対象を切替）',
+                            child: Material(
+                              color: selected
+                                  ? accent.withValues(alpha: 0.16)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(14),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () => ctrl.setFocusedPaneIndex(i),
+                                onLongPress: () => ctrl.toggleTargetPane(i),
+                                child: Container(
+                                  height: 26,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: selected
+                                          ? accent.withValues(alpha: 0.75)
+                                          : theme.colorScheme.outlineVariant
+                                                .withValues(alpha: 0.65),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (state.isWebLoading)
+                                        const SizedBox(
+                                          width: 10,
+                                          height: 10,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.5,
+                                          ),
+                                        )
+                                      else
+                                        Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: isTarget
+                                                ? accent
+                                                : theme.colorScheme.outline
+                                                      .withValues(alpha: 0.45),
+                                          ),
+                                        ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '${i + 1}',
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              fontWeight: selected
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              color: selected
+                                                  ? accent
+                                                  : theme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ),
+                )
+              else
+                Expanded(
+                  child: Row(
+                    children: [
+                      if (focusedState.isWebLoading)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 6),
+                          child: SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(strokeWidth: 1.8),
+                          ),
+                        ),
+                      Expanded(
+                        child: Text(
+                          focusedState.lastStatusMessage ??
+                              (isLoginPage ? 'ログイン待ち' : 'Google AI Studio'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (isDualAccount)
+                Padding(
+                  padding: const EdgeInsets.only(right: 2),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => runGuardedUiAction(
+                      context,
+                      () => ctrl.togglePaneAccount(focusedIndex),
+                      errorPrefix: 'アカウント切替に失敗しました',
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: focusedAccountIndex == 0
+                            ? theme.colorScheme.primaryContainer
+                            : theme.colorScheme.tertiaryContainer,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'A${focusedAccountIndex + 1}',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: focusedAccountIndex == 0
+                              ? theme.colorScheme.onPrimaryContainer
+                              : theme.colorScheme.onTertiaryContainer,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (paneCount > 1 &&
+                  (focusedState.lastStatusMessage != null || isLoginPage))
+                Tooltip(
+                  message: focusedState.lastStatusMessage ?? 'ログイン待ち',
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Icon(
+                      isLoginPage
+                          ? Icons.lock_outline
+                          : Icons.check_circle_outline,
+                      size: 14,
+                      color: isLoginPage
+                          ? theme.colorScheme.tertiary
+                          : theme.colorScheme.primary,
+                    ),
+                  ),
+                ),
+              IconButton(
+                tooltip: ctrl.isWebViewImageMode
+                    ? '${ctrl.selectedImageModelPreset.shortLabel} (画像生成) へ'
+                    : 'AI Studio テキスト新規チャットへ',
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                iconSize: 16,
+                icon: const Icon(Icons.home_outlined),
+                onPressed: () => runGuardedUiAction(
+                  context,
+                  () =>
+                      ctrl.openUrlInPane(focusedIndex, ctrl.activeAiStudioUrl),
+                  errorPrefix: 'ページの移動に失敗しました',
+                ),
+              ),
+              if (showCapture)
+                IconButton(
+                  tooltip: 'この画面の画像をライブラリへ回収',
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  iconSize: 16,
+                  icon: const Icon(Icons.download_for_offline_outlined),
+                  onPressed: () => runGuardedUiAction(
+                    context,
+                    () => ctrl.manualCaptureFromPane(focusedIndex),
+                    errorPrefix: '画像回収に失敗しました',
+                  ),
+                ),
+              IconButton(
+                tooltip: 'リロード',
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                iconSize: 16,
+                icon: const Icon(Icons.refresh),
+                onPressed: () => runGuardedUiAction(
+                  context,
+                  () => ctrl.reloadPane(focusedIndex),
+                  errorPrefix: 'リロードに失敗しました',
+                ),
+              ),
+              if (isFocusMode)
+                IconButton(
+                  tooltip: '集中表示を終了',
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  iconSize: 17,
+                  color: theme.colorScheme.primary,
+                  icon: const Icon(Icons.fullscreen_exit),
+                  onPressed: _toggleFocusMode,
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: IndexedStack(index: focusedIndex, children: panes),
+        ),
+      ],
     );
   }
 
