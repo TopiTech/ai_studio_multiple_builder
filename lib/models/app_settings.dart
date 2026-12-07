@@ -658,6 +658,16 @@ class AppSettings {
     }
     if (uri.userInfo.isNotEmpty) return false;
     if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
+    final host = uri.host.toLowerCase();
+    final isGoogleOfficialHost =
+        host == 'aistudio.google.com' ||
+        host.endsWith('.aistudio.google.com') ||
+        host == 'accounts.google.com' ||
+        host.endsWith('.accounts.google.com');
+    if (isGoogleOfficialHost &&
+        (scheme != 'https' || (uri.hasPort && uri.port != 443))) {
+      return false;
+    }
     return true;
   }
 

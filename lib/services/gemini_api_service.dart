@@ -101,45 +101,23 @@ class GeminiApiService {
   Future<List<Map<String, dynamic>>> _encodeReferenceParts(
     List<ReferenceImageItem> referenceImages,
   ) async {
-    final encoded = <Map<String, dynamic>>[];
-    var totalBytes = 0;
-    var estimatedTotalBytes = 0;
-    for (final ref in referenceImages) {
-      final declaredLength = await ref.length();
-      if (declaredLength == 0) {
-        throw FormatException('参照画像「${ref.fileName}」が空です。');
-      }
-      if (declaredLength > maxSingleReferenceBytes) {
-        throw FormatException(
-          '参照画像「${ref.fileName}」がサイズ上限 (20MB) を超えています。',
-        );
-      }
-      estimatedTotalBytes += declaredLength;
-      if (estimatedTotalBytes > maxTotalReferenceBytes) {
-        throw const FormatException('参照画像の合計サイズが上限 (50MB) を超えています。');
-      }
-
-      final bytes = await ref.readBytes();
-      if (bytes.isEmpty) {
-        throw FormatException('参照画像「${ref.fileName}」が空です。');
-      }
-      if (bytes.length > maxSingleReferenceBytes) {
-        throw FormatException(
-          '参照画像「${ref.fileName}」がサイズ上限 (20MB) を超えています。',
-        );
-      }
-      totalBytes += bytes.length;
-      if (totalBytes > maxTotalReferenceBytes) {
-        throw const FormatException('参照画像の合計サイズが上限 (50MB) を超えています。');
-      }
-      encoded.add({
-        'inlineData': {
-          'mimeType': ImageMediaUtils.sanitizeMimeType(ref.mimeType),
-          'data': base64Encode(bytes),
+    final validated = await ReferenceImageItem.readValidatedList(
+      referenceImages,
+      maxSingleBytes: maxSingleReferenceBytes,
+      maxTotalBytes: maxTotalReferenceBytes,
+      singleLimitLabel: 'サイズ上限 (20MB)',
+      totalLimitLabel: '上限 (50MB)',
+      isCancelled: () => _isDisposed,
+    );
+    return [
+      for (final entry in validated)
+        {
+          'inlineData': {
+            'mimeType': entry.mimeType,
+            'data': base64Encode(entry.bytes),
+          },
         },
-      });
-    }
-    return encoded;
+    ];
   }
 
   Future<GeminiImageGenerationResult> generateSingleImage({
@@ -366,10 +344,9 @@ class GeminiApiService {
                   !trimmedMime.contains('svg'));
           if (isSupportedImageMime) {
             try {
-              var rawData = (inlineData['data'] as String).trim();
-              if (rawData.contains(RegExp(r'\s'))) {
-                rawData = rawData.replaceAll(RegExp(r'\s+'), '');
-              }
+              final rawData = ImageMediaUtils.normalizeBase64Data(
+                inlineData['data'] as String,
+              );
               final decodedBytes = base64Decode(rawData);
               if (decodedBytes.isEmpty) {
                 return GeminiImageGenerationResult(
@@ -420,6 +397,13 @@ class GeminiApiService {
       );
     } catch (e) {
       stopwatch.stop();
+      if (_isDisposed) {
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage: '処理がキャンセルされました。',
+        );
+      }
       return GeminiImageGenerationResult(
         paneIndex: paneIndex,
         durationMs: stopwatch.elapsedMilliseconds,
@@ -592,6 +576,9 @@ class GeminiApiService {
           'HTTP ${response.statusCode}';
       return (false, '接続失敗 (${response.statusCode}): $msg');
     } catch (e) {
+      if (_isDisposed) {
+        return (false, '接続テストはキャンセルされました。');
+      }
       return (false, '接続エラー: $e');
     }
   }

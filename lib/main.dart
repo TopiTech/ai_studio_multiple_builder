@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'controllers/workspace_controller.dart';
@@ -13,25 +15,50 @@ Future<void> main() async {
 
   final profileManager = WebViewProfileManager();
   await profileManager.ensureEnvironment(0);
+  final libraryRepository = LibraryRepository();
 
   final controller = WorkspaceController(
     settingsService: SettingsService(),
-    libraryRepository: LibraryRepository(),
+    libraryRepository: libraryRepository,
     geminiApiService: GeminiApiService(),
     profileManager: profileManager,
   );
   await controller.initialize();
 
-  runApp(AiStudioMultipleBuilderApp(controller: controller));
+  runApp(
+    AiStudioMultipleBuilderApp(
+      controller: controller,
+      onDispose: () {
+        unawaited(profileManager.dispose());
+        unawaited(libraryRepository.close());
+      },
+    ),
+  );
 }
 
-class AiStudioMultipleBuilderApp extends StatelessWidget {
+class AiStudioMultipleBuilderApp extends StatefulWidget {
   const AiStudioMultipleBuilderApp({
     super.key,
     required this.controller,
+    this.onDispose,
   });
 
   final WorkspaceController controller;
+  final VoidCallback? onDispose;
+
+  @override
+  State<AiStudioMultipleBuilderApp> createState() =>
+      _AiStudioMultipleBuilderAppState();
+}
+
+class _AiStudioMultipleBuilderAppState
+    extends State<AiStudioMultipleBuilderApp> {
+  @override
+  void dispose() {
+    widget.controller.dispose();
+    widget.onDispose?.call();
+    super.dispose();
+  }
 
   ThemeData _buildTheme(Brightness brightness, Color seedColor) {
     final scheme = ColorScheme.fromSeed(
@@ -67,7 +94,7 @@ class AiStudioMultipleBuilderApp extends StatelessWidget {
       themeMode: ThemeMode.system,
       theme: _buildTheme(Brightness.light, const Color(0xFF1A73E8)),
       darkTheme: _buildTheme(Brightness.dark, const Color(0xFF8AB4F8)),
-      home: HomeScreen(controller: controller),
+      home: HomeScreen(controller: widget.controller),
     );
   }
 }

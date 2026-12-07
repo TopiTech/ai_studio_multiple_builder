@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -82,6 +81,7 @@ class WorkspaceController extends ChangeNotifier {
          libraryRepository,
          geminiApiService,
          profileManager ?? WebViewProfileManager(),
+         profileManager == null,
        );
 
   WorkspaceController._(
@@ -89,12 +89,14 @@ class WorkspaceController extends ChangeNotifier {
     this._libraryRepository,
     this._geminiApiService,
     this._profileManager,
+    this._ownsProfileManager,
   );
 
   final SettingsService _settingsService;
   final LibraryRepository _libraryRepository;
   final GeminiApiService _geminiApiService;
   final WebViewProfileManager _profileManager;
+  final bool _ownsProfileManager;
 
   AppSettings _settings = const AppSettings();
   AppSettings get settings => _settings;
@@ -169,6 +171,10 @@ class WorkspaceController extends ChangeNotifier {
   final List<bool> _paneWasOnLoginPage = List.filled(4, false);
   final List<int> _apiGenerationSeq = List.filled(4, 0);
   final Set<int> _pendingSingleRegeneratePanes = {};
+  bool isPaneApiBusy(int paneIndex) =>
+      _isValidPaneIndex(paneIndex) &&
+      (_paneStates[paneIndex].isApiGenerating ||
+          _pendingSingleRegeneratePanes.contains(paneIndex));
   final List<PaneRuntimeState> _paneStates = List.generate(
     4,
     (index) => PaneRuntimeState(index: index),
@@ -326,6 +332,9 @@ class WorkspaceController extends ChangeNotifier {
     _webControllers.fillRange(0, _webControllers.length, null);
     _sessionsById.clear();
     _geminiApiService.dispose();
+    if (_ownsProfileManager) {
+      unawaited(_profileManager.dispose());
+    }
     super.dispose();
   }
 
@@ -517,10 +526,24 @@ class WorkspaceController extends ChangeNotifier {
         updated.paneAccountAssignments,
       ),
     );
+    final effectiveApiModel = normalizedCustomModelId.isNotEmpty
+        ? normalizedCustomModelId
+        : baseNormalized.apiModelId;
+    final webViewUrlModel = AppSettings.imageModelIdFromUrl(
+      baseNormalized.aiStudioImageUrl,
+    );
+    final apiModelChanged =
+        baseNormalized.apiModelId != _settings.apiModelId ||
+        normalizedCustomModelId != _settings.customApiModelId;
+    final modelIdForConstraints =
+        (isWebViewImageMode &&
+                !apiModelChanged &&
+                webViewUrlModel != null &&
+                GeminiImageModelPreset.findByModelId(webViewUrlModel) != null)
+            ? webViewUrlModel
+            : effectiveApiModel;
     final presetForSettings = GeminiImageModelPreset.findByModelId(
-      normalizedCustomModelId.isNotEmpty
-          ? normalizedCustomModelId
-          : baseNormalized.apiModelId,
+      modelIdForConstraints,
     );
     final resolutionNormalized = presetForSettings == null
         ? baseNormalized
@@ -747,6 +770,12 @@ class WorkspaceController extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  void _resetWebviewSessionContext() {
+    _webviewSessionEpoch++;
+    _activeWebviewSessionId = null;
+    _pendingWebviewSession = null;
+  }
+
   Future<void> setWebViewContentMode(WebViewContentMode nextMode) async {
     if (_isDisposed) return;
     if (_webViewContentMode == nextMode) return;
@@ -757,6 +786,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     final seq = ++_webViewContentModeSeq;
     _webViewContentMode = nextMode;
+    _resetWebviewSessionContext();
     if (nextMode != WebViewContentMode.image) {
       _cancelPendingWebviewSettingsSync();
     }
@@ -779,13 +809,6 @@ class WorkspaceController extends ChangeNotifier {
         } catch (_) {}
       }),
     );
-    if (_isDisposed || seq != _webViewContentModeSeq) return;
-    for (var i = 0; i < 4; i++) {
-      if (_isDisposed || seq != _webViewContentModeSeq) return;
-      if (_webControllers[i] != null) {
-        await installObserverOnPane(i, forceConfigUpdate: true);
-      }
-    }
   }
 
   void setLayout(PaneLayout layout) {
@@ -888,8 +911,29 @@ class WorkspaceController extends ChangeNotifier {
     );
     _safeNotifyListeners();
 
-    if (!loading &&
-        isConfiguredAiStudioDestination(effectiveUrl) &&
+    if (!loading) {
+      _handleLoginTransitionIfNeeded(paneIndex, effectiveUrl);
+    }
+  }
+
+  void updateWebPaneVisitedUrl(int paneIndex, String? url) {
+    if (!_isValidPaneIndex(paneIndex) || url == null || url.isEmpty) return;
+    if (isGoogleLoginUrl(url)) {
+      _paneWasOnLoginPage[paneIndex] = true;
+    }
+    if (_paneStates[paneIndex].currentUrl != url) {
+      _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+        currentUrl: url,
+      );
+      _safeNotifyListeners();
+    }
+    if (!_paneStates[paneIndex].isWebLoading) {
+      _handleLoginTransitionIfNeeded(paneIndex, url);
+    }
+  }
+
+  void _handleLoginTransitionIfNeeded(int paneIndex, String effectiveUrl) {
+    if (isConfiguredAiStudioDestination(effectiveUrl) &&
         _paneWasOnLoginPage[paneIndex]) {
       _paneWasOnLoginPage[paneIndex] = false;
       if (_needsImageModelRedirectAfterLogin(effectiveUrl)) {
@@ -994,6 +1038,9 @@ class WorkspaceController extends ChangeNotifier {
     if (_rejectIfBroadcasting('画面を更新する操作')) return;
     final targetPanes = visiblePanesForAccount(accountIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
+    if (targetPanes.isNotEmpty) {
+      _resetWebviewSessionContext();
+    }
     for (final paneIndex in targetPanes) {
       if (_isDisposed) return;
       try {
@@ -1018,6 +1065,7 @@ class WorkspaceController extends ChangeNotifier {
     final targetPanes = visiblePanesForAccount(accountIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
     if (cleared) {
+      _resetWebviewSessionContext();
       for (final paneIndex in targetPanes) {
         if (_isDisposed) return true;
         _paneWasOnLoginPage[paneIndex] = false;
@@ -1049,9 +1097,10 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> openUrlInPane(int paneIndex, String url) async {
     if (!_isValidPaneIndex(paneIndex) || _isDisposed) return;
     if (_rejectIfBroadcasting('画面を移動する操作')) return;
-    if (!AppSettings.isValidAiStudioUrl(url)) {
+    if (!AppSettings.isValidAiStudioUrl(url) ||
+        (!isConfiguredAiStudioDestination(url) && !isGoogleLoginUrl(url))) {
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
-        lastStatusMessage: '無効な URL のため移動をブロックしました',
+        lastStatusMessage: '無効または許可されていない URL のため移動をブロックしました',
       );
       _safeNotifyListeners();
       return;
@@ -1066,6 +1115,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> openAllPanesToAiStudio() async {
     if (_isDisposed) return;
     if (_rejectIfBroadcasting('全画面を移動する操作')) return;
+    _resetWebviewSessionContext();
     final url = WebUri(activeAiStudioUrl);
     for (var i = 0; i < activePaneCount; i++) {
       if (_isDisposed) return;
@@ -1220,7 +1270,8 @@ class WorkspaceController extends ChangeNotifier {
         modelId: 'ai-studio-web',
         aspectRatio: pendingMeta?.aspectRatio ?? _settings.aspectRatio,
       );
-      if (epoch == _webviewSessionEpoch && !_isDisposed) {
+      if (_isDisposed) return session.id;
+      if (epoch == _webviewSessionEpoch) {
         _activeWebviewSessionId = session.id;
         _pendingWebviewSession = null;
       }
@@ -1236,20 +1287,6 @@ class WorkspaceController extends ChangeNotifier {
         _pendingWebviewSessionFuture = null;
       }
     }
-  }
-
-  static String _normalizeCapturedBase64(String raw) {
-    var trimmed = raw.trim();
-    if (trimmed.startsWith('data:')) {
-      final commaIdx = trimmed.indexOf(',');
-      if (commaIdx != -1) {
-        trimmed = trimmed.substring(commaIdx + 1);
-      }
-    }
-    if (trimmed.contains(RegExp(r'\s'))) {
-      trimmed = trimmed.replaceAll(RegExp(r'\s+'), '');
-    }
-    return trimmed;
   }
 
   void _replaceSessionInMemoryLists(GenerationSession updatedSession) {
@@ -1301,7 +1338,7 @@ class WorkspaceController extends ChangeNotifier {
       return false;
     }
 
-    final cleanedBase64 = _normalizeCapturedBase64(base64Data);
+    final cleanedBase64 = ImageMediaUtils.normalizeBase64Data(base64Data);
     if (cleanedBase64.isEmpty) return false;
     if (cleanedBase64.length > ((_maxCapturedImageBytes * 4) ~/ 3) + 8) {
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -1342,6 +1379,11 @@ class WorkspaceController extends ChangeNotifier {
         lastStatusMessage: '画像をライブラリに保存しました',
       );
       _updateCachedSessionWithImage(sessionId, record);
+      final updatedSession = findSessionById(sessionId);
+      if (updatedSession != null && updatedSession.images.isNotEmpty) {
+        _latestSession = updatedSession;
+      }
+      _safeNotifyListeners();
       await refreshLibrary();
       return true;
     } catch (e) {
@@ -1454,6 +1496,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> _navigateAllActivePanesToActiveUrl() async {
     if (_isDisposed) return;
+    _resetWebviewSessionContext();
     final targetUri = WebUri(activeAiStudioUrl);
     final count = activePaneCount;
     for (var i = 0; i < count; i++) {
@@ -1464,13 +1507,6 @@ class WorkspaceController extends ChangeNotifier {
       try {
         await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
       } catch (_) {}
-    }
-    if (_isDisposed) return;
-    for (var i = 0; i < count; i++) {
-      if (_isDisposed) return;
-      if (_webControllers[i] != null) {
-        await installObserverOnPane(i, forceConfigUpdate: true);
-      }
     }
   }
 
@@ -1686,7 +1722,7 @@ class WorkspaceController extends ChangeNotifier {
       );
       final asyncResult = await controller
           .callAsyncJavaScript(functionBody: functionBody)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 20));
       if (_isDisposed ||
           _isBroadcasting ||
           !isWebViewImageMode ||
@@ -1884,46 +1920,20 @@ class WorkspaceController extends ChangeNotifier {
     final refsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
     final refPayloads = <Map<String, String>>[];
     try {
-      var totalBytes = 0;
-      var estimatedTotalBytes = 0;
-      for (final ref in refsSnapshot) {
-        final declaredLength = await ref.length();
-        if (_isDisposed) return;
-        if (declaredLength == 0) {
-          throw FormatException('参照画像「${ref.fileName}」が空です。');
-        }
-        if (declaredLength > _maxSingleWebviewRefBytes) {
-          throw FormatException(
-            '参照画像「${ref.fileName}」が WebView 送信上限 (15MB) を超えています。',
-          );
-        }
-        estimatedTotalBytes += declaredLength;
-        if (estimatedTotalBytes > _maxTotalWebviewRefBytes) {
-          throw const FormatException(
-            '参照画像の合計サイズが WebView 送信上限 (30MB) を超えています。',
-          );
-        }
-
-        final bytes = await ref.readBytes();
-        if (_isDisposed) return;
-        if (bytes.isEmpty) {
-          throw FormatException('参照画像「${ref.fileName}」が空です。');
-        }
-        if (bytes.length > _maxSingleWebviewRefBytes) {
-          throw FormatException(
-            '参照画像「${ref.fileName}」が WebView 送信上限 (15MB) を超えています。',
-          );
-        }
-        totalBytes += bytes.length;
-        if (totalBytes > _maxTotalWebviewRefBytes) {
-          throw const FormatException(
-            '参照画像の合計サイズが WebView 送信上限 (30MB) を超えています。',
-          );
-        }
+      final validated = await ReferenceImageItem.readValidatedList(
+        refsSnapshot,
+        maxSingleBytes: _maxSingleWebviewRefBytes,
+        maxTotalBytes: _maxTotalWebviewRefBytes,
+        singleLimitLabel: 'WebView 送信上限 (15MB)',
+        totalLimitLabel: 'WebView 送信上限 (30MB)',
+        isCancelled: () => _isDisposed,
+      );
+      if (_isDisposed) return;
+      for (final entry in validated) {
         refPayloads.add({
-          'name': ref.fileName,
-          'mimeType': ImageMediaUtils.sanitizeMimeType(ref.mimeType),
-          'base64': base64Encode(bytes),
+          'name': entry.item.fileName,
+          'mimeType': entry.mimeType,
+          'base64': base64Encode(entry.bytes),
         });
       }
     } catch (e) {
@@ -2195,25 +2205,32 @@ class WorkspaceController extends ChangeNotifier {
 
     var successCount = 0;
     try {
-      for (final ref in refsSnapshot) {
-        final exists = await File(ref.filePath).exists();
+      try {
+        await ReferenceImageItem.validateMetadataList(
+          refsSnapshot,
+          maxSingleBytes: GeminiApiService.maxSingleReferenceBytes,
+          maxTotalBytes: GeminiApiService.maxTotalReferenceBytes,
+          singleLimitLabel: 'サイズ上限 (20MB)',
+          totalLimitLabel: '上限 (50MB)',
+          isCancelled: () => _isDisposed,
+        );
+      } on FormatException catch (e) {
         if (_isDisposed) return;
-        if (!exists) {
-          final msg = '参照画像ファイルが見つかりません: ${ref.fileName}';
-          for (final paneIndex in targets) {
-            if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex]) {
-              _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
-                isApiGenerating: false,
-                apiError: msg,
-                lastStatusMessage: 'エラー',
-              );
-            }
+        final msg = e.message;
+        for (final paneIndex in targets) {
+          if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex]) {
+            _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+              isApiGenerating: false,
+              apiError: msg,
+              lastStatusMessage: 'エラー',
+            );
           }
-          _lastGlobalNotice = msg;
-          _safeNotifyListeners();
-          return;
         }
+        _lastGlobalNotice = msg;
+        _safeNotifyListeners();
+        return;
       }
+      if (_isDisposed) return;
 
       await _geminiApiService.generateParallel(
         paneIndices: targets,
@@ -2341,6 +2358,7 @@ class WorkspaceController extends ChangeNotifier {
     }
 
     _pendingSingleRegeneratePanes.add(paneIndex);
+    _safeNotifyListeners();
     try {
       final pendingSettings = _settingsMutationQueue;
       if (pendingSettings != null) {
@@ -2362,6 +2380,7 @@ class WorkspaceController extends ChangeNotifier {
       }
     } finally {
       _pendingSingleRegeneratePanes.remove(paneIndex);
+      _safeNotifyListeners();
     }
   }
 

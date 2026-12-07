@@ -69,9 +69,15 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
     super.dispose();
   }
 
-  static bool _isAllowedNavigationScheme(String scheme) {
+  static bool _isAllowedNavigationScheme(
+    String scheme, {
+    required bool isMainFrame,
+  }) {
     final s = scheme.toLowerCase();
-    return s == 'https' || s == 'http' || s == 'about' || s == 'blob';
+    if (s == 'https' || s == 'http' || s == 'about' || s == 'blob') {
+      return true;
+    }
+    return !isMainFrame && s == 'data';
   }
 
   @override
@@ -119,6 +125,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
         children: [
           if (widget.showHeader)
             Container(
+            key: ValueKey('webview_pane_header_${widget.paneIndex}'),
             height: 34,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             color: theme.colorScheme.surfaceContainerHighest,
@@ -344,8 +351,13 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 );
               },
             ),
-          ),
+          )
+          else
+            SizedBox.shrink(
+              key: ValueKey('webview_pane_header_hidden_${widget.paneIndex}'),
+            ),
           Expanded(
+            key: ValueKey('webview_pane_body_${widget.paneIndex}'),
             child: InAppWebView(
               key: ValueKey(
                 'inappwebview-${widget.paneIndex}-acc-$accountIndex-ua-${ctrl.settings.effectiveUserAgent ?? 'default'}',
@@ -369,7 +381,10 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 final uri = navigationAction.request.url;
                 if (uri == null) return NavigationActionPolicy.ALLOW;
                 final isMainFrame = navigationAction.isForMainFrame;
-                if (isMainFrame && !_isAllowedNavigationScheme(uri.scheme)) {
+                if (!_isAllowedNavigationScheme(
+                  uri.scheme,
+                  isMainFrame: isMainFrame,
+                )) {
                   return NavigationActionPolicy.CANCEL;
                 }
                 return NavigationActionPolicy.ALLOW;
@@ -457,6 +472,16 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 }
                 unawaited(
                   widget.controller.onWebPaneLoadCompleted(widget.paneIndex),
+                );
+              },
+              onUpdateVisitedHistory: (webController, url, isReload) {
+                if (!mounted ||
+                    !identical(_activeWebController, webController)) {
+                  return;
+                }
+                widget.controller.updateWebPaneVisitedUrl(
+                  widget.paneIndex,
+                  url?.toString(),
                 );
               },
               onReceivedError: (webController, request, error) {

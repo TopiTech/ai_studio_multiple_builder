@@ -8,6 +8,24 @@ import 'app_settings.dart';
 
 class ImageMediaUtils {
   static final RegExp _subtypePattern = RegExp(r'^[a-z0-9.+_-]+$');
+  static final RegExp _singleWhitespacePattern = RegExp(r'\s');
+  static final RegExp _allWhitespacePattern = RegExp(r'\s+');
+
+  /// Strips an optional `data:` URI prefix and removes embedded whitespace
+  /// without recompiling regular expressions on large Base64 payloads.
+  static String normalizeBase64Data(String raw) {
+    var trimmed = raw.trim();
+    if (trimmed.startsWith('data:')) {
+      final commaIdx = trimmed.indexOf(',');
+      if (commaIdx != -1) {
+        trimmed = trimmed.substring(commaIdx + 1).trim();
+      }
+    }
+    if (_singleWhitespacePattern.hasMatch(trimmed)) {
+      trimmed = trimmed.replaceAll(_allWhitespacePattern, '');
+    }
+    return trimmed;
+  }
 
   static String sanitizeMimeType(String? raw) {
     if (raw == null) return 'image/png';
@@ -95,6 +113,93 @@ class ReferenceImageItem {
 
   static String inferMimeType(String filePath) =>
       ImageMediaUtils.inferMimeTypeFromPath(filePath);
+
+  /// Validates existence, non-empty size, and per-file/total size limits for
+  /// [items] using file metadata only, before reading bytes into memory.
+  static Future<void> validateMetadataList(
+    List<ReferenceImageItem> items, {
+    required int maxSingleBytes,
+    required int maxTotalBytes,
+    required String singleLimitLabel,
+    required String totalLimitLabel,
+    bool Function()? isCancelled,
+  }) async {
+    var estimatedTotalBytes = 0;
+    for (final ref in items) {
+      if (isCancelled?.call() ?? false) return;
+      final int declaredLength;
+      try {
+        declaredLength = await ref.length();
+      } on PathNotFoundException {
+        throw FormatException('参照画像ファイルが見つかりません: ${ref.fileName}');
+      }
+      if (isCancelled?.call() ?? false) return;
+      if (declaredLength == 0) {
+        throw FormatException('参照画像「${ref.fileName}」が空です。');
+      }
+      if (declaredLength > maxSingleBytes) {
+        throw FormatException(
+          '参照画像「${ref.fileName}」が$singleLimitLabelを超えています。',
+        );
+      }
+      estimatedTotalBytes += declaredLength;
+      if (estimatedTotalBytes > maxTotalBytes) {
+        throw FormatException('参照画像の合計サイズが$totalLimitLabelを超えています。');
+      }
+    }
+  }
+
+  /// Validates and reads all [items] against per-file and total byte limits,
+  /// checking metadata length before allocating file contents in memory.
+  static Future<List<({ReferenceImageItem item, Uint8List bytes, String mimeType})>>
+      readValidatedList(
+    List<ReferenceImageItem> items, {
+    required int maxSingleBytes,
+    required int maxTotalBytes,
+    required String singleLimitLabel,
+    required String totalLimitLabel,
+    bool Function()? isCancelled,
+  }) async {
+    await validateMetadataList(
+      items,
+      maxSingleBytes: maxSingleBytes,
+      maxTotalBytes: maxTotalBytes,
+      singleLimitLabel: singleLimitLabel,
+      totalLimitLabel: totalLimitLabel,
+      isCancelled: isCancelled,
+    );
+    final result =
+        <({ReferenceImageItem item, Uint8List bytes, String mimeType})>[];
+    var totalBytes = 0;
+    for (final ref in items) {
+      if (isCancelled?.call() ?? false) break;
+      final Uint8List bytes;
+      try {
+        bytes = await ref.readBytes();
+      } on PathNotFoundException {
+        throw FormatException('参照画像ファイルが見つかりません: ${ref.fileName}');
+      }
+      if (isCancelled?.call() ?? false) break;
+      if (bytes.isEmpty) {
+        throw FormatException('参照画像「${ref.fileName}」が空です。');
+      }
+      if (bytes.length > maxSingleBytes) {
+        throw FormatException(
+          '参照画像「${ref.fileName}」が$singleLimitLabelを超えています。',
+        );
+      }
+      totalBytes += bytes.length;
+      if (totalBytes > maxTotalBytes) {
+        throw FormatException('参照画像の合計サイズが$totalLimitLabelを超えています。');
+      }
+      result.add((
+        item: ref,
+        bytes: bytes,
+        mimeType: ImageMediaUtils.sanitizeMimeType(ref.mimeType),
+      ));
+    }
+    return result;
+  }
 }
 
 class GeneratedImageRecord {

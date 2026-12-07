@@ -164,7 +164,8 @@ class _ApiPaneCard extends StatelessWidget {
                           ),
                           errorPrefix: '再生成に失敗しました',
                         ),
-                        regenerateEnabled: !state.isApiGenerating &&
+                        regenerateEnabled:
+                            !controller.isPaneApiBusy(paneIndex) &&
                             !controller.isBroadcasting,
                         regenerateTooltip: 'この画面のみ再生成',
                       ),
@@ -180,7 +181,7 @@ class _ApiPaneCard extends StatelessWidget {
                         ),
                         icon: const Icon(Icons.refresh),
                         onPressed:
-                            (state.isApiGenerating ||
+                            (controller.isPaneApiBusy(paneIndex) ||
                                 controller.isBroadcasting)
                             ? null
                             : () => runGuardedUiAction(

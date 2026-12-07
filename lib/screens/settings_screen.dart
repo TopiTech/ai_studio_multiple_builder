@@ -165,9 +165,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _imageUrlError = null);
 
     final customUa = _customUaCtrl.text.trim();
-    if (widget.controller.settings.userAgentPreset == UserAgentPreset.custom &&
-        customUa.isNotEmpty &&
-        !AppSettings.isValidCustomUserAgent(customUa)) {
+    if (customUa.isNotEmpty && !AppSettings.isValidCustomUserAgent(customUa)) {
       setState(
         () => _uaError =
             'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。',
@@ -233,14 +231,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       final saved = widget.controller.settings;
       _lastSyncedSettings = saved;
-      _apiKeyCtrl.text = saved.geminiApiKey;
-      _aiStudioUrlCtrl.text = saved.aiStudioUrl;
-      _aiStudioImageUrlCtrl.text = saved.aiStudioImageUrl;
-      _customModelCtrl.text = saved.customApiModelId;
-      _customUaCtrl.text = saved.customUserAgent;
-      _account1LabelCtrl.text = saved.account1Label;
-      _account2LabelCtrl.text = saved.account2Label;
-      _selectorJsonCtrl.text = saved.selectorConfig.toPrettyJson();
+      if (_apiKeyCtrl.text.trim() == saved.geminiApiKey) {
+        _apiKeyCtrl.text = saved.geminiApiKey;
+      }
+      if (_aiStudioUrlCtrl.text.trim() == saved.aiStudioUrl ||
+          _aiStudioUrlCtrl.text.trim().isEmpty) {
+        _aiStudioUrlCtrl.text = saved.aiStudioUrl;
+      }
+      if (_aiStudioImageUrlCtrl.text.trim() == saved.aiStudioImageUrl ||
+          _aiStudioImageUrlCtrl.text.trim().isEmpty) {
+        _aiStudioImageUrlCtrl.text = saved.aiStudioImageUrl;
+      }
+      if (AppSettings.normalizeModelId(_customModelCtrl.text) ==
+          saved.customApiModelId) {
+        _customModelCtrl.text = saved.customApiModelId;
+      }
+      if (_customUaCtrl.text.trim() == saved.customUserAgent) {
+        _customUaCtrl.text = saved.customUserAgent;
+      }
+      if (_account1LabelCtrl.text.trim() == saved.account1Label ||
+          _account1LabelCtrl.text.trim().isEmpty) {
+        _account1LabelCtrl.text = saved.account1Label;
+      }
+      if (_account2LabelCtrl.text.trim() == saved.account2Label ||
+          _account2LabelCtrl.text.trim().isEmpty) {
+        _account2LabelCtrl.text = saved.account2Label;
+      }
+      final savedSelectorJson = saved.selectorConfig.toPrettyJson();
+      if (_selectorJsonCtrl.text == parsedSelectors.toPrettyJson() ||
+          _selectorJsonCtrl.text.trim() == savedSelectorJson.trim()) {
+        _selectorJsonCtrl.text = savedSelectorJson;
+      }
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
@@ -696,6 +717,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (value) {
                         if (value != null) {
                           final customUa = _customUaCtrl.text.trim();
+                          if (value == UserAgentPreset.custom &&
+                              customUa.isNotEmpty &&
+                              !AppSettings.isValidCustomUserAgent(customUa)) {
+                            setState(
+                              () => _uaError =
+                                  'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。',
+                            );
+                            return;
+                          }
+                          setState(() => _uaError = null);
                           runGuardedUiAction(
                             context,
                             () => ctrl.mutateSettings(
@@ -841,7 +872,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 TextButton.icon(
-                  onPressed: _resetSelectors,
+                  onPressed: _isSaving ? null : _resetSelectors,
                   icon: const Icon(Icons.restore),
                   label: const Text('初期値に戻す'),
                 ),

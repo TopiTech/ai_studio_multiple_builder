@@ -129,6 +129,7 @@ class WebViewProfileManager {
         supportDir.path,
         profileFolderName(accountIndex),
       );
+      await Directory(userDataDir).create(recursive: true);
       return await WebViewEnvironment.create(
         settings: WebViewEnvironmentSettings(userDataFolder: userDataDir),
       );

@@ -182,13 +182,18 @@ class LibraryRepository {
     );
   }
 
+  static final RegExp _invalidSessionIdChars = RegExp(r'[\x00-\x1F\x7F:]');
+
   Directory _resolveSessionDir(Directory rootDir, String sessionId) {
     final trimmed = sessionId.trim();
     if (trimmed.isEmpty ||
+        trimmed != sessionId ||
         trimmed.contains('/') ||
         trimmed.contains('\\') ||
+        _invalidSessionIdChars.hasMatch(trimmed) ||
         trimmed == '.' ||
-        trimmed == '..') {
+        trimmed == '..' ||
+        trimmed.endsWith('.')) {
       throw ArgumentError.value(sessionId, 'sessionId', 'Invalid session id');
     }
     final rootCanonical = p.normalize(rootDir.absolute.path);

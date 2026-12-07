@@ -40,15 +40,19 @@ class MainActivity : FlutterActivity() {
                 val mimeType = call.argument<String>("mimeType")?.trim()?.ifEmpty { null }
                     ?: "application/octet-stream"
                 val bytes = call.argument<ByteArray>("bytes")
+                val parsedTreeUri = treeUriRaw?.let { runCatching { Uri.parse(it) }.getOrNull() }
 
                 if (treeUriRaw.isNullOrBlank() ||
+                    parsedTreeUri == null ||
+                    parsedTreeUri.scheme != "content" ||
                     safeFileName.isNullOrEmpty() ||
                     safeFileName == "." ||
                     safeFileName == ".." ||
                     safeFileName.contains('/') ||
                     safeFileName.contains('\\') ||
                     safeFileName.any { it.code < 0x20 || it.code == 0x7F } ||
-                    bytes == null
+                    bytes == null ||
+                    bytes.isEmpty()
                 ) {
                     result.error("INVALID_ARGS", "Invalid treeUri, fileName, or bytes", null)
                     return@setMethodCallHandler
@@ -58,10 +62,9 @@ class MainActivity : FlutterActivity() {
                     ioExecutor.execute {
                         var createdUri: Uri? = null
                         try {
-                            val treeUri = Uri.parse(treeUriRaw)
-                            val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                            val treeDocId = DocumentsContract.getTreeDocumentId(parsedTreeUri)
                             val parentUri = DocumentsContract.buildDocumentUriUsingTree(
-                                treeUri,
+                                parsedTreeUri,
                                 treeDocId,
                             )
                             val targetUri = DocumentsContract.createDocument(
@@ -72,10 +75,18 @@ class MainActivity : FlutterActivity() {
                             ) ?: throw IOException("Failed to create SAF document: $safeFileName")
                             createdUri = targetUri
 
-                            contentResolver.openOutputStream(targetUri, "w")?.use { output ->
+                            val outputStream = try {
+                                contentResolver.openOutputStream(targetUri, "wt")
+                            } catch (_: UnsupportedOperationException) {
+                                contentResolver.openOutputStream(targetUri, "w")
+                            } catch (_: IllegalArgumentException) {
+                                contentResolver.openOutputStream(targetUri, "w")
+                            } ?: throw IOException("Failed to open SAF output stream: $targetUri")
+
+                            outputStream.use { output ->
                                 output.write(bytes)
                                 output.flush()
-                            } ?: throw IOException("Failed to open SAF output stream: $targetUri")
+                            }
 
                             runOnUiThread {
                                 if (isEngineAttached.get() && !isDestroyed) {

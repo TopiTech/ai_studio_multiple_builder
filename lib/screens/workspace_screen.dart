@@ -796,6 +796,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final acc2 = ctrl.settings.accountLabel(1);
 
     return PopupMenuButton<String>(
+      enabled: !ctrl.isBroadcasting,
       tooltip: includePaneReset ? 'アカウント・画面操作' : 'アカウントログイン・ログアウト管理',
       onSelected: (value) {
         final Future<void> Function() action;
@@ -863,7 +864,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         descendantsAreFocusable: false,
         child: IgnorePointer(
           child: OutlinedButton.icon(
-            onPressed: () {},
+            onPressed: ctrl.isBroadcasting ? null : () {},
             icon: Icon(
               isDual ? Icons.people_outline : Icons.manage_accounts_outlined,
               size: 15,

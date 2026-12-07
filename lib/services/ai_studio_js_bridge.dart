@@ -417,6 +417,7 @@ try {
           data: payload.prompt,
           inputType: 'insertText'
         }));
+        inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
       }
     }
     report.promptInjected = true;
@@ -615,7 +616,7 @@ return JSON.stringify(report);
         };
         img.addEventListener('load', finish, { once: true });
         img.addEventListener('error', finish, { once: true });
-        tid = setTimeout(finish, 3000);
+        tid = setTimeout(finish, 350);
       });
       if (!img.complete && !window.__aiStudioMultiPendingLoads.has(img)) {
         window.__aiStudioMultiPendingLoads.add(img);
@@ -876,18 +877,16 @@ function getCleanText(el) {
 }
 
 function findFirstVisible(list, root = document) {
-  let fallback = null;
   if (!Array.isArray(list)) return null;
   for (const s of list) {
     try {
       const matches = root.querySelectorAll(s);
       for (const el of matches) {
-        if (!fallback) fallback = el;
         if (isVisible(el)) return el;
       }
     } catch (_) {}
   }
-  return fallback;
+  return null;
 }
 
 function findVisibleControlRoot(panel) {
@@ -992,8 +991,11 @@ function matchScore(candidateText, aliases) {
     if (!a) continue;
     const priority = aliases.length - i;
     if (t === a) return 1000 + priority;
+    const isAsciiWord = /^[a-z0-9:._-]+\$/i.test(a);
     const escaped = a.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\\$&');
-    const boundaryRe = new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:\$|[^a-z0-9:])', 'i');
+    const boundaryRe = isAsciiWord
+      ? new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:\$|[^a-z0-9:])', 'i')
+      : new RegExp('(?:^|[\\s()\\[\\]/:：,、。・_-])' + escaped + '(?:\$|[\\s()\\[\\]/:：,、。・_-])', 'i');
     if (boundaryRe.test(t)) return 500 + priority;
     if (t.includes(a)) return 100 + priority;
   }

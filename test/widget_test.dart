@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
+import 'package:ai_studio_multiple_builder/main.dart';
 import 'package:ai_studio_multiple_builder/models/app_settings.dart';
 import 'package:ai_studio_multiple_builder/models/generation_models.dart';
 import 'package:ai_studio_multiple_builder/screens/home_screen.dart';
@@ -5567,4 +5568,485 @@ void main() {
       },
     );
   });
+
+  group('Comprehensive audit round 3 fixes & regression tests', () {
+    late Directory tempDir;
+    late _Unit2AuditRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_round3_');
+      repo = _Unit2AuditRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('ImageMediaUtils, AppSettings HTTPS guard, and LibraryRepository sessionId hardening', () async {
+      final b64 = base64Encode(_valid1x1Png);
+      expect(
+        ImageMediaUtils.normalizeBase64Data('  data:image/png;base64, \n$b64\r\n '),
+        b64,
+      );
+
+      expect(
+        AppSettings.isValidAiStudioUrl('http://aistudio.google.com/prompts/new_chat'),
+        isFalse,
+      );
+      expect(
+        AppSettings.isValidAiStudioUrl('https://aistudio.google.com:8443/prompts/new_chat'),
+        isFalse,
+      );
+      expect(
+        AppSettings.isValidAiStudioUrl('http://accounts.google.com/signin'),
+        isFalse,
+      );
+      expect(
+        AppSettings.isValidAiStudioUrl('https://aistudio.google.com/prompts/new_chat'),
+        isTrue,
+      );
+      expect(
+        AppSettings.isValidAiStudioUrl('http://localhost:8080/prompts/new_chat'),
+        isTrue,
+      );
+
+      for (final badId in ['bad:id', 'bad\nid', 'trailing.', ' leadspace']) {
+        await expectLater(
+          repo.deleteSession(badId),
+          throwsArgumentError,
+        );
+      }
+
+      // Missing reference file triggers clean FormatException before reading bytes.
+      final missingRef = ReferenceImageItem(
+        filePath: p.join(tempDir.path, 'does_not_exist.png'),
+        fileName: 'does_not_exist.png',
+        mimeType: 'image/png',
+      );
+      await expectLater(
+        ReferenceImageItem.validateMetadataList(
+          [missingRef],
+          maxSingleBytes: 1024 * 1024,
+          maxTotalBytes: 2 * 1024 * 1024,
+          singleLimitLabel: '1MB',
+          totalLimitLabel: '2MB',
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('GeminiApiService maps mid-flight client exceptions after dispose to cancellation', () async {
+      final clientClosedGate = Completer<void>();
+      final throwingOnDisposeClient = MockClient((request) async {
+        await clientClosedGate.future;
+        throw http.ClientException('Connection closed while receiving data');
+      });
+      final service = GeminiApiService(httpClient: throwingOnDisposeClient);
+
+      final genFuture = service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'valid-key',
+        modelId: 'gemini-nano-banana-2.1',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+      );
+      final testConnFuture = service.testConnection(
+        apiKey: 'valid-key',
+        modelId: 'gemini-nano-banana-2.1',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      service.dispose();
+      clientClosedGate.complete();
+
+      final genRes = await genFuture;
+      final (ok, msg) = await testConnFuture;
+      expect(genRes.isSuccess, isFalse);
+      expect(genRes.errorMessage, contains('キャンセル'));
+      expect(ok, isFalse);
+      expect(msg, contains('キャンセル'));
+    });
+
+    test('AiStudioJsBridge fixes hidden toggle fallback, Japanese matchScore boundaries, and observer timeout', () {
+      final runSettingsBody = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
+        selectors: SelectorConfig.defaults,
+        resolution: '2K',
+        thinkingLevel: 'high',
+        aspectRatio: '16:9',
+      );
+      expect(runSettingsBody, contains('const isAsciiWord ='));
+      expect(runSettingsBody, isNot(contains('let fallback = null;\n  if (!Array.isArray(list))')));
+
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+      );
+      expect(observer, contains('setTimeout(finish, 350)'));
+
+      final broadcastBody = AiStudioJsBridge.buildBroadcastFunctionBody(
+        prompt: 'hello',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: false,
+      );
+      expect(
+        broadcastBody,
+        contains("inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));"),
+      );
+    });
+
+    test('WorkspaceController preserves WebView 4K/high settings despite restricted API preset, isolates reset sessions, updates latestSession optimistically, and blocks external URLs', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      // 1. Restricted API model (gemini-2.5-flash-image, 1K only) while WebView image URL uses Nano Banana 2.1.
+      await controller.updateSettings(
+        controller.settings.copyWith(
+          apiModelId: 'gemini-2.5-flash-image',
+          aiStudioImageUrl: AppSettings.defaultAiStudioImageUrl,
+        ),
+      );
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+      await controller.setImageResolution(ImageResolution.fourK);
+      await controller.setThinkingLevel(ThinkingLevel.high);
+      expect(controller.settings.imageResolution, ImageResolution.fourK);
+      expect(controller.settings.thinkingLevel, ThinkingLevel.high);
+
+      // 2. openUrlInPane blocks untrusted external destinations.
+      await controller.openUrlInPane(0, 'https://evil.example.com/phish');
+      expect(controller.paneStates[0].lastStatusMessage, contains('ブロック'));
+
+      // 3. Optimistic _latestSession update on WebView capture before refreshLibrary finishes,
+      // and session isolation after openAllPanesToAiStudio.
+      await controller.broadcastPromptAndImages(prompt: 'Session One');
+      final listGate = Completer<void>();
+      repo.listSessionsGate = listGate;
+
+      final imgB64 = base64Encode(_valid1x1Png.followedBy(List.filled(2048, 1)).toList());
+      final captureFuture = controller.handleWebviewCapturedImage(
+        paneIndex: 0,
+        base64Data: imgB64,
+        mimeType: 'image/png',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.latestSession, isNotNull);
+      expect(controller.latestSession!.prompt, 'Session One');
+      final firstSessionId = controller.latestSession!.id;
+
+      listGate.complete();
+      repo.listSessionsGate = null;
+      await captureFuture;
+
+      // Resetting all panes clears active WebView session context so new captures do not mix in.
+      await controller.openAllPanesToAiStudio();
+      expect(controller.activeWebviewSessionId, isNull);
+      await controller.handleWebviewCapturedImage(
+        paneIndex: 0,
+        base64Data: imgB64,
+        mimeType: 'image/png',
+      );
+      expect(controller.latestSession!.id, isNot(firstSessionId));
+      expect(controller.sessions.length, 2);
+
+      // 4. WebView broadcast checks missing reference files gracefully.
+      controller.addReferenceImages([
+        ReferenceImageItem(
+          filePath: p.join(tempDir.path, 'missing_wv_ref.png'),
+          fileName: 'missing_wv_ref.png',
+          mimeType: 'image/png',
+        ),
+      ]);
+      await controller.broadcastPromptAndImages(prompt: 'with missing ref');
+      expect(controller.lastGlobalNotice, contains('参照画像'));
+      expect(controller.isBroadcasting, isFalse);
+    });
+
+    test('WorkspaceController handles SPA visited URL transitions and skips premature observer on mode loadUrl', () async {
+      final loadedUrls = <String>[];
+      final evalScripts = <String>[];
+
+      final fakePlatform = _RecordingPlatformInAppWebViewController(
+        onLoadUrl: (url) => loadedUrls.add(url),
+        onEvaluateJavascript: (src) => evalScripts.add(src),
+      );
+      final fakeCtrl = InAppWebViewController.fromPlatform(platform: fakePlatform);
+
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      controller.setLayout(PaneLayout.single);
+      controller.registerWebController(0, fakeCtrl);
+
+      // Switching content mode queues loadUrl and does not evaluate observer on the old pre-load page.
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+      expect(loadedUrls, [AppSettings.defaultAiStudioImageUrl]);
+      expect(evalScripts, isEmpty);
+
+      // Simulate login flow via SPA URL updates (onUpdateVisitedHistory).
+      loadedUrls.clear();
+      controller.updateWebPaneLoading(
+        0,
+        false,
+        url: 'https://accounts.google.com/v3/signin',
+      );
+      controller.updateWebPaneVisitedUrl(
+        0,
+        'https://aistudio.google.com/prompts/new_chat',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        controller.paneStates[0].currentUrl,
+        'https://aistudio.google.com/prompts/new_chat',
+      );
+      expect(loadedUrls, [AppSettings.defaultAiStudioImageUrl]);
+    });
+
+    testWidgets('ApiPaneGrid disables regenerate button while pending settings queue in regenerateSingleApiPane', (tester) async {
+      final slowSettings = _SlowSettingsService();
+      final saveGate = Completer<void>();
+      final mockClient = MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'image/png',
+                        'data': base64Encode(_valid1x1Png),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final controller = WorkspaceController(
+        settingsService: slowSettings,
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(httpClient: mockClient),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await tester.runAsync(() async {
+        await controller.initialize();
+        await controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'valid-key'),
+        );
+        controller.setMode(WorkspaceMode.api);
+        controller.setLayout(PaneLayout.single);
+      });
+
+      final promptCtrl = TextEditingController(text: 'Busy check');
+      addTearDown(promptCtrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => ApiPaneGrid(
+                controller: controller,
+                promptController: promptCtrl,
+                onInspectSession: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      slowSettings.saveGate = saveGate;
+      late Future<void> settingsFuture;
+      late Future<void> regenFuture;
+      await tester.runAsync(() async {
+        settingsFuture = controller.setBroadcastStagger(enabled: true);
+        regenFuture = controller.regenerateSingleApiPane(
+          paneIndex: 0,
+          prompt: 'Busy check',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      });
+      await tester.pump();
+
+      expect(controller.isPaneApiBusy(0), isTrue);
+      final btnDuring = tester.widget<IconButton>(
+        find.widgetWithIcon(IconButton, Icons.refresh),
+      );
+      expect(btnDuring.onPressed, isNull);
+
+      await tester.runAsync(() async {
+        saveGate.complete();
+        await Future.wait([settingsFuture, regenFuture]);
+      });
+      await tester.pump();
+
+      expect(controller.isPaneApiBusy(0), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('SettingsScreen validates custom User-Agent even on non-custom presets and guards reset while saving', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await tester.runAsync(() => controller.initialize());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SettingsScreen(controller: controller)),
+        ),
+      );
+      await tester.pump();
+
+      // Switch preset to custom, verify control-char UA fails before mutating settings.
+      await tester.scrollUntilVisible(
+        find.text('User-Agent プリセット（Google ログイン・権限エラー対策）'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      // Enter invalid control character in custom UA via direct non-custom save first.
+      await controller.updateSettings(
+        controller.settings.copyWith(userAgentPreset: UserAgentPreset.custom),
+      );
+      await tester.pump();
+      await tester.scrollUntilVisible(
+        find.text('カスタム User-Agent'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      final customUaField = find.widgetWithText(TextField, 'カスタム User-Agent');
+      await tester.enterText(customUaField, 'Mozilla/5.0\tBadUA');
+      await tester.pump();
+
+      await tester.scrollUntilVisible(
+        find.text('設定を保存'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('設定を保存'));
+      await tester.pump();
+
+      await tester.scrollUntilVisible(
+        find.textContaining('カスタム User-Agent は 1024 文字以内で'),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.textContaining('カスタム User-Agent は 1024 文字以内で'),
+        findsOneWidget,
+      );
+      expect(controller.settings.customUserAgent, isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('AiStudioMultipleBuilderApp disposes controller and invokes onDispose callback on unmount', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await tester.runAsync(() async {
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+      });
+      var onDisposeCalled = false;
+
+      await tester.pumpWidget(
+        AiStudioMultipleBuilderApp(
+          controller: controller,
+          onDispose: () => onDisposeCalled = true,
+        ),
+      );
+      await tester.pump();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(onDisposeCalled, isTrue);
+      // Calling a controller method after dispose safely no-ops instead of throwing.
+      await controller.refreshLibrary();
+    });
+  });
+}
+
+class _RecordingPlatformInAppWebViewController
+    extends PlatformInAppWebViewController {
+  _RecordingPlatformInAppWebViewController({
+    required this.onLoadUrl,
+    required this.onEvaluateJavascript,
+  }) : super.implementation(
+         const PlatformInAppWebViewControllerCreationParams(id: 'rec'),
+       );
+
+  final void Function(String url) onLoadUrl;
+  final void Function(String source) onEvaluateJavascript;
+  WebUri? _lastUrl;
+
+  @override
+  Future<void> loadUrl({
+    required URLRequest urlRequest,
+    Uri? iosAllowingReadAccessTo,
+    WebUri? allowingReadAccessTo,
+  }) async {
+    _lastUrl = urlRequest.url;
+    if (urlRequest.url != null) {
+      onLoadUrl(urlRequest.url.toString());
+    }
+  }
+
+  @override
+  Future<WebUri?> getUrl() async => _lastUrl;
+
+  @override
+  Future<dynamic> evaluateJavascript({
+    required String source,
+    ContentWorld? contentWorld,
+  }) async {
+    onEvaluateJavascript(source);
+    return null;
+  }
+
+  @override
+  Future<void> dispose({bool isKeepAlive = false}) async {}
 }
