@@ -168,6 +168,7 @@ class WorkspaceController extends ChangeNotifier {
   final List<InAppWebViewController?> _webControllers = List.filled(4, null);
   final List<bool> _paneWasOnLoginPage = List.filled(4, false);
   final List<int> _apiGenerationSeq = List.filled(4, 0);
+  final Set<int> _pendingSingleRegeneratePanes = {};
   final List<PaneRuntimeState> _paneStates = List.generate(
     4,
     (index) => PaneRuntimeState(index: index),
@@ -238,7 +239,16 @@ class WorkspaceController extends ChangeNotifier {
   bool get isSyncingWebviewSettings => _isSyncingWebviewSettings;
 
   final List<int> _webviewSettingsSyncSeq = List.filled(4, 0);
+  final List<Future<void>?> _paneRunSettingsQueues = List.filled(4, null);
   int _webviewSettingsBatchSeq = 0;
+
+  void _cancelPendingWebviewSettingsSync() {
+    _webviewSettingsBatchSeq++;
+    for (var i = 0; i < _webviewSettingsSyncSeq.length; i++) {
+      _webviewSettingsSyncSeq[i]++;
+    }
+    _isSyncingWebviewSettings = false;
+  }
 
   String? _activeWebviewSessionId;
   String? get activeWebviewSessionId => _activeWebviewSessionId;
@@ -585,6 +595,7 @@ class WorkspaceController extends ChangeNotifier {
   void _resetWebPaneRuntime(int paneIndex) {
     _webControllers[paneIndex] = null;
     _paneWasOnLoginPage[paneIndex] = false;
+    _webviewSettingsSyncSeq[paneIndex]++;
     // Reset only WebView-owned fields. The pane may still be generating an API
     // image (or showing the previous result), and wiping that state would make
     // the UI look idle while the in-flight request is still running.
@@ -729,6 +740,9 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     _mode = mode;
+    if (mode != WorkspaceMode.webview) {
+      _cancelPendingWebviewSettingsSync();
+    }
     _clampFocusedPaneToActiveCount();
     _safeNotifyListeners();
   }
@@ -743,6 +757,9 @@ class WorkspaceController extends ChangeNotifier {
     }
     final seq = ++_webViewContentModeSeq;
     _webViewContentMode = nextMode;
+    if (nextMode != WebViewContentMode.image) {
+      _cancelPendingWebviewSettingsSync();
+    }
     _safeNotifyListeners();
 
     if (_mode != WorkspaceMode.webview) return;
@@ -1366,7 +1383,11 @@ class WorkspaceController extends ChangeNotifier {
     }
 
     if (_mode == WorkspaceMode.api &&
-        initialTargets.any((i) => _paneStates[i].isApiGenerating)) {
+        initialTargets.any(
+          (i) =>
+              _paneStates[i].isApiGenerating ||
+              _pendingSingleRegeneratePanes.contains(i),
+        )) {
       _lastGlobalNotice = '選択された画面の中に現在生成中の画面があります。完了をお待ちください。';
       _safeNotifyListeners();
       return;
@@ -1398,7 +1419,11 @@ class WorkspaceController extends ChangeNotifier {
         return;
       }
       if (_mode == WorkspaceMode.api &&
-          targets.any((i) => _paneStates[i].isApiGenerating)) {
+          targets.any(
+            (i) =>
+                _paneStates[i].isApiGenerating ||
+                _pendingSingleRegeneratePanes.contains(i),
+          )) {
         _lastGlobalNotice = '選択された画面の中に現在生成中の画面があります。完了をお待ちください。';
         return;
       }
@@ -1450,17 +1475,21 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> setHeadlessMode(bool enabled) async {
-    if (_isDisposed || _settings.headlessMode == enabled) return;
-    if (enabled) {
-      _targetPanes.setAll(0, const [true, true, true, true]);
-    }
-    await mutateSettings((current) => current.copyWith(headlessMode: enabled));
     if (_isDisposed) return;
-    _clampFocusedPaneToActiveCount();
-    _lastGlobalNotice = enabled
-        ? 'ヘッドレスモードを有効にしました。画面には1ページのみ表示し、バックグラウンドの4画面へ同時送信します。'
-        : 'ヘッドレスモードを無効にしました。';
-    _safeNotifyListeners();
+    if (_rejectIfBroadcasting('ヘッドレスモードの切替')) return;
+    await _enqueueSettingsMutation(() async {
+      if (_isDisposed || _settings.headlessMode == enabled) return;
+      await _applySettingsUpdate(_settings.copyWith(headlessMode: enabled));
+      if (_isDisposed) return;
+      if (enabled) {
+        _targetPanes.setAll(0, const [true, true, true, true]);
+      }
+      _clampFocusedPaneToActiveCount();
+      _lastGlobalNotice = enabled
+          ? 'ヘッドレスモードを有効にしました。画面には1ページのみ表示し、バックグラウンドの4画面へ同時送信します。'
+          : 'ヘッドレスモードを無効にしました。';
+      _safeNotifyListeners();
+    });
   }
 
   Future<void> setImageModelPreset(String modelId) async {
@@ -1540,7 +1569,8 @@ class WorkspaceController extends ChangeNotifier {
     if (!shouldProceed ||
         _isDisposed ||
         _isBroadcasting ||
-        !isWebViewImageMode) {
+        !isWebViewImageMode ||
+        _paneStates[paneIndex].isWebLoading) {
       return;
     }
     if (!identical(_webControllers[paneIndex], controller)) return;
@@ -1565,11 +1595,49 @@ class WorkspaceController extends ChangeNotifier {
   Future<bool> applyRunSettingsToPane(
     int paneIndex, {
     bool silent = false,
-  }) async {
+  }) {
     if (_isDisposed ||
         _isBroadcasting ||
         !_isValidPaneIndex(paneIndex) ||
         !isWebViewImageMode) {
+      return Future<bool>.value(false);
+    }
+    final seq = ++_webviewSettingsSyncSeq[paneIndex];
+    final previous = _paneRunSettingsQueues[paneIndex];
+    final future = () async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {}
+      }
+      return _applyRunSettingsToPaneInternal(
+        paneIndex,
+        seq: seq,
+        silent: silent,
+      );
+    }();
+    final tail = future.then((_) {}, onError: (_) {});
+    _paneRunSettingsQueues[paneIndex] = tail;
+    unawaited(
+      tail.whenComplete(() {
+        if (identical(_paneRunSettingsQueues[paneIndex], tail)) {
+          _paneRunSettingsQueues[paneIndex] = null;
+        }
+      }),
+    );
+    return future;
+  }
+
+  Future<bool> _applyRunSettingsToPaneInternal(
+    int paneIndex, {
+    required int seq,
+    required bool silent,
+  }) async {
+    if (_isDisposed ||
+        _isBroadcasting ||
+        !_isValidPaneIndex(paneIndex) ||
+        !isWebViewImageMode ||
+        seq != _webviewSettingsSyncSeq[paneIndex]) {
       return false;
     }
     final controller = _webControllers[paneIndex];
@@ -1583,7 +1651,13 @@ class WorkspaceController extends ChangeNotifier {
       return false;
     }
     final rejection = await _checkPaneOriginRejection(paneIndex, controller);
-    if (_isDisposed) return false;
+    if (_isDisposed ||
+        _isBroadcasting ||
+        !isWebViewImageMode ||
+        seq != _webviewSettingsSyncSeq[paneIndex] ||
+        !identical(_webControllers[paneIndex], controller)) {
+      return false;
+    }
     if (rejection != null) {
       if (!silent) {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -1594,7 +1668,6 @@ class WorkspaceController extends ChangeNotifier {
       return false;
     }
 
-    final seq = ++_webviewSettingsSyncSeq[paneIndex];
     final preset = selectedImageModelPreset;
     final resolutionValue = preset
         .normalizeResolution(_settings.imageResolution)
@@ -1615,6 +1688,8 @@ class WorkspaceController extends ChangeNotifier {
           .callAsyncJavaScript(functionBody: functionBody)
           .timeout(const Duration(seconds: 12));
       if (_isDisposed ||
+          _isBroadcasting ||
+          !isWebViewImageMode ||
           seq != _webviewSettingsSyncSeq[paneIndex] ||
           !identical(_webControllers[paneIndex], controller)) {
         return false;
@@ -1732,7 +1807,7 @@ class WorkspaceController extends ChangeNotifier {
     } finally {
       if (!_isDisposed && batchSeq == _webviewSettingsBatchSeq) {
         _isSyncingWebviewSettings = false;
-        if (!silent) {
+        if (!silent && isWebViewImageMode) {
           final prefix = actionLabel != null ? '$actionLabel を' : 'WebView 設定を';
           final unapplied = readyPanes.length - successCount;
           _lastGlobalNotice = unapplied == 0
@@ -1984,18 +2059,7 @@ class WorkspaceController extends ChangeNotifier {
             return;
           }
 
-          final rawValue = asyncResult?.value;
-          Map<String, dynamic>? parsed;
-          if (rawValue is Map) {
-            parsed = Map<String, dynamic>.from(rawValue);
-          } else if (rawValue is String && rawValue.isNotEmpty) {
-            try {
-              final decoded = jsonDecode(rawValue);
-              if (decoded is Map) {
-                parsed = Map<String, dynamic>.from(decoded);
-              }
-            } catch (_) {}
-          }
+          final parsed = _parseJsReport(asyncResult?.value);
 
           String statusMsg = '送信完了';
           if (parsed != null) {
@@ -2053,8 +2117,9 @@ class WorkspaceController extends ChangeNotifier {
     required String prompt,
     required List<int> targets,
   }) async {
+    final apiKey = _settings.geminiApiKey;
     final modelId = _settings.effectiveApiModelId;
-    if (_settings.geminiApiKey.trim().isEmpty) {
+    if (apiKey.trim().isEmpty) {
       const msg = 'Gemini API キーが未設定です。設定画面から入力してください。';
       for (final paneIndex in targets) {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -2071,6 +2136,8 @@ class WorkspaceController extends ChangeNotifier {
     final refsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
     final referencePaths = refsSnapshot.map((e) => e.filePath).toList();
     final aspectRatio = _settings.aspectRatio;
+    final imageSize = _settings.effectiveImageSizeApiValue;
+    final thinkingLevel = _settings.effectiveThinkingLevelApiValue;
     final staggerIntervalMs =
         (targets.length > 1 && _settings.broadcastStaggerEnabled)
         ? _settings.broadcastStaggerIntervalMs.clamp(0, 60000)
@@ -2150,13 +2217,13 @@ class WorkspaceController extends ChangeNotifier {
 
       await _geminiApiService.generateParallel(
         paneIndices: targets,
-        apiKey: _settings.geminiApiKey,
+        apiKey: apiKey,
         modelId: modelId,
         prompt: prompt,
         referenceImages: refsSnapshot,
         aspectRatio: aspectRatio,
-        imageSize: _settings.effectiveImageSizeApiValue,
-        thinkingLevel: _settings.effectiveThinkingLevelApiValue,
+        imageSize: imageSize,
+        thinkingLevel: thinkingLevel,
         staggerIntervalMs: staggerIntervalMs,
         onPaneStarted: (paneIndex) {
           if (_isDisposed ||
@@ -2257,10 +2324,14 @@ class WorkspaceController extends ChangeNotifier {
     required int paneIndex,
     required String prompt,
   }) async {
+    if (_isDisposed) return;
     if (_mode != WorkspaceMode.api) return;
     if (_isBroadcasting) return;
     if (!_isValidPaneIndex(paneIndex)) return;
-    if (_paneStates[paneIndex].isApiGenerating) return;
+    if (_paneStates[paneIndex].isApiGenerating ||
+        _pendingSingleRegeneratePanes.contains(paneIndex)) {
+      return;
+    }
 
     final trimmedPrompt = prompt.trim();
     if (trimmedPrompt.isEmpty && _referenceImages.isEmpty) {
@@ -2269,11 +2340,28 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
 
+    _pendingSingleRegeneratePanes.add(paneIndex);
     try {
+      final pendingSettings = _settingsMutationQueue;
+      if (pendingSettings != null) {
+        try {
+          await pendingSettings;
+        } catch (_) {}
+      }
+      if (_isDisposed ||
+          _mode != WorkspaceMode.api ||
+          _isBroadcasting ||
+          _paneStates[paneIndex].isApiGenerating) {
+        return;
+      }
       await _broadcastToGeminiApi(prompt: trimmedPrompt, targets: [paneIndex]);
     } catch (e) {
-      _lastGlobalNotice = '再生成中にエラーが発生しました: $e';
-      _safeNotifyListeners();
+      if (!_isDisposed) {
+        _lastGlobalNotice = '再生成中にエラーが発生しました: $e';
+        _safeNotifyListeners();
+      }
+    } finally {
+      _pendingSingleRegeneratePanes.remove(paneIndex);
     }
   }
 
@@ -2425,6 +2513,7 @@ class WorkspaceController extends ChangeNotifier {
           _activeWebviewSessionId = null;
         }
         _sessionsById.remove(sessionId);
+        _sessions = _sessions.where((s) => s.id != sessionId).toList();
         if (_latestSession?.id == sessionId) {
           _latestSession = null;
         }
@@ -2433,6 +2522,7 @@ class WorkspaceController extends ChangeNotifier {
             _paneStates[i] = _paneStates[i].copyWith(clearLatestRecord: true);
           }
         }
+        _safeNotifyListeners();
         await refreshLibrary();
       }
     }

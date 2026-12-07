@@ -96,7 +96,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ],
       ),
     );
-    if (ok == true) {
+    if (ok == true && mounted) {
       try {
         await widget.controller.deleteSession(session.id);
       } catch (e) {

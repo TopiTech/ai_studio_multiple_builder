@@ -590,7 +590,9 @@ class AppSettings {
 
   static final RegExp _controlOrWhitespacePattern = RegExp(r'[\x00-\x20\x7F]');
   static final RegExp _controlCharPattern = RegExp(r'[\x00-\x1F\x7F]');
+  static final RegExp _validModelIdPattern = RegExp(r'^[a-zA-Z0-9._-]+$');
   static const int maxCustomUserAgentLength = 1024;
+  static const int maxModelIdLength = 128;
 
   /// Rejects empty, overlong, or control-character User-Agent overrides.
   /// Control characters (especially CR/LF) can corrupt HTTP request headers.
@@ -599,6 +601,24 @@ class AppSettings {
     return trimmed.isNotEmpty &&
         trimmed.length <= maxCustomUserAgentLength &&
         !_controlCharPattern.hasMatch(trimmed);
+  }
+
+  /// Validates a Gemini API key against control characters that could corrupt HTTP headers.
+  static bool isValidApiKey(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isNotEmpty && !_controlCharPattern.hasMatch(trimmed);
+  }
+
+  /// Validates a Gemini model identifier against path traversal and unexpected characters.
+  static bool isValidModelId(String raw) {
+    final normalized = normalizeModelId(raw);
+    if (normalized.isEmpty ||
+        normalized.length > maxModelIdLength ||
+        normalized == '.' ||
+        normalized == '..') {
+      return false;
+    }
+    return _validModelIdPattern.hasMatch(normalized);
   }
 
   static int normalizeBroadcastStaggerIntervalMs(int raw) {

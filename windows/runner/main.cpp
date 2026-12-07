@@ -17,7 +17,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       ::GetLastError() == ERROR_ALREADY_EXISTS) {
     if (HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW",
                                       L"ai_studio_multiple_builder")) {
-      ::ShowWindow(existing, SW_RESTORE);
+      if (::IsIconic(existing)) {
+        ::ShowWindow(existing, SW_RESTORE);
+      } else {
+        ::ShowWindow(existing, SW_SHOW);
+      }
       ::SetForegroundWindow(existing);
     }
     ::CloseHandle(single_instance_mutex);
@@ -45,7 +49,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(L"ai_studio_multiple_builder", origin, size)) {
+    ::CoUninitialize();
     if (single_instance_mutex != nullptr) {
+      ::ReleaseMutex(single_instance_mutex);
       ::CloseHandle(single_instance_mutex);
     }
     return EXIT_FAILURE;
@@ -60,6 +66,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   ::CoUninitialize();
   if (single_instance_mutex != nullptr) {
+    ::ReleaseMutex(single_instance_mutex);
     ::CloseHandle(single_instance_mutex);
   }
   return EXIT_SUCCESS;

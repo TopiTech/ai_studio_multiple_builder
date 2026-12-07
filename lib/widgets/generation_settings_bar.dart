@@ -27,6 +27,7 @@ class GenerationSettingsBar extends StatelessWidget {
         final theme = Theme.of(context);
         final settings = controller.settings;
         final preset = controller.selectedImageModelPreset;
+        final isCustomApiModel = isApi && settings.activeModelPreset == null;
         final isCompact = MediaQuery.sizeOf(context).width < 600;
         final isSyncing = controller.isSyncingWebviewSettings;
         final enabled = !controller.isBroadcasting && !isSyncing;
@@ -38,11 +39,13 @@ class GenerationSettingsBar extends StatelessWidget {
         final controls = <Widget>[
           _SettingMenuButton<GeminiImageModelPreset>(
             icon: Icons.auto_awesome,
-            label: isCompact ? preset.shortLabel : preset.displayName,
+            label: isCustomApiModel
+                ? 'カスタム: ${settings.effectiveApiModelId}'
+                : (isCompact ? preset.shortLabel : preset.displayName),
             tooltip: '全画面の画像モデルを一括変更',
             enabled: enabled,
             values: GeminiImageModelPreset.presets,
-            selected: preset,
+            selected: isCustomApiModel ? null : preset,
             labelFor: (value) => value.shortLabel,
             onSelected: (value) => runGuardedUiAction(
               context,
@@ -50,48 +53,59 @@ class GenerationSettingsBar extends StatelessWidget {
               errorPrefix: 'モデルの変更に失敗しました',
             ),
           ),
-          _SettingMenuButton<ImageResolution>(
-            icon: Icons.photo_size_select_large,
-            label:
-                '解像度 ${preset.normalizeResolution(settings.imageResolution).label}',
-            tooltip: isWebImage
-                ? '全画面の AI Studio 解像度を一括変更'
-                : '全画面の生成解像度を一括変更',
-            enabled: enabled,
-            values: preset.supportedResolutions,
-            selected: preset.normalizeResolution(settings.imageResolution),
-            labelFor: (value) => value.label,
-            onSelected: (value) => runGuardedUiAction(
-              context,
-              () => controller.setImageResolution(value),
-              errorPrefix: '解像度の変更に失敗しました',
+          if (isCustomApiModel) ...[
+            const _SettingBadge(
+              icon: Icons.photo_size_select_large,
+              label: '解像度 モデル既定',
             ),
-          ),
-          if (preset.supportsThinking)
-            _SettingMenuButton<ThinkingLevel>(
+            const _SettingBadge(
               icon: Icons.psychology_outlined,
+              label: '思考 モデル既定',
+            ),
+          ] else ...[
+            _SettingMenuButton<ImageResolution>(
+              icon: Icons.photo_size_select_large,
               label:
-                  '思考 ${preset.normalizeThinkingLevel(settings.thinkingLevel).label}',
+                  '解像度 ${preset.normalizeResolution(settings.imageResolution).label}',
               tooltip: isWebImage
-                  ? '全画面の AI Studio 思考強度を一括変更'
-                  : '全画面の思考強度を一括変更',
+                  ? '全画面の AI Studio 解像度を一括変更'
+                  : '全画面の生成解像度を一括変更',
               enabled: enabled,
-              values: preset.supportedThinkingLevels,
-              selected: preset.normalizeThinkingLevel(settings.thinkingLevel),
+              values: preset.supportedResolutions,
+              selected: preset.normalizeResolution(settings.imageResolution),
               labelFor: (value) => value.label,
               onSelected: (value) => runGuardedUiAction(
                 context,
-                () => controller.setThinkingLevel(value),
-                errorPrefix: '思考強度の変更に失敗しました',
+                () => controller.setImageResolution(value),
+                errorPrefix: '解像度の変更に失敗しました',
               ),
-            )
-          else
-            _SettingBadge(
-              icon: Icons.psychology_outlined,
-              label: preset.supportedThinkingLevels.isEmpty
-                  ? '思考 非対応'
-                  : '思考 固定 (HIGH)',
             ),
+            if (preset.supportsThinking)
+              _SettingMenuButton<ThinkingLevel>(
+                icon: Icons.psychology_outlined,
+                label:
+                    '思考 ${preset.normalizeThinkingLevel(settings.thinkingLevel).label}',
+                tooltip: isWebImage
+                    ? '全画面の AI Studio 思考強度を一括変更'
+                    : '全画面の思考強度を一括変更',
+                enabled: enabled,
+                values: preset.supportedThinkingLevels,
+                selected: preset.normalizeThinkingLevel(settings.thinkingLevel),
+                labelFor: (value) => value.label,
+                onSelected: (value) => runGuardedUiAction(
+                  context,
+                  () => controller.setThinkingLevel(value),
+                  errorPrefix: '思考強度の変更に失敗しました',
+                ),
+              )
+            else
+              _SettingBadge(
+                icon: Icons.psychology_outlined,
+                label: preset.supportedThinkingLevels.isEmpty
+                    ? '思考 非対応'
+                    : '思考 固定 (HIGH)',
+              ),
+          ],
           _SettingMenuButton<String>(
             icon: Icons.aspect_ratio,
             label: aspectRatio == 'auto' ? '比率 自動' : '比率 $aspectRatio',
@@ -165,7 +179,7 @@ class _SettingMenuButton<T> extends StatelessWidget {
   final String label;
   final String tooltip;
   final List<T> values;
-  final T selected;
+  final T? selected;
   final String Function(T value) labelFor;
   final ValueChanged<T> onSelected;
   final bool enabled;

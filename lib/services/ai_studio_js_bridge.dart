@@ -647,7 +647,8 @@ return JSON.stringify(report);
       const idx = img.src.indexOf(',');
       if (idx === -1) return null;
       const header = img.src.substring(0, idx);
-      if (!header.toLowerCase().includes(';base64')) return null;
+      const headerLower = header.toLowerCase();
+      if (!headerLower.includes(';base64') || headerLower.includes('svg')) return null;
       const mimeMatch = header.match(/data:(image\\/[^;]+)/i);
       return {
         base64: img.src.substring(idx + 1),
@@ -670,6 +671,10 @@ return JSON.stringify(report);
       const resp = await fetch(img.src, fetchOpts);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const blob = await resp.blob();
+      const blobType = (blob.type || '').trim().toLowerCase();
+      if (blobType.includes('svg') || (blobType && !blobType.startsWith('image/'))) {
+        return null;
+      }
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onloadend = () => resolve(reader.result);
@@ -1032,6 +1037,16 @@ function extractControlsFromContainer(container) {
   return Array.from(raw).filter((el) => isVisible(el));
 }
 
+function getDomDepth(el) {
+  let depth = 0;
+  let cur = el;
+  while (cur && cur.parentElement) {
+    depth++;
+    cur = cur.parentElement;
+  }
+  return depth;
+}
+
 function findControlByLabel(panel, labelKeywords) {
   if (!panel) return null;
   const labelCandidates = [];
@@ -1041,7 +1056,11 @@ function findControlByLabel(panel, labelKeywords) {
     if (node.closest && node.closest('mat-select, [role="combobox"], mat-button-toggle-group, [role="radiogroup"], select, .cdk-overlay-pane')) {
       continue;
     }
-    const text = norm(getCleanText(node));
+    const containedControls = extractControlsFromContainer(node);
+    if (containedControls.length > 0 && !(node.tagName.toUpperCase() === 'LABEL' && containedControls.length <= 1)) {
+      continue;
+    }
+    const text = norm(getCleanText(node)).replace(/[:：]+\$/, '').trim();
     if (!text || text.length > 60) continue;
     let bestKwScore = 0;
     for (let i = 0; i < labelKeywords.length; i++) {
@@ -1053,10 +1072,19 @@ function findControlByLabel(panel, labelKeywords) {
       }
     }
     if (bestKwScore > 0) {
-      labelCandidates.push({ node, score: bestKwScore });
+      labelCandidates.push({
+        node,
+        score: bestKwScore,
+        textLen: text.length,
+        domDepth: getDomDepth(node),
+      });
     }
   }
-  labelCandidates.sort((a, b) => b.score - a.score);
+  labelCandidates.sort((a, b) =>
+    (b.score - a.score) ||
+    (a.textLen - b.textLen) ||
+    (b.domDepth - a.domDepth)
+  );
 
   for (const cand of labelCandidates) {
     let cur = cand.node;
@@ -1065,7 +1093,13 @@ function findControlByLabel(panel, labelKeywords) {
       if (controls.length === 1) {
         return controls[0];
       }
-      if (controls.length > 1 && depth <= 2) {
+      if (controls.length > 1) {
+        for (const ctrl of controls) {
+          if (cand.node.compareDocumentPosition &&
+              (cand.node.compareDocumentPosition(ctrl) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+            return ctrl;
+          }
+        }
         return controls[0];
       }
       cur = cur.parentElement;
@@ -1117,6 +1151,20 @@ async function dismissOverlay() {
   await sleep(100);
 }
 
+function isControlDisabled(el) {
+  if (!el) return true;
+  if (el.disabled === true) return true;
+  if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return true;
+  if (el.classList && (
+    el.classList.contains('mat-mdc-select-disabled') ||
+    el.classList.contains('mat-button-toggle-disabled') ||
+    el.classList.contains('mat-mdc-button-disabled')
+  )) {
+    return true;
+  }
+  return false;
+}
+
 async function applyToControl(ctrl, aliases) {
   if (!ctrl) return { status: 'not_found' };
 
@@ -1125,8 +1173,9 @@ async function applyToControl(ctrl, aliases) {
 
   // 1. ネイティブ <select>
   if (tag === 'SELECT') {
+    if (isControlDisabled(ctrl)) return { status: 'disabled' };
     const curOpt = ctrl.options && ctrl.selectedIndex >= 0 ? ctrl.options[ctrl.selectedIndex] : null;
-    if (curOpt && matchScore(curOpt.textContent + ' ' + curOpt.value, aliases) > 0) {
+    if (curOpt && matchScore(curOpt.textContent + ' ' + curOpt.value, aliases) >= 500) {
       return { status: 'already_set', current: (curOpt.textContent || '').trim() };
     }
     let bestOpt = null;
@@ -1166,6 +1215,9 @@ async function applyToControl(ctrl, aliases) {
     if (!bestItem) return { status: 'option_not_found' };
     const toggleHost = bestItem.closest ? bestItem.closest('mat-button-toggle') : null;
     const innerBtn = bestItem.querySelector('button');
+    if (isControlDisabled(bestItem) || (innerBtn && isControlDisabled(innerBtn))) {
+      return { status: 'disabled' };
+    }
     const isChecked =
       bestItem.classList.contains('mat-button-toggle-checked') ||
       (toggleHost && toggleHost.classList.contains('mat-button-toggle-checked')) ||
@@ -1183,6 +1235,7 @@ async function applyToControl(ctrl, aliases) {
 
   // 3. mat-select / [role="combobox"]
   if (tag === 'MAT-SELECT' || role === 'combobox' || isSettingControlElement(ctrl)) {
+    if (isControlDisabled(ctrl)) return { status: 'disabled' };
     const curText = readComboValueText(ctrl);
     if (matchScore(curText, aliases) >= 500) {
       return { status: 'already_set', current: curText };
@@ -1236,77 +1289,84 @@ async function applyToControl(ctrl, aliases) {
   return { status: 'unsupported_control', tag };
 }
 
-const report = {
-  panelFound: false,
-  openedByScript: false,
-  results: {},
-  error: null
-};
-
-try {
-  const hasAnyTarget = Boolean(payload.resolution || payload.thinkingLevel || payload.aspectRatio);
-  if (!hasAnyTarget) {
-    return JSON.stringify(report);
-  }
-
-  const panelState = await ensurePanelOpen();
-  const panel = findVisibleControlRoot(panelState.panel);
-  report.panelFound = Boolean(panel);
-  report.openedByScript = Boolean(panelState.openedByScript);
-
-  if (!panel) {
-    report.error = 'Run Settings パネルが見つかりませんでした';
-    return JSON.stringify(report);
-  }
-
-  const tasks = [
-    {
-      key: 'resolution',
-      value: payload.resolution,
-      selectors: sel.resolutionControlSelectors,
-      labels: ['resolution', 'output resolution', 'image size', 'media resolution', '解像度', '出力解像度', 'メディア解像度', '画像サイズ'],
-      kind: 'resolution',
-    },
-    {
-      key: 'thinkingLevel',
-      value: payload.thinkingLevel,
-      selectors: sel.thinkingControlSelectors,
-      labels: ['thinking level', 'thinking', '思考レベル', '思考強度', '思考'],
-      kind: 'thinking',
-    },
-    {
-      key: 'aspectRatio',
-      value: payload.aspectRatio,
-      selectors: sel.aspectRatioControlSelectors,
-      labels: ['aspect ratio', 'アスペクト比', '縦横比', '比率'],
-      kind: 'aspectRatio',
-    },
-  ];
+const runOnce = async () => {
+  const report = {
+    panelFound: false,
+    openedByScript: false,
+    results: {},
+    error: null
+  };
 
   try {
-    for (const task of tasks) {
-      if (!task.value) {
-        report.results[task.key] = { status: 'skipped' };
-        continue;
-      }
-      const ctrl =
-        findControlBySelectors(panel, task.selectors) ||
-        findControlByLabel(panel, task.labels);
-      if (!ctrl) {
-        report.results[task.key] = { status: 'not_found' };
-        continue;
-      }
-      const aliases = buildAliases(task.kind, task.value);
-      report.results[task.key] = await applyToControl(ctrl, aliases);
+    const hasAnyTarget = Boolean(payload.resolution || payload.thinkingLevel || payload.aspectRatio);
+    if (!hasAnyTarget) {
+      return JSON.stringify(report);
     }
-  } finally {
-    await restorePanelClosed(panelState.openedByScript);
-  }
-} catch (e) {
-  report.error = String(e);
-}
 
-return JSON.stringify(report);
+    const panelState = await ensurePanelOpen();
+    const panel = findVisibleControlRoot(panelState.panel);
+    report.panelFound = Boolean(panel);
+    report.openedByScript = Boolean(panelState.openedByScript);
+
+    if (!panel) {
+      report.error = 'Run Settings パネルが見つかりませんでした';
+      return JSON.stringify(report);
+    }
+
+    const tasks = [
+      {
+        key: 'resolution',
+        value: payload.resolution,
+        selectors: sel.resolutionControlSelectors,
+        labels: ['resolution', 'output resolution', 'image size', 'media resolution', '解像度', '出力解像度', 'メディア解像度', '画像サイズ'],
+        kind: 'resolution',
+      },
+      {
+        key: 'thinkingLevel',
+        value: payload.thinkingLevel,
+        selectors: sel.thinkingControlSelectors,
+        labels: ['thinking level', 'thinking', '思考レベル', '思考強度', '思考'],
+        kind: 'thinking',
+      },
+      {
+        key: 'aspectRatio',
+        value: payload.aspectRatio,
+        selectors: sel.aspectRatioControlSelectors,
+        labels: ['aspect ratio', 'アスペクト比', '縦横比', '比率'],
+        kind: 'aspectRatio',
+      },
+    ];
+
+    try {
+      for (const task of tasks) {
+        if (!task.value) {
+          report.results[task.key] = { status: 'skipped' };
+          continue;
+        }
+        const ctrl =
+          findControlBySelectors(panel, task.selectors) ||
+          findControlByLabel(panel, task.labels);
+        if (!ctrl) {
+          report.results[task.key] = { status: 'not_found' };
+          continue;
+        }
+        const aliases = buildAliases(task.kind, task.value);
+        report.results[task.key] = await applyToControl(ctrl, aliases);
+      }
+    } finally {
+      await restorePanelClosed(panelState.openedByScript);
+    }
+  } catch (e) {
+    report.error = String(e);
+  }
+
+  return JSON.stringify(report);
+};
+
+window.__aiStudioRunSettingsQueue = (window.__aiStudioRunSettingsQueue || Promise.resolve())
+  .catch(() => {})
+  .then(runOnce);
+return await window.__aiStudioRunSettingsQueue;
 ''';
   }
 

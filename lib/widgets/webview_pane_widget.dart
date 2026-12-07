@@ -295,7 +295,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     else ...[
                       IconButton(
                         tooltip: ctrl.isWebViewImageMode
-                            ? 'Nano Banana 2.1 (画像生成) へ'
+                            ? '${ctrl.selectedImageModelPreset.shortLabel} (画像生成) へ'
                             : 'AI Studio テキスト新規チャットへ',
                         padding: EdgeInsets.zero,
                         visualDensity: VisualDensity.compact,
@@ -402,16 +402,19 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     if (firstArg is! Map) {
                       return {'ok': false};
                     }
-                    final base64Data = firstArg['base64']?.toString() ?? '';
-                    final mimeType =
-                        firstArg['mimeType']?.toString() ?? 'image/png';
-                    final source = firstArg['source']?.toString();
-                    if (base64Data.isEmpty) {
+                    final rawBase64 = firstArg['base64'];
+                    if (rawBase64 is! String || rawBase64.isEmpty) {
                       return {'ok': false};
                     }
+                    final rawMime = firstArg['mimeType'];
+                    final mimeType = rawMime is String && rawMime.trim().isNotEmpty
+                        ? rawMime
+                        : 'image/png';
+                    final rawSource = firstArg['source'];
+                    final source = rawSource is String ? rawSource : null;
                     final saved = await activeCtrl.handleWebviewCapturedImage(
                       paneIndex: paneIndex,
-                      base64Data: base64Data,
+                      base64Data: rawBase64,
                       mimeType: mimeType,
                       isAutoCapture: source == 'auto',
                     );
@@ -441,6 +444,10 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   url: url?.toString(),
                 );
                 await widget.controller.installObserverOnPane(widget.paneIndex);
+                if (!mounted ||
+                    !identical(_activeWebController, webController)) {
+                  return;
+                }
                 unawaited(
                   widget.controller.onWebPaneLoadCompleted(widget.paneIndex),
                 );

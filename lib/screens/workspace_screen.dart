@@ -209,11 +209,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
         label: const Text('ヘッドレス'),
         selected: ctrl.headlessMode,
-        onSelected: (value) => runGuardedUiAction(
-          context,
-          () => ctrl.setHeadlessMode(value),
-          errorPrefix: 'ヘッドレスモードの切替に失敗しました',
-        ),
+        onSelected: ctrl.isBroadcasting
+            ? null
+            : (value) => runGuardedUiAction(
+                context,
+                () => ctrl.setHeadlessMode(value),
+                errorPrefix: 'ヘッドレスモードの切替に失敗しました',
+              ),
         visualDensity: VisualDensity.compact,
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
@@ -266,7 +268,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final refreshAllButton = isAdvanced && ctrl.mode == WorkspaceMode.webview
         ? Tooltip(
             message: ctrl.isWebViewImageMode
-                ? '全画面を Nano Banana 2.1 (画像生成) の初期画面へ移動'
+                ? '全画面を ${ctrl.selectedImageModelPreset.shortLabel} (画像生成) の初期画面へ移動'
                 : '全画面をテキストモードの初期画面へ移動',
             child: OutlinedButton.icon(
               onPressed: () => runGuardedUiAction(
@@ -500,20 +502,27 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
-            child: Row(
-              children: List.generate(count, (i) {
-                final selected = ctrl.focusedPaneIndex == i;
-                return Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: ChoiceChip(
-                      label: Text('画面 ${i + 1}'),
-                      selected: selected,
-                      onSelected: (_) => ctrl.setFocusedPaneIndex(i),
-                    ),
-                  ),
-                );
-              }),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: List.generate(count, (i) {
+                    final selected = ctrl.focusedPaneIndex == i;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: ChoiceChip(
+                        showCheckmark: false,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        label: Text('画面 ${i + 1}'),
+                        selected: selected,
+                        onSelected: (_) => ctrl.setFocusedPaneIndex(i),
+                      ),
+                    );
+                  }),
+                ),
+              ),
             ),
           ),
           Expanded(

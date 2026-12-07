@@ -297,7 +297,9 @@ class LibraryRepository {
       captionText: captionText,
     );
 
+    bool dirExistedBefore = false;
     try {
+      dirExistedBefore = await sessionDir.exists();
       await sessionDir.create(recursive: true);
       await file.writeAsBytes(bytes, flush: true);
       await db.insert('images', record.toDbMap());
@@ -306,7 +308,9 @@ class LibraryRepository {
         if (await file.exists()) {
           await file.delete();
         }
-        if (await sessionDir.exists() && await sessionDir.list().isEmpty) {
+        if (!dirExistedBefore &&
+            await sessionDir.exists() &&
+            await sessionDir.list().isEmpty) {
           await sessionDir.delete();
         }
       } catch (_) {}

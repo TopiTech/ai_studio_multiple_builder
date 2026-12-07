@@ -172,6 +172,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           if (isWide) const VerticalDivider(width: 1),
           Expanded(
+            key: const ValueKey('home_main_content'),
             child: IndexedStack(index: _selectedTab, children: pages),
           ),
         ],

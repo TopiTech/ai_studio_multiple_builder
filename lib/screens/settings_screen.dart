@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -32,6 +34,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _connectionMessage;
   bool _connectionOk = false;
   String? _selectorError;
+  String? _apiKeyError;
+  String? _customModelError;
   String? _urlError;
   String? _imageUrlError;
   String? _uaError;
@@ -186,11 +190,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    setState(() => _isSaving = true);
+    final apiKey = _apiKeyCtrl.text.trim();
+    if (apiKey.isNotEmpty && !AppSettings.isValidApiKey(apiKey)) {
+      setState(() => _apiKeyError = 'API キーに無効な制御文字が含まれています。');
+      return;
+    }
+    setState(() => _apiKeyError = null);
+
     final normalizedCustomModel = AppSettings.normalizeModelId(
       _customModelCtrl.text,
     );
-    final apiKey = _apiKeyCtrl.text.trim();
+    if (normalizedCustomModel.isNotEmpty &&
+        !AppSettings.isValidModelId(normalizedCustomModel)) {
+      setState(
+        () => _customModelError =
+            'モデル ID は半角英数字・ドット・ハイフン・アンダースコアのみで 128 文字以内に指定してください。',
+      );
+      return;
+    }
+    setState(() => _customModelError = null);
+
+    setState(() => _isSaving = true);
     final acc1Label = _account1LabelCtrl.text.trim().isEmpty
         ? 'アカウント1'
         : _account1LabelCtrl.text.trim();
@@ -399,6 +419,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         labelText: 'Gemini API キー',
                         hintText: 'AIza...',
                         border: const OutlineInputBorder(),
+                        errorText: _apiKeyError,
                         suffixIcon: IconButton(
                           icon: Icon(
                             _obscureApiKey
@@ -447,10 +468,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       enableSuggestions: false,
                       smartDashesType: SmartDashesType.disabled,
                       smartQuotesType: SmartQuotesType.disabled,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'カスタムモデル ID（任意・空欄ならプリセットを使用）',
                         hintText: '例: gemini-nano-banana-2.1',
-                        border: OutlineInputBorder(),
+                        border: const OutlineInputBorder(),
+                        errorText: _customModelError,
                       ),
                     ),
                     const SizedBox(height: 12),
@@ -539,11 +561,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           AppSettings.minBroadcastStaggerIntervalMs,
                           AppSettings.maxBroadcastStaggerIntervalMs,
                         );
-                        setState(() => _pendingSliderStaggerMs = null);
-                        runGuardedUiAction(
-                          context,
-                          () => ctrl.setBroadcastStagger(intervalMs: rounded),
-                          errorPrefix: '送信間隔の保存に失敗しました',
+                        setState(() => _pendingSliderStaggerMs = rounded);
+                        unawaited(
+                          runGuardedUiAction(
+                            context,
+                            () => ctrl.setBroadcastStagger(intervalMs: rounded),
+                            errorPrefix: '送信間隔の保存に失敗しました',
+                          ).whenComplete(() {
+                            if (mounted && _pendingSliderStaggerMs == rounded) {
+                              setState(() => _pendingSliderStaggerMs = null);
+                            }
+                          }),
                         );
                       },
                     ),

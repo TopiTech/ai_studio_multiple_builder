@@ -42,7 +42,6 @@ class GeminiApiService {
   static const int maxTotalReferenceBytes = 50 * 1024 * 1024;
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
-  static final RegExp _controlCharPattern = RegExp(r'[\r\n\x00-\x1F\x7F]');
   static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K'};
   static const Set<String> _supportedThinkingLevels = {
     'minimal',
@@ -175,11 +174,15 @@ class GeminiApiService {
     if (trimmedKey.isEmpty) {
       return 'Gemini API キーが未設定です。設定画面から入力してください。';
     }
-    if (_controlCharPattern.hasMatch(trimmedKey)) {
+    if (!AppSettings.isValidApiKey(trimmedKey)) {
       return 'Gemini API キーに無効な制御文字が含まれています。';
     }
-    if (AppSettings.normalizeModelId(modelId).isEmpty) {
+    final normalizedModelId = AppSettings.normalizeModelId(modelId);
+    if (normalizedModelId.isEmpty) {
       return 'モデル ID が未設定です。設定画面から指定してください。';
+    }
+    if (!AppSettings.isValidModelId(normalizedModelId)) {
+      return 'モデル ID に無効な文字が含まれています。';
     }
     if (prompt.trim().isEmpty && referenceImages.isEmpty) {
       return 'プロンプトまたは参照画像を入力してください。';
@@ -251,11 +254,12 @@ class GeminiApiService {
       );
 
       final trimmedAspectRatio = aspectRatio.trim();
+      final hasExplicitAspectRatio =
+          trimmedAspectRatio.isNotEmpty &&
+          trimmedAspectRatio.toLowerCase() != 'auto';
       final safeImageSize = _sanitizeImageSize(imageSize);
       final safeThinkingLevel = _sanitizeThinkingLevel(thinkingLevel);
-      final hasImageConfig =
-          (trimmedAspectRatio.isNotEmpty && trimmedAspectRatio != 'auto') ||
-          safeImageSize != null;
+      final hasImageConfig = hasExplicitAspectRatio || safeImageSize != null;
       final body = <String, dynamic>{
         'contents': [
           {
@@ -267,8 +271,7 @@ class GeminiApiService {
           'responseModalities': ['TEXT', 'IMAGE'],
           if (hasImageConfig)
             'imageConfig': {
-              if (trimmedAspectRatio.isNotEmpty && trimmedAspectRatio != 'auto')
-                'aspectRatio': trimmedAspectRatio,
+              if (hasExplicitAspectRatio) 'aspectRatio': trimmedAspectRatio,
               if (safeImageSize != null) 'imageSize': safeImageSize,
             },
           if (safeThinkingLevel != null)
@@ -288,6 +291,13 @@ class GeminiApiService {
           .timeout(const Duration(seconds: 120));
 
       stopwatch.stop();
+      if (_isDisposed) {
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage: '処理がキャンセルされました。',
+        );
+      }
 
       final responseText = utf8.decode(
         response.bodyBytes,
@@ -351,7 +361,9 @@ class GeminiApiService {
               (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString();
           final trimmedMime = rawMime?.trim().toLowerCase() ?? '';
           final isSupportedImageMime =
-              trimmedMime.isEmpty || trimmedMime.startsWith('image/');
+              trimmedMime.isEmpty ||
+              (trimmedMime.startsWith('image/') &&
+                  !trimmedMime.contains('svg'));
           if (isSupportedImageMime) {
             try {
               var rawData = (inlineData['data'] as String).trim();
@@ -539,12 +551,15 @@ class GeminiApiService {
     if (trimmedKey.isEmpty) {
       return (false, 'API キーを入力してください。');
     }
-    if (_controlCharPattern.hasMatch(trimmedKey)) {
+    if (!AppSettings.isValidApiKey(trimmedKey)) {
       return (false, 'API キーに無効な制御文字が含まれています。');
     }
     final normalizedModelId = AppSettings.normalizeModelId(modelId);
     if (normalizedModelId.isEmpty) {
       return (false, 'モデル ID を入力してください。');
+    }
+    if (!AppSettings.isValidModelId(normalizedModelId)) {
+      return (false, 'モデル ID に無効な文字が含まれています。');
     }
     try {
       final uri = Uri.parse(
@@ -556,6 +571,9 @@ class GeminiApiService {
             headers: {'x-goog-api-key': trimmedKey},
           )
           .timeout(const Duration(seconds: 20));
+      if (_isDisposed) {
+        return (false, '接続テストはキャンセルされました。');
+      }
       final responseText = utf8.decode(
         response.bodyBytes,
         allowMalformed: true,

@@ -107,7 +107,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final showCompactStaggerNotice =
         !isAdvanced && ctrl.settings.broadcastStaggerEnabled;
     final showControlsRow =
-        showTargetChips || isApi || isAdvanced || showCompactStaggerNotice;
+        showTargetChips || isAdvanced || showCompactStaggerNotice;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -300,11 +300,13 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     ),
                     if (ctrl.isWebViewImageMode) ...[
                       OutlinedButton.icon(
-                        onPressed: () => runGuardedUiAction(
-                          context,
-                          ctrl.manualCaptureFromVisiblePanes,
-                          errorPrefix: '画像回収に失敗しました',
-                        ),
+                        onPressed: ctrl.isBroadcasting
+                            ? null
+                            : () => runGuardedUiAction(
+                                context,
+                                ctrl.manualCaptureFromVisiblePanes,
+                                errorPrefix: '画像回収に失敗しました',
+                              ),
                         icon: const Icon(Icons.photo_camera_back, size: 15),
                         label: const Text('画像回収'),
                         style: OutlinedButton.styleFrom(

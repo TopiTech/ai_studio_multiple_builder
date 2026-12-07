@@ -167,6 +167,14 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
       );
       if (dirUri == null) return;
+      final latestSession = _findSession();
+      if (latestSession == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('対象のセッションは既に削除されています。')),
+        );
+        return;
+      }
 
       final int count;
       final String destinationLabel;
@@ -174,14 +182,14 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         final dirPath = dirUri.toFilePath();
         if (dirPath.isEmpty) return;
         count = await widget.controller.exportSession(
-          session: session,
+          session: latestSession,
           targetDirectoryPath: dirPath,
           pickedOnly: pickedOnly,
         );
         destinationLabel = dirPath;
       } else if (dirUri.isScheme('content')) {
         count = await widget.controller.exportSessionToSaf(
-          session: session,
+          session: latestSession,
           treeUri: dirUri,
           pickedOnly: pickedOnly,
         );
@@ -264,10 +272,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       return;
     }
     final digitIndex = switch (key) {
-      LogicalKeyboardKey.digit1 => 0,
-      LogicalKeyboardKey.digit2 => 1,
-      LogicalKeyboardKey.digit3 => 2,
-      LogicalKeyboardKey.digit4 => 3,
+      LogicalKeyboardKey.digit1 || LogicalKeyboardKey.numpad1 => 0,
+      LogicalKeyboardKey.digit2 || LogicalKeyboardKey.numpad2 => 1,
+      LogicalKeyboardKey.digit3 || LogicalKeyboardKey.numpad3 => 2,
+      LogicalKeyboardKey.digit4 || LogicalKeyboardKey.numpad4 => 3,
       _ => -1,
     };
     if (digitIndex >= 0 && digitIndex < images.length) {
