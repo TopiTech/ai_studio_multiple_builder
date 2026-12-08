@@ -77,7 +77,7 @@ class GeminiApiService {
   static const Set<int> _retryableStatusCodes = {429, 500, 502, 503, 504};
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
-  static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K'};
+  static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K', '8K'};
   static const Set<String> _supportedThinkingLevels = {
     'minimal',
     'low',

@@ -2816,7 +2816,7 @@ void main() {
       );
       expect(
         defaults.aiStudioImageUrl,
-        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1',
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3',
       );
       expect(defaults.defaultWebViewContentMode, WebViewContentMode.text);
       expect(
@@ -2886,14 +2886,14 @@ void main() {
       );
       expect(controller.sessions, isEmpty);
 
-      // Switch to WebView image generation mode -> defaults to Nano Banana 2.1 URL.
+      // Switch to WebView image generation mode -> defaults to Nano Banana 3 URL.
       await controller.setWebViewContentMode(WebViewContentMode.image);
       expect(controller.webViewContentMode, WebViewContentMode.image);
       expect(controller.isWebViewImageMode, isTrue);
       expect(controller.isWebViewTextMode, isFalse);
       expect(
         controller.activeAiStudioUrl,
-        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1',
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3',
       );
       expect(controller.effectiveAutoCaptureWebviewImages, isTrue);
 
@@ -2962,18 +2962,18 @@ void main() {
         // Default (non-advanced) mode hides advanced controls in both text & image modes.
         expect(find.text('自動送信'), findsNothing);
         expect(find.text('画像回収'), findsNothing);
-        expect(find.text('Nano Banana 2.1'), findsNothing);
+        expect(find.text('Nano Banana 3'), findsNothing);
 
         // Enabling advanced mode reveals text/image mode controls.
         await tester.runAsync(() => controller.setAdvancedMode(true));
         await tester.pump();
 
-        // Text mode hides image capture button & Nano Banana 2.1 badge.
+        // Text mode hides image capture button & Nano Banana 3 badge.
         expect(find.text('自動送信'), findsOneWidget);
         expect(find.text('画像回収'), findsNothing);
-        expect(find.text('Nano Banana 2.1'), findsNothing);
+        expect(find.text('Nano Banana 3'), findsNothing);
 
-        // Switching to image mode reveals 画像回収 and Nano Banana 2.1 badge.
+        // Switching to image mode reveals 画像回収 and Nano Banana 3 badge.
         await tester.runAsync(
           () => controller.setWebViewContentMode(WebViewContentMode.image),
         );
@@ -2981,7 +2981,7 @@ void main() {
                   expect(find.text('画像回収'), findsOneWidget);
           // The image model picker now lives in GenerationSettingsBar rather
           // than in the prompt bar's advanced chips.
-          expect(find.text('Nano Banana 2.1'), findsNothing);
+          expect(find.text('Nano Banana 3'), findsNothing);
 
         // SettingsScreen exposes default WebView mode & image URL validation.
         await tester.pumpWidget(
@@ -4009,7 +4009,7 @@ void main() {
       // Default mode hides 最新バッチを精査, but the image model picker is
       // always available in the generation settings bar.
       expect(find.text('最新バッチを精査'), findsNothing);
-      expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
+      expect(find.textContaining('Nano Banana 3'), findsOneWidget);
 
       // Toggle Advanced Mode ON via SettingsScreen.
       await tester.pumpWidget(
@@ -4040,7 +4040,7 @@ void main() {
       );
       await tester.pump();
       expect(find.text('最新バッチを精査'), findsOneWidget);
-      expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
+      expect(find.textContaining('Nano Banana 3'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -4173,6 +4173,9 @@ void main() {
     });
 
     test('model presets normalize resolution and thinking support', () {
+      final nano3 = GeminiImageModelPreset.findByModelId(
+        'gemini-nano-banana-3',
+      );
       final nano = GeminiImageModelPreset.findByModelId(
         'gemini-nano-banana-2.1',
       );
@@ -4181,11 +4184,20 @@ void main() {
         'gemini-2.5-flash-image',
       );
 
+      expect(nano3, isNotNull);
       expect(nano, isNotNull);
       expect(pro, isNotNull);
       expect(legacy, isNotNull);
       expect(
-        nano!.normalizeResolution(ImageResolution.fourK),
+        nano3!.normalizeResolution(ImageResolution.eightK),
+        ImageResolution.eightK,
+      );
+      expect(
+        nano!.normalizeResolution(ImageResolution.eightK),
+        ImageResolution.oneK,
+      );
+      expect(
+        nano.normalizeResolution(ImageResolution.fourK),
         ImageResolution.fourK,
       );
       expect(pro!.supportsThinking, isFalse);
@@ -4375,7 +4387,7 @@ void main() {
           );
           await tester.pump();
 
-          expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
+          expect(find.textContaining('Nano Banana 3'), findsOneWidget);
           expect(find.textContaining('解像度'), findsOneWidget);
           expect(find.textContaining('思考'), findsOneWidget);
           expect(find.textContaining('比率'), findsOneWidget);
@@ -4888,7 +4900,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.textContaining('Nano Banana 2.1'), findsOneWidget);
+        expect(find.textContaining('Nano Banana 3'), findsOneWidget);
         expect(find.textContaining('解像度'), findsOneWidget);
         expect(find.textContaining('思考'), findsOneWidget);
         expect(find.textContaining('比率'), findsOneWidget);
@@ -8271,6 +8283,141 @@ void main() {
       service.dispose();
       final limited = await limitedFuture;
       expect(limited.isSuccess, isFalse);
+    });
+  });
+
+  group('Nano Banana 3 support', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_nb3_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await _deleteTempDirWithRetry(tempDir);
+    });
+
+    test('AppSettings and SettingsService default to Nano Banana 3 and persist 8K & extended ratios', () async {
+      expect(AppSettings.defaultApiModelId, 'gemini-nano-banana-3');
+      expect(
+        AppSettings.defaultAiStudioImageUrl,
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3',
+      );
+      expect(GeminiImageModelPreset.presets.first.id, 'gemini-nano-banana-3');
+      expect(AppSettings.isValidModelId('gemini-nano-banana-3'), isTrue);
+      expect(
+        AppSettings.supportedAspectRatios,
+        containsAll(['3:2', '2:3', '4:5', '5:4', '21:9', '1:4', '4:1', '1:8', '8:1']),
+      );
+
+      final service = SettingsService();
+      await service.save(
+        const AppSettings(
+          apiModelId: 'gemini-nano-banana-3',
+          imageResolution: ImageResolution.eightK,
+          thinkingLevel: ThinkingLevel.high,
+          aspectRatio: '21:9',
+        ),
+      );
+
+      final loaded = await service.load();
+      expect(loaded.effectiveApiModelId, 'gemini-nano-banana-3');
+      expect(loaded.effectiveImageResolution, ImageResolution.eightK);
+      expect(loaded.effectiveImageSizeApiValue, '8K');
+      expect(loaded.aspectRatio, '21:9');
+    });
+
+    test('WorkspaceController clamps 8K back to 1K when switching from Nano Banana 3 to 2.1', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      expect(controller.selectedImageModelId, 'gemini-nano-banana-3');
+      await controller.setImageResolution(ImageResolution.eightK);
+      await controller.setAspectRatio('1:8');
+      expect(controller.settings.imageResolution, ImageResolution.eightK);
+      expect(controller.settings.aspectRatio, '1:8');
+
+      await controller.setImageModelPreset('gemini-nano-banana-2.1');
+      expect(controller.settings.effectiveApiModelId, 'gemini-nano-banana-2.1');
+      expect(controller.settings.imageResolution, ImageResolution.oneK);
+      expect(
+        AppSettings.imageModelIdFromUrl(controller.settings.aiStudioImageUrl),
+        'gemini-nano-banana-2.1',
+      );
+    });
+
+    test('GeminiApiService sends 8K imageSize and extended aspect ratio to gemini-nano-banana-3', () async {
+      final bodies = <Map<String, dynamic>>[];
+      final urls = <String>[];
+      final mockClient = MockClient((request) async {
+        urls.add(request.url.toString());
+        bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'image/png',
+                        'data': base64Encode(_valid1x1Png),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+      final service = GeminiApiService(httpClient: mockClient);
+      addTearDown(service.dispose);
+
+      final result = await service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'AIzaTestKey',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'panoramic city',
+        referenceImages: const [],
+        aspectRatio: '21:9',
+        imageSize: '8K',
+        thinkingLevel: 'high',
+      );
+
+      expect(result.isSuccess, isTrue);
+      expect(urls.single, contains('gemini-nano-banana-3:generateContent'));
+      final genCfg = bodies.single['generationConfig'] as Map<String, dynamic>;
+      expect(genCfg['imageConfig'], {'aspectRatio': '21:9', 'imageSize': '8K'});
+      expect(genCfg['thinkingConfig'], {'thinkingLevel': 'HIGH'});
+    });
+
+    test('AiStudioJsBridge includes 8K resolution aliases and extended aspect ratio', () {
+      final script = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
+        selectors: SelectorConfig.defaults,
+        resolution: '8K',
+        thinkingLevel: 'medium',
+        aspectRatio: '21:9',
+      );
+      expect(script, contains('"resolution":"8K"'));
+      expect(script, contains("'8k', '8192'"));
+      expect(script, contains('"aspectRatio":"21:9"'));
     });
   });
 }

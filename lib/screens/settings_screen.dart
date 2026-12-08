@@ -497,7 +497,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       smartQuotesType: SmartQuotesType.disabled,
                       decoration: InputDecoration(
                         labelText: 'カスタムモデル ID（任意・空欄ならプリセットを使用）',
-                        hintText: '例: gemini-nano-banana-2.1',
+                        hintText: '例: gemini-nano-banana-3',
                         border: const OutlineInputBorder(),
                         errorText: _customModelError,
                       ),
@@ -689,7 +689,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       decoration: InputDecoration(
                         labelText: 'AI Studio 画像生成モード URL',
                         helperText:
-                            '画像生成モードの既定は Nano Banana 2.1 (gemini-nano-banana-2.1) 選択画面です',
+                            '画像生成モードの既定は Nano Banana 3 (gemini-nano-banana-3) 選択画面です',
                         helperMaxLines: 2,
                         border: const OutlineInputBorder(),
                         errorText: _imageUrlError,

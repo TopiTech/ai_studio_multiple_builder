@@ -1431,6 +1431,7 @@ function buildAliases(kind, value) {
     if (v === '1k') return ['1k', '1024'];
     if (v === '2k') return ['2k', '2048'];
     if (v === '4k') return ['4k', '4096'];
+    if (v === '8k') return ['8k', '8192'];
     return [v];
   }
   if (kind === 'thinking') {

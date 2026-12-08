@@ -14,7 +14,7 @@ enum WorkspaceMode {
 
 enum WebViewContentMode {
   text('テキスト', 'テキスト生成・チャット向け'),
-  image('画像生成', 'Nano Banana 2.1 等の画像生成向け');
+  image('画像生成', 'Nano Banana 3 等の画像生成向け');
 
   const WebViewContentMode(this.label, this.description);
   final String label;
@@ -34,7 +34,8 @@ enum PaneLayout {
 enum ImageResolution {
   oneK('1K', '1K'),
   twoK('2K', '2K'),
-  fourK('4K', '4K');
+  fourK('4K', '4K'),
+  eightK('8K', '8K');
 
   const ImageResolution(this.apiValue, this.label);
   final String apiValue;
@@ -156,10 +157,28 @@ class GeminiImageModelPreset {
 
   static const List<GeminiImageModelPreset> presets = [
     GeminiImageModelPreset(
+      id: 'gemini-nano-banana-3',
+      displayName: 'Nano Banana 3 (推奨)',
+      shortLabel: 'Nano Banana 3',
+      description: '最新の画像生成/編集モデル（8K・透過・レイヤー分解・参照画像最大14枚）',
+      approxUsdPer1kImage: 0.0336,
+      supportedResolutions: [
+        ImageResolution.oneK,
+        ImageResolution.twoK,
+        ImageResolution.fourK,
+        ImageResolution.eightK,
+      ],
+      supportedThinkingLevels: [
+        ThinkingLevel.minimal,
+        ThinkingLevel.medium,
+        ThinkingLevel.high,
+      ],
+    ),
+    GeminiImageModelPreset(
       id: 'gemini-nano-banana-2.1',
-      displayName: 'Nano Banana 2.1 (推奨)',
+      displayName: 'Nano Banana 2.1',
       shortLabel: 'Nano Banana 2.1',
-      description: '最新・高効率の画像生成/編集モデル（参照画像最大14枚）',
+      description: '前世代・高効率の画像生成/編集モデル（参照画像最大14枚）',
       approxUsdPer1kImage: 0.0336,
       supportedResolutions: [
         ImageResolution.oneK,
@@ -563,14 +582,23 @@ class AppSettings {
   static const String defaultAiStudioUrl =
       'https://aistudio.google.com/prompts/new_chat';
   static const String defaultAiStudioImageUrl =
-      'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1';
-  static const String defaultApiModelId = 'gemini-nano-banana-2.1';
+      'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3';
+  static const String defaultApiModelId = 'gemini-nano-banana-3';
   static const List<String> supportedAspectRatios = [
     '1:1',
     '16:9',
     '9:16',
     '4:3',
     '3:4',
+    '3:2',
+    '2:3',
+    '4:5',
+    '5:4',
+    '21:9',
+    '1:4',
+    '4:1',
+    '1:8',
+    '8:1',
     'auto',
   ];
   static const List<int> defaultPaneAccountAssignments = [0, 1, 0, 1];
@@ -731,7 +759,7 @@ class AppSettings {
     this.aiStudioUrl = defaultAiStudioUrl,
     this.aiStudioImageUrl = defaultAiStudioImageUrl,
     this.geminiApiKey = '',
-    this.apiModelId = 'gemini-nano-banana-2.1',
+    this.apiModelId = defaultApiModelId,
     this.customApiModelId = '',
     this.aspectRatio = '1:1',
     this.userAgentPreset = UserAgentPreset.desktopChrome,
