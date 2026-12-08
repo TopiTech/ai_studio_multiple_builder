@@ -9963,6 +9963,9 @@ void main() {
     });
 
     testWidgets('SettingsScreen resets DropdownButtonFormField value back to persisted settings when rejected', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'user_agent_preset': UserAgentPreset.systemDefault.name,
+      });
       final slowSettings = _SlowSettingsService();
       final controller = WorkspaceController(
         settingsService: slowSettings,
