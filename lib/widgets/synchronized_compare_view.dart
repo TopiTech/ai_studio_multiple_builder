@@ -93,9 +93,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       await widget.controller.loadSessionById(widget.sessionId);
     } catch (e) {
       if (mounted && seq == _loadSeq) {
-        ScaffoldMessenger.of(
+        ScaffoldMessenger.maybeOf(
           context,
-        ).showSnackBar(SnackBar(content: Text('セッションの読み込みに失敗しました: $e')));
+        )?.showSnackBar(SnackBar(content: Text('セッションの読み込みに失敗しました: $e')));
       }
     } finally {
       if (mounted && seq == _loadSeq) {
@@ -161,17 +161,34 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     required bool pickedOnly,
   }) async {
     if (_isExporting) return;
+    if (pickedOnly && session.pickedCount == 0) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('採用ステータスの画像がありません。')),
+      );
+      return;
+    }
+    if (!pickedOnly && session.images.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('エクスポート対象の画像がありません。')),
+      );
+      return;
+    }
     setState(() => _isExporting = true);
     try {
       final dirUri = await FilePicker.pickDirectory(
         dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
       );
-      if (dirUri == null) return;
+      if (!mounted || dirUri == null) return;
       final latestSession = _findSession();
       if (latestSession == null) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           const SnackBar(content: Text('対象のセッションは既に削除されています。')),
+        );
+        return;
+      }
+      if (pickedOnly && latestSession.pickedCount == 0) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('採用ステータスの画像がありません。')),
         );
         return;
       }
@@ -196,7 +213,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         destinationLabel = '選択したフォルダ';
       } else {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(
             content: Text('未対応の出力先スキームです: ${dirUri.scheme}'),
           ),
@@ -205,7 +222,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       }
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           content: Text(
             count > 0
@@ -216,9 +233,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
+      ScaffoldMessenger.maybeOf(
         context,
-      ).showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
+      )?.showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _isExporting = false);

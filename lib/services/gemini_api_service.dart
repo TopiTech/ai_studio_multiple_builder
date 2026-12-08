@@ -5,7 +5,6 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:path/path.dart' as p;
 
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
@@ -148,15 +147,8 @@ class GeminiApiService {
   ) async {
     final unsupportedInputs = <String>[];
     for (final ref in referenceImages) {
-      final rawMime = ref.mimeType.trim().toLowerCase();
-      final inferredMime = rawMime.isEmpty
-          ? ImageMediaUtils.inferMimeTypeFromPath(
-              p.extension(ref.filePath).isNotEmpty
-                  ? ref.filePath
-                  : ref.fileName,
-            )
-          : rawMime;
-      final normalizedMime = ImageMediaUtils.sanitizeMimeType(inferredMime);
+      final inferredMime = ref.resolvedMimeType;
+      final normalizedMime = ref.effectiveMimeType;
       if (!inferredMime.startsWith('image/') ||
           inferredMime.contains('svg') ||
           !supportedReferenceMimeTypes.contains(normalizedMime)) {
@@ -775,6 +767,9 @@ class GeminiApiService {
     void Function(int paneIndex, String status)? onPaneStatusUpdate,
     FutureOr<void> Function(GeminiImageGenerationResult result)? onPaneCompleted,
   }) async {
+    if (paneIndices.isEmpty) {
+      return const [];
+    }
     if (_isDisposed) {
       final results = <GeminiImageGenerationResult>[];
       for (final paneIndex in paneIndices) {

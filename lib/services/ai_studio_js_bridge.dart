@@ -407,6 +407,9 @@ function detectRateLimitBanner() {
 }
 
 try {
+  // 新しい入力/送信シーケンスの開始時点で前回送信フラグをクリアし、
+  // 注入待機や遅延中に旧タイムスタンプが誤って post-submit 扱いにされるのを防ぐ。
+  window.__aiStudioMultiLastSubmitAt = null;
   const preRateLimit = detectRateLimitBanner();
   if (preRateLimit) {
     report.rateLimited = true;
@@ -687,6 +690,7 @@ return JSON.stringify(report);
     required SelectorConfig selectors,
     bool autoCaptureEnabled = true,
     bool requirePostSubmit = false,
+    bool resetPostSubmit = false,
   }) {
     final configJson = _encodeJsonForJs({
       'paneIndex': paneIndex,
@@ -701,7 +705,7 @@ return JSON.stringify(report);
     return '''
 (function() {
   window.__aiStudioMultiConfig = $configJson;
-  if (!window.__aiStudioMultiCaptured) {
+${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (!window.__aiStudioMultiCaptured) {
     window.__aiStudioMultiCaptured = new Set();
   }
   if (!window.__aiStudioMultiInFlight) {
@@ -1472,7 +1476,7 @@ function matchScore(candidateText, aliases) {
     const escaped = a.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\\$&');
     const boundaryRe = isAsciiWord
       ? new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:\$|[^a-z0-9:])', 'i')
-      : new RegExp('(?:^|[\\s()\\[\\]/:：,、。・_-])' + escaped + '(?:\$|[\\s()\\[\\]/:：,、。・_-])', 'i');
+      : new RegExp('(?:^|[\\\\s()\\\\[\\\\]/:：,、。・_-])' + escaped + '(?:\$|[\\\\s()\\\\[\\\\]/:：,、。・_-])', 'i');
     if (boundaryRe.test(t)) return 500 + priority;
     if (!isAsciiWord && a.length >= 2 && t.includes(a)) return 100 + priority;
   }

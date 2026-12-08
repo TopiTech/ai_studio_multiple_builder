@@ -89,7 +89,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       }
       if (!mounted) return;
       if (items.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           const SnackBar(content: Text('選択した画像のファイルパスを取得できませんでした。')),
         );
         return;
@@ -101,7 +101,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       final newUniqueCount = uniquePickedPaths.difference(existingPaths).length;
       final added = widget.controller.addReferenceImages(items);
       if (added < newUniqueCount) {
-        ScaffoldMessenger.of(context).showSnackBar(
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           const SnackBar(
             content: Text('参照画像は最大14枚までです。上限を超えた画像はスキップされました。'),
           ),
@@ -109,9 +109,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
+      ScaffoldMessenger.maybeOf(
         context,
-      ).showSnackBar(SnackBar(content: Text('参照画像の選択に失敗しました: $e')));
+      )?.showSnackBar(SnackBar(content: Text('参照画像の選択に失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _isPickingImages = false);

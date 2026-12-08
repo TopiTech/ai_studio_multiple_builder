@@ -72,8 +72,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   void _openLatestSessionCompare() {
     final latest = widget.controller.latestSession;
     if (latest == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
       return;
     }
     _openSessionCompare(latest.id);

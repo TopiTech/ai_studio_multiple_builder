@@ -100,6 +100,23 @@ class ReferenceImageItem {
   final String fileName;
   final String mimeType;
 
+  /// Returns the normalized raw [mimeType] or falls back to extension-based
+  /// inference from [filePath] / [fileName] when [mimeType] is blank.
+  String get resolvedMimeType {
+    final raw = mimeType.trim().toLowerCase();
+    if (raw.isNotEmpty) {
+      return raw;
+    }
+    return ImageMediaUtils.inferMimeTypeFromPath(
+      p.extension(filePath).isNotEmpty ? filePath : fileName,
+    );
+  }
+
+  /// Returns a sanitized image MIME type with extension fallback when
+  /// [mimeType] is blank.
+  String get effectiveMimeType =>
+      ImageMediaUtils.sanitizeMimeType(resolvedMimeType);
+
   /// Reads only metadata so callers can reject oversized files before
   /// allocating their entire contents in memory.
   Future<int> length() => File(filePath).length();
@@ -215,7 +232,7 @@ class ReferenceImageItem {
       result.add((
         item: ref,
         bytes: bytes,
-        mimeType: ImageMediaUtils.sanitizeMimeType(ref.mimeType),
+        mimeType: ref.effectiveMimeType,
       ));
     }
     return result;

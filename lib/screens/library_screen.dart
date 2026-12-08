@@ -101,9 +101,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         await widget.controller.deleteSession(session.id);
       } catch (e) {
         if (!mounted) return;
-        ScaffoldMessenger.of(
+        ScaffoldMessenger.maybeOf(
           context,
-        ).showSnackBar(SnackBar(content: Text('セッションの削除に失敗しました: $e')));
+        )?.showSnackBar(SnackBar(content: Text('セッションの削除に失敗しました: $e')));
       }
     }
   }

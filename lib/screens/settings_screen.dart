@@ -39,6 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _urlError;
   String? _imageUrlError;
   String? _uaError;
+  int _dropdownResetSeq = 0;
 
   @override
   void initState() {
@@ -354,14 +355,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else {
         message = '$label の Cookie 削除に失敗しました。';
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
+      ScaffoldMessenger.maybeOf(
         context,
-      ).showSnackBar(SnackBar(content: Text('ログアウトに失敗しました: $e')));
+      )?.showSnackBar(SnackBar(content: Text('ログアウトに失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _loggingOutAccounts.remove(accountIndex));
@@ -489,7 +490,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
-                      key: ValueKey('api_model_$effectivePresetValue'),
+                      key: ValueKey(
+                        'api_model_${effectivePresetValue}_$_dropdownResetSeq',
+                      ),
                       initialValue: effectivePresetValue,
                       isExpanded: true,
                       decoration: const InputDecoration(
@@ -507,12 +510,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                           )
                           .toList(),
-                      onChanged: (value) {
+                      onChanged: (value) async {
                         if (value != null) {
-                          _runControllerActionWithNotice(
+                          await _runControllerActionWithNotice(
                             () => ctrl.setImageModelPreset(value),
                             errorPrefix: 'モデルの変更に失敗しました',
                           );
+                          if (mounted && ctrl.settings.apiModelId != value) {
+                            setState(() => _dropdownResetSeq++);
+                          }
                         }
                       },
                     ),
@@ -726,7 +732,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     DropdownButtonFormField<UserAgentPreset>(
                       key: ValueKey(
-                        'ua_preset_${settings.userAgentPreset.name}',
+                        'ua_preset_${settings.userAgentPreset.name}_$_dropdownResetSeq',
                       ),
                       initialValue: settings.userAgentPreset,
                       isExpanded: true,
@@ -748,20 +754,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                           )
                           .toList(),
-                      onChanged: (value) {
+                      onChanged: (value) async {
                         if (value != null) {
                           final customUa = _customUaCtrl.text.trim();
                           if (value == UserAgentPreset.custom &&
                               customUa.isNotEmpty &&
                               !AppSettings.isValidCustomUserAgent(customUa)) {
-                            setState(
-                              () => _uaError =
-                                  'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。',
-                            );
+                            setState(() {
+                              _uaError =
+                                  'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。';
+                              _dropdownResetSeq++;
+                            });
                             return;
                           }
                           setState(() => _uaError = null);
-                          runGuardedUiAction(
+                          await runGuardedUiAction(
                             context,
                             () => ctrl.mutateSettings(
                               (current) => current.copyWith(
@@ -773,6 +780,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                             errorPrefix: 'User-Agent の変更に失敗しました',
                           );
+                          if (mounted &&
+                              ctrl.settings.userAgentPreset != value) {
+                            setState(() => _dropdownResetSeq++);
+                          }
                         }
                       },
                     ),
