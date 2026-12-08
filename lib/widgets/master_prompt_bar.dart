@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
@@ -80,7 +81,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
           ReferenceImageItem(
             filePath: path,
             fileName: f.name,
-            mimeType: ReferenceImageItem.inferMimeType(path),
+            mimeType: ReferenceImageItem.inferMimeType(
+              p.extension(path).isNotEmpty ? path : f.name,
+            ),
           ),
         );
       }

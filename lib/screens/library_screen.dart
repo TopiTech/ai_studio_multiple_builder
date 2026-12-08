@@ -185,36 +185,52 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         ChoiceChip(
                           label: const Text('全モード'),
                           selected: ctrl.libraryModeFilter == null,
-                          onSelected: (_) => runGuardedUiAction(
-                            context,
-                            () => ctrl.setLibraryFilters(clearModeFilter: true),
-                            errorPrefix: 'フィルタ更新に失敗しました',
-                          ),
+                          onSelected: (_) {
+                            if (ctrl.libraryModeFilter == null) return;
+                            runGuardedUiAction(
+                              context,
+                              () => ctrl.setLibraryFilters(
+                                clearModeFilter: true,
+                              ),
+                              errorPrefix: 'フィルタ更新に失敗しました',
+                            );
+                          },
                         ),
                         const SizedBox(width: 6),
                         ChoiceChip(
                           label: const Text('WebView'),
                           selected:
                               ctrl.libraryModeFilter == WorkspaceMode.webview,
-                          onSelected: (_) => runGuardedUiAction(
-                            context,
-                            () => ctrl.setLibraryFilters(
-                              modeFilter: WorkspaceMode.webview,
-                            ),
-                            errorPrefix: 'フィルタ更新に失敗しました',
-                          ),
+                          onSelected: (_) {
+                            if (ctrl.libraryModeFilter ==
+                                WorkspaceMode.webview) {
+                              return;
+                            }
+                            runGuardedUiAction(
+                              context,
+                              () => ctrl.setLibraryFilters(
+                                modeFilter: WorkspaceMode.webview,
+                              ),
+                              errorPrefix: 'フィルタ更新に失敗しました',
+                            );
+                          },
                         ),
                         const SizedBox(width: 6),
                         ChoiceChip(
                           label: const Text('有料 API'),
                           selected: ctrl.libraryModeFilter == WorkspaceMode.api,
-                          onSelected: (_) => runGuardedUiAction(
-                            context,
-                            () => ctrl.setLibraryFilters(
-                              modeFilter: WorkspaceMode.api,
-                            ),
-                            errorPrefix: 'フィルタ更新に失敗しました',
-                          ),
+                          onSelected: (_) {
+                            if (ctrl.libraryModeFilter == WorkspaceMode.api) {
+                              return;
+                            }
+                            runGuardedUiAction(
+                              context,
+                              () => ctrl.setLibraryFilters(
+                                modeFilter: WorkspaceMode.api,
+                              ),
+                              errorPrefix: 'フィルタ更新に失敗しました',
+                            );
+                          },
                         ),
                         const SizedBox(width: 12),
                         FilterChip(

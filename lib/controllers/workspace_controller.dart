@@ -193,7 +193,7 @@ class WorkspaceController extends ChangeNotifier {
   static bool isGoogleLoginUrl(String? url) {
     if (url == null || url.trim().isEmpty) return false;
     final uri = Uri.tryParse(url.trim());
-    if (uri == null) return false;
+    if (uri == null || uri.userInfo.isNotEmpty) return false;
     if (uri.scheme.toLowerCase() != 'https') return false;
     if (uri.hasPort && uri.port != 443) return false;
     final host = AppSettings.canonicalHost(uri.host);
@@ -204,7 +204,7 @@ class WorkspaceController extends ChangeNotifier {
   static bool isAiStudioUrl(String? url) {
     if (url == null || url.trim().isEmpty) return false;
     final uri = Uri.tryParse(url.trim());
-    if (uri == null) return false;
+    if (uri == null || uri.userInfo.isNotEmpty) return false;
     if (uri.scheme.toLowerCase() != 'https') return false;
     if (uri.hasPort && uri.port != 443) return false;
     return AppSettings.canonicalHost(uri.host) == 'aistudio.google.com';
@@ -214,7 +214,7 @@ class WorkspaceController extends ChangeNotifier {
     if (url == null || url.trim().isEmpty) return false;
     if (isGoogleLoginUrl(url)) return false;
     final uri = Uri.tryParse(url.trim());
-    if (uri == null) return false;
+    if (uri == null || uri.userInfo.isNotEmpty) return false;
     final host = AppSettings.canonicalHost(uri.host);
     if (host.isEmpty) return false;
     final scheme = uri.scheme.toLowerCase();
@@ -265,6 +265,7 @@ class WorkspaceController extends ChangeNotifier {
 
   int _headlessAutoBatchRunSeq = 0;
   final Set<int> _headlessRoundCapturedPanes = {};
+  final Set<int> _headlessRoundActivePanes = {};
   Completer<void>? _headlessCaptureWakeup;
   final Set<void Function()> _headlessBatchCancelWaiters = {};
 
@@ -358,6 +359,7 @@ class WorkspaceController extends ChangeNotifier {
     _isDisposed = true;
     _headlessAutoBatchStopRequested = true;
     _isHeadlessAutoBatchRunning = false;
+    _headlessRoundActivePanes.clear();
     _wakeHeadlessBatchWaiters();
     for (final timer in _activeTimers.toList()) {
       timer.cancel();
@@ -572,25 +574,30 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> _applySettingsUpdate(AppSettings updated) async {
     if (_isDisposed) return;
     final normalizedModelId = AppSettings.normalizeModelId(updated.apiModelId);
+    final safeModelId = AppSettings.isValidModelId(normalizedModelId)
+        ? normalizedModelId
+        : AppSettings.defaultApiModelId;
     final normalizedCustomModelId = AppSettings.normalizeModelId(
       updated.customApiModelId,
     );
+    final safeCustomModelId =
+        AppSettings.isValidModelId(normalizedCustomModelId)
+        ? normalizedCustomModelId
+        : '';
     final baseNormalized = updated.copyWith(
       aiStudioUrl: AppSettings.normalizeAiStudioUrl(updated.aiStudioUrl),
       aiStudioImageUrl: AppSettings.normalizeAiStudioImageUrl(
         updated.aiStudioImageUrl,
       ),
-      apiModelId: normalizedModelId.isNotEmpty
-          ? normalizedModelId
-          : AppSettings.defaultApiModelId,
-      customApiModelId: normalizedCustomModelId,
+      apiModelId: safeModelId,
+      customApiModelId: safeCustomModelId,
       aspectRatio: AppSettings.normalizeAspectRatio(updated.aspectRatio),
       paneAccountAssignments: AppSettings.normalizePaneAccountAssignments(
         updated.paneAccountAssignments,
       ),
     );
-    final effectiveApiModel = normalizedCustomModelId.isNotEmpty
-        ? normalizedCustomModelId
+    final effectiveApiModel = safeCustomModelId.isNotEmpty
+        ? safeCustomModelId
         : baseNormalized.apiModelId;
     final webViewUrlModel = AppSettings.imageModelIdFromUrl(
       baseNormalized.aiStudioImageUrl,
@@ -639,12 +646,15 @@ class WorkspaceController extends ChangeNotifier {
         break;
       }
     }
+    final accountModeChanged =
+        _settings.webViewAccountMode != normalized.webViewAccountMode;
     final headlessChanged =
         _settings.headlessMode != normalized.headlessMode;
     if (_isHeadlessAutoBatchRunning &&
         (uaChanged ||
             activeUrlChanged ||
             paneAccountChanged ||
+            accountModeChanged ||
             headlessChanged)) {
       throw StateError(
         'ヘッドレス自動生成中は WebView 接続設定（URL / User-Agent / アカウント）とヘッドレスモードを変更できません。停止後にもう一度お試しください。',
@@ -950,6 +960,9 @@ class WorkspaceController extends ChangeNotifier {
       }
       if (!identical(_webControllers[i], controller)) continue;
       loadedOrder++;
+      if (nextMode == WebViewContentMode.image) {
+        _pendingRunSettingsSyncOnLoad[i] = true;
+      }
       try {
         await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
       } catch (_) {}
@@ -1350,6 +1363,9 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     try {
+      if (isWebViewImageMode && isConfiguredAiStudioDestination(url)) {
+        _pendingRunSettingsSyncOnLoad[paneIndex] = true;
+      }
       await _webControllers[paneIndex]?.loadUrl(
         urlRequest: URLRequest(url: WebUri(url.trim())),
       );
@@ -1676,6 +1692,9 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return false;
     if (isAutoCapture && !effectiveAutoCaptureWebviewImages) return false;
+    final captureEpoch = _webviewSessionEpoch;
+    final captureBatchRunSeq =
+        _isHeadlessAutoBatchRunning ? _headlessAutoBatchRunSeq : null;
 
     const maxRawLength = ((_maxCapturedImageBytes * 4) ~/ 3) + 1024 * 1024;
     if (base64Data.length > maxRawLength) {
@@ -1702,6 +1721,7 @@ class WorkspaceController extends ChangeNotifier {
           : base64Decode(cleanedBase64);
       if (_isDisposed) return false;
       if (isAutoCapture && !effectiveAutoCaptureWebviewImages) return false;
+      if (captureEpoch != _webviewSessionEpoch) return false;
       if (bytes.length < 1024) return false;
       if (bytes.length > _maxCapturedImageBytes) {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -1738,12 +1758,15 @@ class WorkspaceController extends ChangeNotifier {
         latestRecord: record,
         lastStatusMessage: '画像をライブラリに保存しました',
       );
-      if (_isHeadlessAutoBatchRunning) {
+      if (captureBatchRunSeq != null &&
+          _isHeadlessAutoBatchRunning &&
+          captureBatchRunSeq == _headlessAutoBatchRunSeq) {
         _headlessAutoBatchGeneratedCount++;
         // A single response can contain several final images. Only mark the
         // pane complete after the last capture so the round does not reset the
         // page (and lose the remaining captures) between them.
-        if (remainingInBatch <= 0) {
+        if (remainingInBatch <= 0 &&
+            _headlessRoundActivePanes.contains(paneIndex)) {
           _headlessRoundCapturedPanes.add(paneIndex);
         }
         final wakeup = _headlessCaptureWakeup;
@@ -1914,6 +1937,9 @@ class WorkspaceController extends ChangeNotifier {
       }
       if (!identical(_webControllers[i], controller)) continue;
       loadedOrder++;
+      if (isWebViewImageMode) {
+        _pendingRunSettingsSyncOnLoad[i] = true;
+      }
       try {
         await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
       } catch (_) {}
@@ -2205,6 +2231,7 @@ class WorkspaceController extends ChangeNotifier {
     _headlessAutoBatchGeneratedCount = 0;
     _headlessAutoBatchRound = 0;
     _headlessRoundCapturedPanes.clear();
+    _headlessRoundActivePanes.clear();
     _lastGlobalNotice =
         'ヘッドレス自動生成を準備しています（目標: $resolvedTarget 枚）...';
     _safeNotifyListeners();
@@ -2326,12 +2353,22 @@ class WorkspaceController extends ChangeNotifier {
         // Verify eligible panes.
         final activeTargets = <int>[];
         for (final paneIndex in roundCandidates) {
+          if (_isDisposed ||
+              _headlessAutoBatchStopRequested ||
+              runSeq != _headlessAutoBatchRunSeq) {
+            break;
+          }
           final controller = _webControllers[paneIndex];
           if (controller == null) continue;
           final rejection = await _checkPaneOriginRejection(
             paneIndex,
             controller,
           );
+          if (_isDisposed ||
+              _headlessAutoBatchStopRequested ||
+              runSeq != _headlessAutoBatchRunSeq) {
+            break;
+          }
           if (rejection == null) {
             activeTargets.add(paneIndex);
           } else {
@@ -2339,6 +2376,11 @@ class WorkspaceController extends ChangeNotifier {
               lastStatusMessage: rejection,
             );
           }
+        }
+        if (_isDisposed ||
+            _headlessAutoBatchStopRequested ||
+            runSeq != _headlessAutoBatchRunSeq) {
+          break;
         }
         if (activeTargets.isEmpty) {
           stopReason = '送信可能な AI Studio 画面が見つかりませんでした。';
@@ -2364,6 +2406,7 @@ class WorkspaceController extends ChangeNotifier {
 
         final countBeforeRound = _headlessAutoBatchGeneratedCount;
         _headlessRoundCapturedPanes.clear();
+        _headlessRoundActivePanes.clear();
         final submittedPanes = <int>[];
         var roundRateLimited = false;
         // Pane-independent and potentially large (embedded reference images).
@@ -2409,6 +2452,7 @@ class WorkspaceController extends ChangeNotifier {
               lastStatusMessage: '自動生成 送信中 (周回$roundNumber)...',
             );
             _safeNotifyListeners();
+            _headlessRoundActivePanes.add(paneIndex);
 
             try {
               await installObserverOnPane(paneIndex, forceConfigUpdate: true);
@@ -2416,12 +2460,16 @@ class WorkspaceController extends ChangeNotifier {
                   _headlessAutoBatchStopRequested ||
                   runSeq != _headlessAutoBatchRunSeq ||
                   !identical(_webControllers[paneIndex], controller)) {
+                _headlessRoundActivePanes.remove(paneIndex);
                 return;
               }
               final asyncResult = await controller
                   .callAsyncJavaScript(functionBody: roundBroadcastBody)
                   .timeout(const Duration(seconds: 30));
-              if (_isDisposed || runSeq != _headlessAutoBatchRunSeq) return;
+              if (_isDisposed || runSeq != _headlessAutoBatchRunSeq) {
+                _headlessRoundActivePanes.remove(paneIndex);
+                return;
+              }
 
               final parsed = _parseJsReport(asyncResult?.value);
               if (parsed != null && parsed['rateLimited'] == true) {
@@ -2436,12 +2484,14 @@ class WorkspaceController extends ChangeNotifier {
                   lastStatusMessage: '自動生成中 (周回$roundNumber)...',
                 );
               } else {
+                _headlessRoundActivePanes.remove(paneIndex);
                 _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
                   lastStatusMessage: '自動生成 未送信 (周回$roundNumber)',
                 );
               }
               _safeNotifyListeners();
             } catch (e) {
+              _headlessRoundActivePanes.remove(paneIndex);
               if (!_isDisposed) {
                 _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
                   lastStatusMessage: '自動生成 送信失敗: $e',
@@ -2612,6 +2662,7 @@ class WorkspaceController extends ChangeNotifier {
         final wasStopped = _headlessAutoBatchStopRequested;
         _headlessAutoBatchStopRequested = false;
         _headlessRoundCapturedPanes.clear();
+        _headlessRoundActivePanes.clear();
         _wakeHeadlessBatchWaiters();
         if (!_isDisposed) {
           if (!preserveCustomNotice) {
@@ -3251,6 +3302,7 @@ class WorkspaceController extends ChangeNotifier {
           paneIndex,
           controller,
         );
+        if (_isDisposed) return;
         if (rejection != null) {
           _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
             lastStatusMessage: rejection,
@@ -3354,16 +3406,26 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     final apiKey = _settings.geminiApiKey;
     final modelId = _settings.effectiveApiModelId;
+    String? preflightError;
     if (apiKey.trim().isEmpty) {
-      const msg = 'Gemini API キーが未設定です。設定画面から入力してください。';
+      preflightError = 'Gemini API キーが未設定です。設定画面から入力してください。';
+    } else if (!AppSettings.isValidApiKey(apiKey)) {
+      preflightError = 'Gemini API キーに無効な制御文字が含まれているか、長すぎます。';
+    } else if (!AppSettings.isValidModelId(modelId)) {
+      preflightError = 'モデル ID に無効な文字が含まれています。';
+    } else if (_referenceImages.length > GeminiApiService.maxReferenceImageCount) {
+      preflightError =
+          '参照画像は最大${GeminiApiService.maxReferenceImageCount}枚までです。';
+    }
+    if (preflightError != null) {
       for (final paneIndex in targets) {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
           isApiGenerating: false,
-          apiError: msg,
+          apiError: preflightError,
           lastStatusMessage: 'エラー',
         );
       }
-      _lastGlobalNotice = msg;
+      _lastGlobalNotice = preflightError;
       _safeNotifyListeners();
       return;
     }
@@ -3729,6 +3791,7 @@ class WorkspaceController extends ChangeNotifier {
       _libraryStatusFilter = statusFilter;
     }
     if (favoritesOnly != null) _libraryFavoritesOnly = favoritesOnly;
+    _safeNotifyListeners();
     await refreshLibrary();
   }
 

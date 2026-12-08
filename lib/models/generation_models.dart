@@ -128,10 +128,13 @@ class ReferenceImageItem {
     for (final ref in items) {
       if (isCancelled?.call() ?? false) return;
       final lowerMime = ref.mimeType.trim().toLowerCase();
-      final lowerExtension = p.extension(ref.filePath).toLowerCase();
+      final lowerPathExt = p.extension(ref.filePath).toLowerCase();
+      final lowerNameExt = p.extension(ref.fileName).toLowerCase();
       if (lowerMime.contains('svg') ||
-          lowerExtension == '.svg' ||
-          lowerExtension == '.svgz') {
+          lowerPathExt == '.svg' ||
+          lowerPathExt == '.svgz' ||
+          lowerNameExt == '.svg' ||
+          lowerNameExt == '.svgz') {
         throw FormatException(
           'SVG は参照画像として使用できません: ${ref.fileName}',
         );

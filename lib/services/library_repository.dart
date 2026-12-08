@@ -46,6 +46,7 @@ class LibraryRepository {
   LibraryRepository({
     this.databasePathOverride,
     this.storageDirOverride,
+    @visibleForTesting this.databaseFactoryOverride,
   });
 
   static const MethodChannel _safExportChannel = MethodChannel(
@@ -54,6 +55,8 @@ class LibraryRepository {
 
   final String? databasePathOverride;
   final Directory? storageDirOverride;
+  @visibleForTesting
+  final DatabaseFactory? databaseFactoryOverride;
   final _uuid = const Uuid();
   Database? _db;
   Future<Database>? _openingDb;
@@ -125,8 +128,8 @@ class LibraryRepository {
       dbPath = p.join(supportDir.path, 'ai_studio_library.db');
     }
 
-    return openDatabase(
-      dbPath,
+    final factory = databaseFactoryOverride;
+    final options = OpenDatabaseOptions(
       version: 1,
       onCreate: (db, version) async {
         await db.execute('''
@@ -189,6 +192,15 @@ class LibraryRepository {
         );
       },
     );
+    return factory != null
+        ? factory.openDatabase(dbPath, options: options)
+        : openDatabase(
+            dbPath,
+            version: options.version,
+            onCreate: options.onCreate,
+            onConfigure: options.onConfigure,
+            onOpen: options.onOpen,
+          );
   }
 
   static final RegExp _invalidSessionIdChars = RegExp(r'[\x00-\x1F\x7F:]');
@@ -322,10 +334,23 @@ class LibraryRepository {
         if (await file.exists()) {
           await file.delete();
         }
-        if (!dirExistedBefore &&
-            await sessionDir.exists() &&
-            await sessionDir.list().isEmpty) {
-          await sessionDir.delete();
+        if (await sessionDir.exists() && await sessionDir.list().isEmpty) {
+          var shouldDeleteDir = !dirExistedBefore;
+          if (!shouldDeleteDir && !_isClosed && db.isOpen) {
+            try {
+              final stillExists = await db.query(
+                'sessions',
+                columns: ['id'],
+                where: 'id = ?',
+                whereArgs: [sessionId],
+                limit: 1,
+              );
+              shouldDeleteDir = stillExists.isEmpty;
+            } catch (_) {}
+          }
+          if (shouldDeleteDir) {
+            await sessionDir.delete();
+          }
         }
       } catch (_) {}
       rethrow;
@@ -423,21 +448,52 @@ class LibraryRepository {
     bool onlyWithImages = false,
   }) async {
     final db = await _getDb();
-    final rows = await db.query(
-      'sessions',
-      where: onlyWithImages
-          ? 'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)'
-          : null,
-      orderBy: 'created_at DESC, rowid DESC',
-      limit: 1,
-    );
-    if (rows.isEmpty) return null;
-    final sessionId = rows.first['id'] as String;
-    final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
-    return GenerationSession.fromDbMap(
-      rows.first,
-      images: imagesBySession[sessionId] ?? const [],
-    );
+    if (!onlyWithImages) {
+      final rows = await db.query(
+        'sessions',
+        orderBy: 'created_at DESC, rowid DESC',
+        limit: 1,
+      );
+      if (rows.isEmpty) return null;
+      final sessionId = rows.first['id'] as String;
+      final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
+      return GenerationSession.fromDbMap(
+        rows.first,
+        images: imagesBySession[sessionId] ?? const [],
+      );
+    }
+
+    final checkedEmptyIds = <String>[];
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final whereParts = <String>[
+        'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)',
+      ];
+      final whereArgs = <Object?>[];
+      if (checkedEmptyIds.isNotEmpty) {
+        final placeholders = List.filled(checkedEmptyIds.length, '?').join(', ');
+        whereParts.add('id NOT IN ($placeholders)');
+        whereArgs.addAll(checkedEmptyIds);
+      }
+      final rows = await db.query(
+        'sessions',
+        where: whereParts.join(' AND '),
+        whereArgs: whereArgs.isEmpty ? null : whereArgs,
+        orderBy: 'created_at DESC, rowid DESC',
+        limit: 1,
+      );
+      if (rows.isEmpty) return null;
+      final sessionId = rows.first['id'] as String;
+      final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
+      final images = imagesBySession[sessionId] ?? const [];
+      if (images.isNotEmpty) {
+        return GenerationSession.fromDbMap(
+          rows.first,
+          images: images,
+        );
+      }
+      checkedEmptyIds.add(sessionId);
+    }
+    return null;
   }
 
   Future<Map<String, List<GeneratedImageRecord>>> _loadImagesForSessionIds(

@@ -74,6 +74,17 @@ class SettingsService {
 
     final rawModelId = _safeGetString(prefs, _kApiModelId) ?? '';
     final normalizedModelId = AppSettings.normalizeModelId(rawModelId);
+    final safeModelId = AppSettings.isValidModelId(normalizedModelId)
+        ? normalizedModelId
+        : AppSettings.defaultApiModelId;
+    final rawCustomModelId = _safeGetString(prefs, _kCustomApiModelId) ?? '';
+    final normalizedCustomModelId = AppSettings.normalizeModelId(
+      rawCustomModelId,
+    );
+    final safeCustomModelId =
+        AppSettings.isValidModelId(normalizedCustomModelId)
+        ? normalizedCustomModelId
+        : '';
 
     return AppSettings(
       defaultMode: WorkspaceMode.values.firstWhere(
@@ -95,12 +106,8 @@ class SettingsService {
         _safeGetString(prefs, _kAiStudioImageUrl),
       ),
       geminiApiKey: _safeGetString(prefs, _kGeminiApiKey) ?? '',
-      apiModelId: normalizedModelId.isNotEmpty
-          ? normalizedModelId
-          : AppSettings.defaultApiModelId,
-      customApiModelId: AppSettings.normalizeModelId(
-        _safeGetString(prefs, _kCustomApiModelId) ?? '',
-      ),
+      apiModelId: safeModelId,
+      customApiModelId: safeCustomModelId,
       aspectRatio: AppSettings.normalizeAspectRatio(
         _safeGetString(prefs, _kAspectRatio),
       ),
@@ -140,6 +147,16 @@ class SettingsService {
   Future<void> save(AppSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     final normalizedModelId = AppSettings.normalizeModelId(settings.apiModelId);
+    final safeModelId = AppSettings.isValidModelId(normalizedModelId)
+        ? normalizedModelId
+        : AppSettings.defaultApiModelId;
+    final normalizedCustomModelId = AppSettings.normalizeModelId(
+      settings.customApiModelId,
+    );
+    final safeCustomModelId =
+        AppSettings.isValidModelId(normalizedCustomModelId)
+        ? normalizedCustomModelId
+        : '';
     final writeResults = await Future.wait([
       prefs.setString(_kDefaultMode, settings.defaultMode.name),
       prefs.setString(
@@ -156,16 +173,8 @@ class SettingsService {
         AppSettings.normalizeAiStudioImageUrl(settings.aiStudioImageUrl),
       ),
       prefs.setString(_kGeminiApiKey, settings.geminiApiKey),
-      prefs.setString(
-        _kApiModelId,
-        normalizedModelId.isNotEmpty
-            ? normalizedModelId
-            : AppSettings.defaultApiModelId,
-      ),
-      prefs.setString(
-        _kCustomApiModelId,
-        AppSettings.normalizeModelId(settings.customApiModelId),
-      ),
+      prefs.setString(_kApiModelId, safeModelId),
+      prefs.setString(_kCustomApiModelId, safeCustomModelId),
       prefs.setString(
         _kAspectRatio,
         AppSettings.normalizeAspectRatio(settings.aspectRatio),

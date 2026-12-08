@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -31,9 +32,11 @@ Future<void> main() async {
   runApp(
     AiStudioMultipleBuilderApp(
       controller: controller,
-      onDispose: () {
-        unawaited(profileManager.dispose());
-        unawaited(libraryRepository.close());
+      onDispose: () async {
+        await Future.wait([
+          profileManager.dispose(),
+          libraryRepository.close(),
+        ]);
       },
     ),
   );
@@ -47,7 +50,7 @@ class AiStudioMultipleBuilderApp extends StatefulWidget {
   });
 
   final WorkspaceController controller;
-  final VoidCallback? onDispose;
+  final FutureOr<void> Function()? onDispose;
 
   @override
   State<AiStudioMultipleBuilderApp> createState() =>
@@ -56,10 +59,33 @@ class AiStudioMultipleBuilderApp extends StatefulWidget {
 
 class _AiStudioMultipleBuilderAppState
     extends State<AiStudioMultipleBuilderApp> {
+  late final AppLifecycleListener _lifecycleListener;
+  bool _resourcesDisposed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: _handleExitRequested,
+    );
+  }
+
+  Future<void> _disposeResources() async {
+    if (_resourcesDisposed) return;
+    _resourcesDisposed = true;
+    widget.controller.dispose();
+    await widget.onDispose?.call();
+  }
+
+  Future<AppExitResponse> _handleExitRequested() async {
+    await _disposeResources();
+    return AppExitResponse.exit;
+  }
+
   @override
   void dispose() {
-    widget.controller.dispose();
-    widget.onDispose?.call();
+    _lifecycleListener.dispose();
+    unawaited(_disposeResources());
     super.dispose();
   }
 

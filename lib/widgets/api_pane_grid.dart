@@ -210,7 +210,7 @@ class _ApiPaneCard extends StatelessWidget {
     GeneratedImageRecord? record,
   ) {
     final theme = Theme.of(context);
-    if (state.isApiGenerating) {
+    if (controller.isPaneApiBusy(paneIndex)) {
       return const Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
@@ -149,7 +150,11 @@ class GeminiApiService {
     for (final ref in referenceImages) {
       final rawMime = ref.mimeType.trim().toLowerCase();
       final inferredMime = rawMime.isEmpty
-          ? ImageMediaUtils.inferMimeTypeFromPath(ref.filePath)
+          ? ImageMediaUtils.inferMimeTypeFromPath(
+              p.extension(ref.filePath).isNotEmpty
+                  ? ref.filePath
+                  : ref.fileName,
+            )
           : rawMime;
       final normalizedMime = ImageMediaUtils.sanitizeMimeType(inferredMime);
       if (!inferredMime.startsWith('image/') ||
@@ -249,15 +254,19 @@ class GeminiApiService {
   Future<bool> _waitForSharedCooldownIfNeeded({
     void Function(String status)? onStatusUpdate,
   }) async {
-    final until = _rateLimitCooldownUntil;
-    if (until == null) return !_isDisposed;
-    final remainingMs = until.difference(DateTime.now()).inMilliseconds;
-    if (remainingMs <= 0) return !_isDisposed;
-    final clampedMs = remainingMs.clamp(0, _maxRetryDelayMs);
-    onStatusUpdate?.call(
-      'レート制限クールダウン中 (${(clampedMs / 1000).toStringAsFixed(1)}s)...',
-    );
-    return _delayCancellable(clampedMs);
+    while (!_isDisposed) {
+      final until = _rateLimitCooldownUntil;
+      if (until == null) return true;
+      final remainingMs = until.difference(DateTime.now()).inMilliseconds;
+      if (remainingMs <= 0) return true;
+      final clampedMs = remainingMs.clamp(0, _maxRetryDelayMs);
+      onStatusUpdate?.call(
+        'レート制限クールダウン中 (${(clampedMs / 1000).toStringAsFixed(1)}s)...',
+      );
+      final ok = await _delayCancellable(clampedMs);
+      if (!ok) return false;
+    }
+    return false;
   }
 
   Future<GeminiImageGenerationResult> generateSingleImage({
@@ -804,13 +813,29 @@ class GeminiApiService {
     if (referenceImages.isNotEmpty) {
       try {
         preEncodedReferenceParts = await _encodeReferenceParts(referenceImages);
-      } catch (e) {
+      } on FormatException catch (e) {
+        final msg = _isDisposed ? '処理がキャンセルされました。' : e.message;
         final results = <GeminiImageGenerationResult>[];
         for (final paneIndex in paneIndices) {
           final result = GeminiImageGenerationResult(
             paneIndex: paneIndex,
             durationMs: 0,
-            errorMessage: '参照画像の読み込みに失敗しました: $e',
+            errorMessage: msg,
+          );
+          await onPaneCompleted?.call(result);
+          results.add(result);
+        }
+        return results;
+      } catch (e) {
+        final msg = _isDisposed
+            ? '処理がキャンセルされました。'
+            : '参照画像の読み込みに失敗しました: $e';
+        final results = <GeminiImageGenerationResult>[];
+        for (final paneIndex in paneIndices) {
+          final result = GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: 0,
+            errorMessage: msg,
           );
           await onPaneCompleted?.call(result);
           results.add(result);

@@ -64,6 +64,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_handleExternalSettingsChange);
       widget.controller.addListener(_handleExternalSettingsChange);
+      _pendingSliderStaggerMs = null;
+      _connectionMessage = null;
+      _connectionOk = false;
+      _selectorError = null;
+      _apiKeyError = null;
+      _customModelError = null;
+      _urlError = null;
+      _imageUrlError = null;
+      _uaError = null;
       _handleExternalSettingsChange();
     }
   }
@@ -144,69 +153,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final resolvedUrl = rawUrl.isEmpty
         ? AppSettings.defaultAiStudioUrl
         : rawUrl;
-    if (!AppSettings.isValidAiStudioUrl(resolvedUrl)) {
-      setState(
-        () => _urlError = 'http:// または https:// で始まる有効な URL を入力してください。',
-      );
-      return;
-    }
-    setState(() => _urlError = null);
+    final nextUrlError = !AppSettings.isValidAiStudioUrl(resolvedUrl)
+        ? 'http:// または https:// で始まる有効な URL を入力してください。'
+        : null;
 
     final rawImageUrl = _aiStudioImageUrlCtrl.text.trim();
     final resolvedImageUrl = rawImageUrl.isEmpty
         ? AppSettings.defaultAiStudioImageUrl
         : rawImageUrl;
-    if (!AppSettings.isValidAiStudioUrl(resolvedImageUrl)) {
-      setState(
-        () => _imageUrlError = 'http:// または https:// で始まる有効な URL を入力してください。',
-      );
-      return;
-    }
-    setState(() => _imageUrlError = null);
+    final nextImageUrlError = !AppSettings.isValidAiStudioUrl(resolvedImageUrl)
+        ? 'http:// または https:// で始まる有効な URL を入力してください。'
+        : null;
 
     final customUa = _customUaCtrl.text.trim();
-    if (customUa.isNotEmpty && !AppSettings.isValidCustomUserAgent(customUa)) {
-      setState(
-        () => _uaError =
-            'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。',
-      );
-      return;
-    }
-    setState(() => _uaError = null);
+    final nextUaError =
+        (customUa.isNotEmpty && !AppSettings.isValidCustomUserAgent(customUa))
+        ? 'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。'
+        : null;
 
-    SelectorConfig parsedSelectors;
+    final submittedSelectorText = _selectorJsonCtrl.text;
+    SelectorConfig? parsedSelectors;
+    String? nextSelectorError;
     try {
       parsedSelectors = SelectorConfig.tryParseStrictJson(
-        _selectorJsonCtrl.text,
+        submittedSelectorText,
       );
-      setState(() => _selectorError = null);
     } on FormatException catch (e) {
-      setState(() => _selectorError = e.message);
-      return;
+      nextSelectorError = e.message;
     } catch (e) {
-      setState(() => _selectorError = 'JSON 構文エラー: $e');
-      return;
+      nextSelectorError = 'JSON 構文エラー: $e';
     }
 
     final apiKey = _apiKeyCtrl.text.trim();
-    if (apiKey.isNotEmpty && !AppSettings.isValidApiKey(apiKey)) {
-      setState(() => _apiKeyError = 'API キーに無効な制御文字が含まれているか、長すぎます。');
-      return;
-    }
-    setState(() => _apiKeyError = null);
+    final nextApiKeyError =
+        (apiKey.isNotEmpty && !AppSettings.isValidApiKey(apiKey))
+        ? 'API キーに無効な制御文字が含まれているか、長すぎます。'
+        : null;
 
     final normalizedCustomModel = AppSettings.normalizeModelId(
       _customModelCtrl.text,
     );
-    if (normalizedCustomModel.isNotEmpty &&
-        !AppSettings.isValidModelId(normalizedCustomModel)) {
-      setState(
-        () => _customModelError =
-            'モデル ID は半角英数字・ドット・ハイフン・アンダースコアのみで 128 文字以内に指定してください。',
-      );
+    final nextCustomModelError =
+        (normalizedCustomModel.isNotEmpty &&
+            !AppSettings.isValidModelId(normalizedCustomModel))
+        ? 'モデル ID は半角英数字・ドット・ハイフン・アンダースコアのみで 128 文字以内に指定してください。'
+        : null;
+
+    setState(() {
+      _urlError = nextUrlError;
+      _imageUrlError = nextImageUrlError;
+      _uaError = nextUaError;
+      _selectorError = nextSelectorError;
+      _apiKeyError = nextApiKeyError;
+      _customModelError = nextCustomModelError;
+    });
+
+    if (nextUrlError != null ||
+        nextImageUrlError != null ||
+        nextUaError != null ||
+        nextSelectorError != null ||
+        nextApiKeyError != null ||
+        nextCustomModelError != null ||
+        parsedSelectors == null) {
       return;
     }
-    setState(() => _customModelError = null);
+
+    final submittedApiKeyText = _apiKeyCtrl.text;
+    final submittedCustomModelText = _customModelCtrl.text;
+    final submittedUrlText = _aiStudioUrlCtrl.text;
+    final submittedImageUrlText = _aiStudioImageUrlCtrl.text;
+    final submittedCustomUaText = _customUaCtrl.text;
+    final submittedAcc1Text = _account1LabelCtrl.text;
+    final submittedAcc2Text = _account2LabelCtrl.text;
 
     setState(() => _isSaving = true);
     final acc1Label = _account1LabelCtrl.text.trim().isEmpty
@@ -216,6 +234,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ? 'アカウント2'
         : _account2LabelCtrl.text.trim();
     try {
+      final validSelectors = parsedSelectors;
       await widget.controller.mutateSettings(
         (current) => current.copyWith(
           geminiApiKey: apiKey,
@@ -225,51 +244,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
           customUserAgent: customUa,
           account1Label: acc1Label,
           account2Label: acc2Label,
-          selectorConfig: parsedSelectors,
+          selectorConfig: validSelectors,
         ),
       );
       if (!mounted) return;
       final saved = widget.controller.settings;
       _lastSyncedSettings = saved;
-      if (_apiKeyCtrl.text.trim() == saved.geminiApiKey) {
+      if (_apiKeyCtrl.text == submittedApiKeyText) {
         _apiKeyCtrl.text = saved.geminiApiKey;
       }
-      if (_aiStudioUrlCtrl.text.trim() == saved.aiStudioUrl ||
-          _aiStudioUrlCtrl.text.trim().isEmpty) {
+      if (_aiStudioUrlCtrl.text == submittedUrlText) {
         _aiStudioUrlCtrl.text = saved.aiStudioUrl;
       }
-      if (_aiStudioImageUrlCtrl.text.trim() == saved.aiStudioImageUrl ||
-          _aiStudioImageUrlCtrl.text.trim().isEmpty) {
+      if (_aiStudioImageUrlCtrl.text == submittedImageUrlText) {
         _aiStudioImageUrlCtrl.text = saved.aiStudioImageUrl;
       }
-      if (AppSettings.normalizeModelId(_customModelCtrl.text) ==
-          saved.customApiModelId) {
+      if (_customModelCtrl.text == submittedCustomModelText) {
         _customModelCtrl.text = saved.customApiModelId;
       }
-      if (_customUaCtrl.text.trim() == saved.customUserAgent) {
+      if (_customUaCtrl.text == submittedCustomUaText) {
         _customUaCtrl.text = saved.customUserAgent;
       }
-      if (_account1LabelCtrl.text.trim() == saved.account1Label ||
-          _account1LabelCtrl.text.trim().isEmpty) {
+      if (_account1LabelCtrl.text == submittedAcc1Text) {
         _account1LabelCtrl.text = saved.account1Label;
       }
-      if (_account2LabelCtrl.text.trim() == saved.account2Label ||
-          _account2LabelCtrl.text.trim().isEmpty) {
+      if (_account2LabelCtrl.text == submittedAcc2Text) {
         _account2LabelCtrl.text = saved.account2Label;
       }
-      final savedSelectorJson = saved.selectorConfig.toPrettyJson();
-      if (_selectorJsonCtrl.text == parsedSelectors.toPrettyJson() ||
-          _selectorJsonCtrl.text.trim() == savedSelectorJson.trim()) {
-        _selectorJsonCtrl.text = savedSelectorJson;
+      if (_selectorJsonCtrl.text == submittedSelectorText) {
+        _selectorJsonCtrl.text = saved.selectorConfig.toPrettyJson();
       }
-      ScaffoldMessenger.of(
+      ScaffoldMessenger.maybeOf(
         context,
-      ).showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
+      )?.showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
+      ScaffoldMessenger.maybeOf(
         context,
-      ).showSnackBar(SnackBar(content: Text('設定の保存に失敗しました: $e')));
+      )?.showSnackBar(SnackBar(content: Text('設定の保存に失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -278,6 +290,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _testConnection() async {
+    if (_testingConnection) return;
     setState(() {
       _testingConnection = true;
       _connectionMessage = null;
@@ -304,6 +317,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _connectionMessage = msg;
         });
       }
+    }
+  }
+
+  Future<void> _runControllerActionWithNotice(
+    Future<void> Function() action, {
+    required String errorPrefix,
+  }) async {
+    final wasBusy =
+        widget.controller.isBroadcasting ||
+        widget.controller.isHeadlessAutoBatchRunning;
+    await runGuardedUiAction(context, action, errorPrefix: errorPrefix);
+    if (!mounted || !wasBusy) return;
+    final notice = widget.controller.lastGlobalNotice;
+    if (notice != null && notice.isNotEmpty) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(SnackBar(content: Text(notice)));
     }
   }
 
@@ -416,8 +446,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         '横長・デスクトップ画面でグリッドの代わりに1ページのみ表示し、バックグラウンドで4画面へ同時送信します（モバイルのタブ表示では標準でこの動作になります）。',
                       ),
                       value: settings.headlessMode,
-                      onChanged: (v) => runGuardedUiAction(
-                        context,
+                      onChanged: (v) => _runControllerActionWithNotice(
                         () => ctrl.setHeadlessMode(v),
                         errorPrefix: 'ヘッドレスモードの更新に失敗しました',
                       ),
@@ -480,8 +509,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           .toList(),
                       onChanged: (value) {
                         if (value != null) {
-                          runGuardedUiAction(
-                            context,
+                          _runControllerActionWithNotice(
                             () => ctrl.setImageModelPreset(value),
                             errorPrefix: 'モデルの変更に失敗しました',
                           );
@@ -813,8 +841,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           )
                           .toList(),
                       selected: {settings.webViewAccountMode},
-                      onSelectionChanged: (set) => runGuardedUiAction(
-                        context,
+                      onSelectionChanged: (set) => _runControllerActionWithNotice(
                         () => ctrl.setWebViewAccountMode(set.first),
                         errorPrefix: 'アカウントモードの切替に失敗しました',
                       ),

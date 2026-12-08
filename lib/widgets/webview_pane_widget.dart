@@ -29,6 +29,15 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
   InAppWebViewController? _activeWebController;
   WorkspaceController? _registeredOwner;
   int? _registeredPaneIndex;
+  String? _activeControllerKey;
+
+  String _currentWebViewKey(WorkspaceController ctrl) =>
+      '${widget.paneIndex}|${ctrl.accountIndexForPane(widget.paneIndex)}|${ctrl.settings.effectiveUserAgent ?? 'default'}';
+
+  bool _isActiveController(InAppWebViewController webController) =>
+      mounted &&
+      identical(_activeWebController, webController) &&
+      _activeControllerKey == _currentWebViewKey(widget.controller);
 
   void _releaseActiveController() {
     final active = _activeWebController;
@@ -42,6 +51,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
       _activeWebController = null;
       _registeredOwner = null;
       _registeredPaneIndex = null;
+      _activeControllerKey = null;
     }
   }
 
@@ -58,6 +68,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
         );
         _registeredOwner = widget.controller;
         _registeredPaneIndex = widget.paneIndex;
+        _activeControllerKey = _currentWebViewKey(widget.controller);
         widget.controller.registerWebController(widget.paneIndex, active);
       }
     }
@@ -402,6 +413,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 _activeWebController = webController;
                 _registeredOwner = widget.controller;
                 _registeredPaneIndex = widget.paneIndex;
+                _activeControllerKey = _currentWebViewKey(widget.controller);
                 widget.controller.registerWebController(
                   widget.paneIndex,
                   webController,
@@ -409,8 +421,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 webController.addJavaScriptHandler(
                   handlerName: 'onImageCaptured',
                   callback: (List<dynamic> args) async {
-                    if (!mounted ||
-                        !identical(_activeWebController, webController)) {
+                    if (!_isActiveController(webController)) {
                       return {'ok': false};
                     }
                     String? actualUrl;
@@ -420,8 +431,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                               .timeout(const Duration(seconds: 5)))
                           ?.toString();
                     } catch (_) {}
-                    if (!mounted ||
-                        !identical(_activeWebController, webController)) {
+                    if (!_isActiveController(webController)) {
                       return {'ok': false};
                     }
                     final activeCtrl = widget.controller;
@@ -462,8 +472,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 );
               },
               onLoadStart: (webController, url) {
-                if (!mounted ||
-                    !identical(_activeWebController, webController)) {
+                if (!_isActiveController(webController)) {
                   return;
                 }
                 widget.controller.updateWebPaneLoading(
@@ -473,8 +482,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 );
               },
               onLoadStop: (webController, url) async {
-                if (!mounted ||
-                    !identical(_activeWebController, webController)) {
+                if (!_isActiveController(webController)) {
                   return;
                 }
                 widget.controller.updateWebPaneLoading(
@@ -483,8 +491,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   url: url?.toString(),
                 );
                 await widget.controller.installObserverOnPane(widget.paneIndex);
-                if (!mounted ||
-                    !identical(_activeWebController, webController)) {
+                if (!_isActiveController(webController)) {
                   return;
                 }
                 unawaited(
@@ -492,8 +499,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 );
               },
               onUpdateVisitedHistory: (webController, url, isReload) {
-                if (!mounted ||
-                    !identical(_activeWebController, webController)) {
+                if (!_isActiveController(webController)) {
                   return;
                 }
                 widget.controller.updateWebPaneVisitedUrl(
@@ -502,8 +508,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 );
               },
               onReceivedError: (webController, request, error) {
-                if (!mounted ||
-                    !identical(_activeWebController, webController)) {
+                if (!_isActiveController(webController)) {
                   return;
                 }
                 if (request.isForMainFrame ?? true) {

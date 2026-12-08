@@ -28,7 +28,7 @@ Future<void> runGuardedUiAction(
     await action();
   } catch (e) {
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(content: Text('$errorPrefix: $e')),
     );
   }

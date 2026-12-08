@@ -420,12 +420,17 @@ try {
     }
 
     const fileInput = findFileInput(findPromptInput());
+    let injectedViaFileInput = false;
     if (fileInput) {
-      fileInput.files = dt.files;
-      fileInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      fileInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-      report.filesInjected = dt.files.length;
-    } else {
+      try {
+        fileInput.files = dt.files;
+        fileInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        fileInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+        report.filesInjected = dt.files.length;
+        injectedViaFileInput = true;
+      } catch (_) {}
+    }
+    if (!injectedViaFileInput) {
       const dropTarget = findFirst(sel.dropTargetSelectors, true) || document.body;
       const dropEvent = new DragEvent('drop', {
         bubbles: true,
@@ -1159,6 +1164,9 @@ return JSON.stringify(report);
       return captureImages(collectImages(document, true), 'manual');
     }
 
+    if (!cfg.autoCaptureEnabled) {
+      return 0;
+    }
     if (cfg.requirePostSubmit && !window.__aiStudioMultiLastSubmitAt) {
       return 0;
     }
@@ -1172,6 +1180,10 @@ return JSON.stringify(report);
     if (pending.every(isAlreadyCaptured)) return 0;
 
     const finals = await waitForStableFinalOutput();
+    const latestCfg = window.__aiStudioMultiConfig;
+    if (!latestCfg || !latestCfg.autoCaptureEnabled) {
+      return 0;
+    }
     if (finals.length === 0) {
       if (isGeneratingNow()) {
         scheduleAutoScanRetry();
@@ -1612,10 +1624,13 @@ function collectOverlayOptions() {
 async function dismissOverlay() {
   try {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-    const backdrop = document.querySelector('.cdk-overlay-backdrop');
-    if (backdrop && isVisible(backdrop)) backdrop.click();
+    await sleep(60);
+    if (collectOverlayOptions().length > 0) {
+      const backdrop = document.querySelector('.cdk-overlay-backdrop');
+      if (backdrop && isVisible(backdrop)) backdrop.click();
+      await sleep(60);
+    }
   } catch (_) {}
-  await sleep(100);
 }
 
 function isControlDisabled(el) {
@@ -1835,10 +1850,11 @@ const runOnce = async () => {
   return JSON.stringify(report);
 };
 
-window.__aiStudioRunSettingsQueue = (window.__aiStudioRunSettingsQueue || Promise.resolve())
+const task = (window.__aiStudioRunSettingsQueue || Promise.resolve())
   .catch(() => {})
   .then(runOnce);
-return await window.__aiStudioRunSettingsQueue;
+window.__aiStudioRunSettingsQueue = task;
+return await task;
 ''';
   }
 
@@ -1886,6 +1902,41 @@ const stopSelectors = [
   'ms-stop-button',
   'button.stop-button'
 ];
+const busySelector = [
+  'ms-progress-spinner',
+  'mat-progress-spinner',
+  '[role="progressbar"]'
+].join(',');
+function isUserTurn(turn) {
+  if (!turn) return false;
+  try {
+    if (turn.matches && turn.matches(
+      '[data-turn-role="user"], [data-role="user"], [data-message-author-role="user"], ' +
+      '[data-author="user"], .user-turn, [class*="user-turn" i]'
+    )) {
+      return true;
+    }
+    if (turn.querySelector && turn.querySelector(
+      'ms-user-turn, ms-user-query, ms-user-message, .user-turn, .user-query, ' +
+      '.user-message, [class*="user-query" i]'
+    )) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+function findTargetTurn() {
+  let turns = [];
+  try {
+    turns = Array.from(document.querySelectorAll('ms-chat-turn'));
+  } catch (_) {
+    turns = [];
+  }
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (!isUserTurn(turns[i])) return turns[i];
+  }
+  return turns.length > 0 ? turns[turns.length - 1] : null;
+}
 let isGenerating = false;
 for (const s of stopSelectors) {
   try {
@@ -1898,6 +1949,20 @@ for (const s of stopSelectors) {
     }
   } catch (_) {}
   if (isGenerating) break;
+}
+if (!isGenerating) {
+  const scope = findTargetTurn();
+  if (scope) {
+    try {
+      const busy = scope.querySelectorAll(busySelector);
+      for (const node of busy) {
+        if (isVisible(node)) {
+          isGenerating = true;
+          break;
+        }
+      }
+    } catch (_) {}
+  }
 }
 
 const rateKeywords = [
