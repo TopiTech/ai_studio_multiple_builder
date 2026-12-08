@@ -594,6 +594,7 @@ class AppSettings {
   static final RegExp _printableAsciiNoSpacePattern = RegExp(r'^[\x21-\x7E]+$');
   static final RegExp _validModelIdPattern = RegExp(r'^[a-zA-Z0-9._-]+$');
   static const int maxCustomUserAgentLength = 1024;
+  static const int maxApiKeyLength = 1024;
   static const int maxModelIdLength = 128;
 
   static String canonicalHost(String host) =>
@@ -613,6 +614,7 @@ class AppSettings {
   static bool isValidApiKey(String raw) {
     final trimmed = raw.trim();
     return trimmed.isNotEmpty &&
+        trimmed.length <= maxApiKeyLength &&
         _printableAsciiNoSpacePattern.hasMatch(trimmed);
   }
 

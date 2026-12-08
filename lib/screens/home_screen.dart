@@ -72,9 +72,13 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final isWide = MediaQuery.sizeOf(context).width >= 820;
+    final width = MediaQuery.sizeOf(context).width;
+    final isWide = width >= WorkspaceScreen.desktopRailBreakpoint;
     final isCompactWorkspace = !isWide && _selectedTab == 0;
-    final hideBottomNav = isCompactWorkspace && _isWorkspaceFocusMode;
+    final isFocusEligible =
+        width < WorkspaceScreen.compactWidthBreakpoint;
+    final hideBottomNav =
+        isCompactWorkspace && isFocusEligible && _isWorkspaceFocusMode;
     final pages = [
       WorkspaceScreen(
         controller: widget.controller,
@@ -82,7 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _isWorkspaceFocusMode = false;
           _selectedTab = 2;
         }),
-        isFocusMode: isCompactWorkspace && _isWorkspaceFocusMode,
+        isFocusMode: isFocusEligible && _isWorkspaceFocusMode,
         onToggleFocusMode: () => setState(
           () => _isWorkspaceFocusMode = !_isWorkspaceFocusMode,
         ),
@@ -114,7 +118,10 @@ class _HomeScreenState extends State<HomeScreen> {
         if (isWide)
           NavigationRail(
             selectedIndex: _selectedTab,
-            onDestinationSelected: (i) => setState(() => _selectedTab = i),
+            onDestinationSelected: (i) => setState(() {
+              if (i != 0) _isWorkspaceFocusMode = false;
+              _selectedTab = i;
+            }),
             labelType: NavigationRailLabelType.all,
             destinations: [
               const NavigationRailDestination(
@@ -190,7 +197,10 @@ class _HomeScreenState extends State<HomeScreen> {
                           alpha: 0.45,
                         ),
                         tooltip: '設定でアドバンスモードを変更',
-                        onPressed: () => setState(() => _selectedTab = 2),
+                        onPressed: () => setState(() {
+                          _isWorkspaceFocusMode = false;
+                          _selectedTab = 2;
+                        }),
                       ),
                     );
                   },

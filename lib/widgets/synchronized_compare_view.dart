@@ -482,7 +482,6 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       itemBuilder: (context, idx) => _buildInspectTile(
                         record: displayList[idx],
                         transformController: _transformControllers[idx],
-                        slotIndex: idx,
                       ),
                     );
                   },
@@ -558,7 +557,6 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       child: _buildInspectTile(
                         record: images[idxA],
                         transformController: _transformControllers[0],
-                        slotIndex: idxA,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -566,7 +564,6 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       child: _buildInspectTile(
                         record: images[idxB],
                         transformController: _transformControllers[1],
-                        slotIndex: idxB,
                       ),
                     ),
                   ],
@@ -605,7 +602,6 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 child: _buildInspectTile(
                   record: images[idx],
                   transformController: _transformControllers[0],
-                  slotIndex: idx,
                 ),
               ),
             ),
@@ -617,7 +613,6 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   Widget _buildInspectTile({
     required GeneratedImageRecord record,
     required TransformationController transformController,
-    required int slotIndex,
   }) {
     final theme = Theme.of(context);
     Color borderColor = theme.dividerColor;

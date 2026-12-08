@@ -60,7 +60,7 @@ class ImageMediaUtils {
   static String inferMimeTypeFromPath(String filePath) {
     final ext = p.extension(filePath).toLowerCase();
     return switch (ext) {
-      '.jpg' || '.jpeg' => 'image/jpeg',
+      '.jpg' || '.jpeg' || '.jpe' || '.jfif' => 'image/jpeg',
       '.webp' => 'image/webp',
       '.gif' => 'image/gif',
       '.bmp' => 'image/bmp',
@@ -127,11 +127,24 @@ class ReferenceImageItem {
     var estimatedTotalBytes = 0;
     for (final ref in items) {
       if (isCancelled?.call() ?? false) return;
+      final lowerMime = ref.mimeType.trim().toLowerCase();
+      final lowerExtension = p.extension(ref.filePath).toLowerCase();
+      if (lowerMime.contains('svg') ||
+          lowerExtension == '.svg' ||
+          lowerExtension == '.svgz') {
+        throw FormatException(
+          'SVG は参照画像として使用できません: ${ref.fileName}',
+        );
+      }
       final int declaredLength;
       try {
         declaredLength = await ref.length();
       } on PathNotFoundException {
         throw FormatException('参照画像ファイルが見つかりません: ${ref.fileName}');
+      } on FileSystemException catch (e) {
+        throw FormatException(
+          '参照画像ファイルを読み込めません: ${ref.fileName} (${e.message})',
+        );
       }
       if (isCancelled?.call() ?? false) return;
       if (declaredLength == 0) {
@@ -178,6 +191,10 @@ class ReferenceImageItem {
         bytes = await ref.readBytes();
       } on PathNotFoundException {
         throw FormatException('参照画像ファイルが見つかりません: ${ref.fileName}');
+      } on FileSystemException catch (e) {
+        throw FormatException(
+          '参照画像ファイルを読み込めません: ${ref.fileName} (${e.message})',
+        );
       }
       if (isCancelled?.call() ?? false) break;
       if (bytes.isEmpty) {

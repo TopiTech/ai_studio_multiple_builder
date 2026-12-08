@@ -190,7 +190,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final apiKey = _apiKeyCtrl.text.trim();
     if (apiKey.isNotEmpty && !AppSettings.isValidApiKey(apiKey)) {
-      setState(() => _apiKeyError = 'API キーに無効な制御文字が含まれています。');
+      setState(() => _apiKeyError = 'API キーに無効な制御文字が含まれているか、長すぎます。');
       return;
     }
     setState(() => _apiKeyError = null);
@@ -807,6 +807,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             (mode) => ButtonSegment(
                               value: mode,
                               label: Text(mode.label),
+                              enabled: mode != WebViewAccountMode.dual ||
+                                  ctrl.supportsMultiAccount,
                             ),
                           )
                           .toList(),

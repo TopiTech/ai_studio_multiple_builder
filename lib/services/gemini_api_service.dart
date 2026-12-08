@@ -51,8 +51,27 @@ class GeminiApiService {
   final Set<Timer> _activeTimers = {};
   final Set<void Function()> _cancelWaiters = {};
 
-  static const int maxSingleReferenceBytes = 20 * 1024 * 1024;
-  static const int maxTotalReferenceBytes = 50 * 1024 * 1024;
+  /// Test visibility for the shared 429 cooldown state.
+  @visibleForTesting
+  bool get hasActiveRateLimitCooldown {
+    final until = _rateLimitCooldownUntil;
+    return until != null && until.isAfter(DateTime.now());
+  }
+
+  // Gemini inline image requests are limited to a 20MB total request body
+  // (prompt + base64 data). Base64 expands raw bytes by ~4/3, so keep the raw
+  // reference budget near 14MB; larger inputs would require a Files API upload
+  // flow, which this app does not implement.
+  static const int maxSingleReferenceBytes = 14 * 1024 * 1024;
+  static const int maxTotalReferenceBytes = 14 * 1024 * 1024;
+  static const int maxReferenceImageCount = 14;
+  static const Set<String> supportedReferenceMimeTypes = {
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/heic',
+    'image/heif',
+  };
   static const int _computeBase64ThresholdLength = 1024 * 1024;
   static const int _maxRetryDelayMs = 60000;
   static const Set<int> _retryableStatusCodes = {429, 500, 502, 503, 504};
@@ -64,6 +83,15 @@ class GeminiApiService {
     'low',
     'medium',
     'high',
+  };
+
+  /// generateContent uses protobuf enum names (uppercase) for thinkingLevel,
+  /// while the app and the WebView bridge keep the lower-case UI value.
+  static const Map<String, String> _thinkingLevelWireValues = {
+    'minimal': 'MINIMAL',
+    'low': 'LOW',
+    'medium': 'MEDIUM',
+    'high': 'HIGH',
   };
 
   static String? _sanitizeImageSize(String? raw) {
@@ -117,23 +145,56 @@ class GeminiApiService {
   Future<List<Map<String, dynamic>>> _encodeReferenceParts(
     List<ReferenceImageItem> referenceImages,
   ) async {
+    final unsupportedInputs = <String>[];
+    for (final ref in referenceImages) {
+      final rawMime = ref.mimeType.trim().toLowerCase();
+      final inferredMime = rawMime.isEmpty
+          ? ImageMediaUtils.inferMimeTypeFromPath(ref.filePath)
+          : rawMime;
+      final normalizedMime = ImageMediaUtils.sanitizeMimeType(inferredMime);
+      if (!inferredMime.startsWith('image/') ||
+          inferredMime.contains('svg') ||
+          !supportedReferenceMimeTypes.contains(normalizedMime)) {
+        unsupportedInputs.add(ref.fileName);
+      }
+    }
+    if (unsupportedInputs.isNotEmpty) {
+      throw FormatException(
+        '未対応の参照画像形式です: ${unsupportedInputs.join(', ')}'
+        '（PNG / JPEG / WebP / HEIC / HEIF に対応）',
+      );
+    }
     final validated = await ReferenceImageItem.readValidatedList(
       referenceImages,
       maxSingleBytes: maxSingleReferenceBytes,
       maxTotalBytes: maxTotalReferenceBytes,
-      singleLimitLabel: 'サイズ上限 (20MB)',
-      totalLimitLabel: '上限 (50MB)',
+      singleLimitLabel: 'サイズ上限 (14MB)',
+      totalLimitLabel: '上限 (14MB)',
       isCancelled: () => _isDisposed,
     );
-    return [
-      for (final entry in validated)
-        {
-          'inlineData': {
-            'mimeType': entry.mimeType,
-            'data': base64Encode(entry.bytes),
-          },
-        },
-    ];
+    final unsupported = validated
+        .where(
+          (entry) => !supportedReferenceMimeTypes.contains(entry.mimeType),
+        )
+        .map((entry) => entry.item.fileName)
+        .toList();
+    if (unsupported.isNotEmpty) {
+      throw FormatException(
+        '未対応の参照画像形式です: ${unsupported.join(', ')}'
+        '（PNG / JPEG / WebP / HEIC / HEIF に対応）',
+      );
+    }
+    final parts = <Map<String, dynamic>>[];
+    for (final entry in validated) {
+      if (_isDisposed) break;
+      final data = entry.bytes.length >= _computeBase64ThresholdLength
+          ? await compute(base64Encode, entry.bytes)
+          : base64Encode(entry.bytes);
+      parts.add({
+        'inlineData': {'mimeType': entry.mimeType, 'data': data},
+      });
+    }
+    return parts;
   }
 
   static int? parseRetryAfterMs(String? headerValue, {DateTime? now}) {
@@ -234,7 +295,7 @@ class GeminiApiService {
       return 'Gemini API キーが未設定です。設定画面から入力してください。';
     }
     if (!AppSettings.isValidApiKey(trimmedKey)) {
-      return 'Gemini API キーに無効な制御文字が含まれています。';
+      return 'Gemini API キーに無効な制御文字が含まれているか、長すぎます。';
     }
     final normalizedModelId = AppSettings.normalizeModelId(modelId);
     if (normalizedModelId.isEmpty) {
@@ -245,6 +306,9 @@ class GeminiApiService {
     }
     if (prompt.trim().isEmpty && referenceImages.isEmpty) {
       return 'プロンプトまたは参照画像を入力してください。';
+    }
+    if (referenceImages.length > maxReferenceImageCount) {
+      return '参照画像は最大$maxReferenceImageCount枚までです。';
     }
     return null;
   }
@@ -268,6 +332,9 @@ class GeminiApiService {
         trimmedAspectRatio.toLowerCase() != 'auto';
     final safeImageSize = _sanitizeImageSize(imageSize);
     final safeThinkingLevel = _sanitizeThinkingLevel(thinkingLevel);
+    final thinkingLevelWireValue = safeThinkingLevel == null
+        ? null
+        : _thinkingLevelWireValues[safeThinkingLevel];
     final hasImageConfig = hasExplicitAspectRatio || safeImageSize != null;
     final body = <String, dynamic>{
       'contents': [
@@ -283,8 +350,8 @@ class GeminiApiService {
             if (hasExplicitAspectRatio) 'aspectRatio': trimmedAspectRatio,
             if (safeImageSize != null) 'imageSize': safeImageSize,
           },
-        if (safeThinkingLevel != null)
-          'thinkingConfig': {'thinkingLevel': safeThinkingLevel},
+        if (thinkingLevelWireValue != null)
+          'thinkingConfig': {'thinkingLevel': thinkingLevelWireValue},
       },
     };
     return jsonEncode(body);
@@ -533,7 +600,13 @@ class GeminiApiService {
           errorMessage: '$prefix: $apiMsg',
         );
       }
-      _rateLimitCooldownUntil = null;
+      // A successful request only proves the cooldown is over for this pane.
+      // Do not clear a fresher 429 cooldown recorded by another parallel pane,
+      // otherwise the remaining panes retry immediately and amplify the limit.
+      final cooldownUntil = _rateLimitCooldownUntil;
+      if (cooldownUntil == null || !cooldownUntil.isAfter(DateTime.now())) {
+        _rateLimitCooldownUntil = null;
+      }
 
       if (decoded == null) {
         return GeminiImageGenerationResult(
@@ -645,6 +718,22 @@ class GeminiApiService {
         imageBytes: imageBytes,
         mimeType: mimeType,
         captionText: textBuffer.isEmpty ? null : textBuffer.toString(),
+      );
+    } on FormatException catch (e) {
+      stopwatch.stop();
+      if (_isDisposed) {
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage: '処理がキャンセルされました。',
+        );
+      }
+      // Reference/size/format validation errors are user-facing, not
+      // transport failures.
+      return GeminiImageGenerationResult(
+        paneIndex: paneIndex,
+        durationMs: stopwatch.elapsedMilliseconds,
+        errorMessage: e.message,
       );
     } catch (e) {
       stopwatch.stop();
@@ -814,7 +903,7 @@ class GeminiApiService {
       return (false, 'API キーを入力してください。');
     }
     if (!AppSettings.isValidApiKey(trimmedKey)) {
-      return (false, 'API キーに無効な制御文字が含まれています。');
+      return (false, 'API キーに無効な制御文字が含まれているか、長すぎます。');
     }
     final normalizedModelId = AppSettings.normalizeModelId(modelId);
     if (normalizedModelId.isEmpty) {

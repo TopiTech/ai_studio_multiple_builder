@@ -377,6 +377,9 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 mediaPlaybackRequiresUserGesture: false,
                 useHybridComposition: true,
                 useShouldOverrideUrlLoading: true,
+                allowFileAccess: false,
+                allowFileAccessFromFileURLs: false,
+                allowUniversalAccessFromFileURLs: false,
                 userAgent: ctrl.settings.effectiveUserAgent,
               ),
               shouldOverrideUrlLoading: (webController, navigationAction) async {
@@ -392,6 +395,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 return NavigationActionPolicy.ALLOW;
               },
               onWebViewCreated: (webController) {
+                if (!mounted) return;
                 if (!identical(_activeWebController, webController)) {
                   _releaseActiveController();
                 }
@@ -409,12 +413,19 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         !identical(_activeWebController, webController)) {
                       return {'ok': false};
                     }
-                    final activeCtrl = widget.controller;
-                    final paneIndex = widget.paneIndex;
                     String? actualUrl;
                     try {
-                      actualUrl = (await webController.getUrl())?.toString();
+                      actualUrl = (await webController
+                              .getUrl()
+                              .timeout(const Duration(seconds: 5)))
+                          ?.toString();
                     } catch (_) {}
+                    if (!mounted ||
+                        !identical(_activeWebController, webController)) {
+                      return {'ok': false};
+                    }
+                    final activeCtrl = widget.controller;
+                    final paneIndex = widget.paneIndex;
                     if (actualUrl == null ||
                         !activeCtrl.isAllowedAiStudioOrigin(actualUrl)) {
                       return {'ok': false};
@@ -436,11 +447,15 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         : 'image/png';
                     final rawSource = firstArg['source'];
                     final source = rawSource is String ? rawSource : null;
+                    final rawRemaining = firstArg['remaining'];
+                    final remainingInBatch =
+                        rawRemaining is num ? rawRemaining.toInt() : 0;
                     final saved = await activeCtrl.handleWebviewCapturedImage(
                       paneIndex: paneIndex,
                       base64Data: rawBase64,
                       mimeType: mimeType,
                       isAutoCapture: source == 'auto',
+                      remainingInBatch: remainingInBatch,
                     );
                     return {'ok': saved};
                   },

@@ -1106,10 +1106,23 @@ return JSON.stringify(report);
   async function captureImages(images, sourceLabel) {
     let sent = 0;
     const cfg = window.__aiStudioMultiConfig || {};
+    const candidates = [];
+    const candidateKeys = new Set();
     for (const img of images) {
       if (!img || !img.src) continue;
+      const w = img.naturalWidth || 0;
+      const h = img.naturalHeight || 0;
+      const candidateKey = hashKey(img.src) + '|' + w + 'x' + h;
+      if (candidateKeys.has(candidateKey)) continue;
+      candidateKeys.add(candidateKey);
+      if (window.__aiStudioMultiInFlight.has(hashKey(img.src))) continue;
+      if (isAlreadyCaptured(img)) continue;
+      candidates.push(img);
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const img = candidates[i];
+      const remainingInBatch = candidates.length - 1 - i;
       const srcKey = hashKey(img.src);
-      if (window.__aiStudioMultiInFlight.has(srcKey)) continue;
       window.__aiStudioMultiInFlight.add(srcKey);
       try {
         const data = await extractImageAsBase64(img, cfg.minDim);
@@ -1123,7 +1136,8 @@ return JSON.stringify(report);
             mimeType: data.mimeType,
             width: data.width,
             height: data.height,
-            source: sourceLabel
+            source: sourceLabel,
+            remaining: remainingInBatch
           });
           if (res && res.ok === true) {
             rememberCapturedKey(finalKey);
@@ -1171,7 +1185,8 @@ return JSON.stringify(report);
     const prev = window.__aiStudioMultiScanQueue || Promise.resolve(0);
     const next = prev
       .catch(() => 0)
-      .then(() => scanAndReportInternal(forceAll));
+      .then(() => scanAndReportInternal(forceAll))
+      .catch(() => 0);
     window.__aiStudioMultiScanQueue = next;
     return next;
   }

@@ -18,6 +18,14 @@ class WorkspaceScreen extends StatefulWidget {
     this.onToggleFocusMode,
   });
 
+  /// Below this width the workspace switches to its compact tabbed layout and
+  /// focus mode is available.
+  static const double compactWidthBreakpoint = 760;
+
+  /// At and above this screen width the home shell shows the navigation rail
+  /// instead of the compact bottom navigation bar.
+  static const double desktopRailBreakpoint = 820;
+
   final WorkspaceController controller;
   final VoidCallback onOpenSettings;
   final bool isFocusMode;
@@ -75,7 +83,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final theme = Theme.of(context);
-    final isCompactWidth = MediaQuery.sizeOf(context).width < 760;
+    final isCompactWidth =
+        MediaQuery.sizeOf(context).width <
+        WorkspaceScreen.compactWidthBreakpoint;
     final isFocusMode = isCompactWidth && _effectiveFocusMode;
 
     return ListenableBuilder(
@@ -216,6 +226,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   Widget _buildCompactHeader(WorkspaceController ctrl) {
     final theme = Theme.of(context);
     final tightStyle = _compactSegmentStyle(horizontalPadding: 8);
+    final showFocusControl =
+        MediaQuery.sizeOf(context).width <
+        WorkspaceScreen.desktopRailBreakpoint;
 
     final modeSelector = SegmentedButton<WorkspaceMode>(
       showSelectedIcon: false,
@@ -350,15 +363,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               icon: const Icon(Icons.tune),
               onPressed: () => _showCompactControlsSheet(ctrl),
             ),
-            IconButton(
-              tooltip: '集中表示（全画面拡大）',
-              iconSize: 20,
-              visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              padding: EdgeInsets.zero,
-              icon: const Icon(Icons.fullscreen),
-              onPressed: _toggleFocusMode,
-            ),
+            if (showFocusControl)
+              IconButton(
+                tooltip: '集中表示（全画面拡大）',
+                iconSize: 20,
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                icon: const Icon(Icons.fullscreen),
+                onPressed: _toggleFocusMode,
+              ),
           ],
         ),
       ),
@@ -442,7 +456,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                               }
                             },
                     ),
-                    if (isWebView && ctrl.activePaneCount > 1) ...[
+                    if (isWebView &&
+                        !ctrl.isHeadlessActive &&
+                        ctrl.activePaneCount > 1) ...[
                       const SizedBox(height: 14),
                       Text('表示形式', style: theme.textTheme.labelMedium),
                       const SizedBox(height: 6),
@@ -461,11 +477,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           ),
                         ],
                         selected: {ctrl.forceGridOnCompact},
-                        onSelectionChanged: (set) {
-                          if (set.first != ctrl.forceGridOnCompact) {
-                            ctrl.toggleForceGridOnCompact();
-                          }
-                        },
+                        onSelectionChanged: isBusy
+                            ? null
+                            : (set) {
+                                if (set.first != ctrl.forceGridOnCompact) {
+                                  ctrl.toggleForceGridOnCompact();
+                                }
+                              },
                       ),
                       const SizedBox(height: 4),
                       Text(
@@ -511,16 +529,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         const SizedBox(height: 8),
                         SegmentedButton<WebViewAccountMode>(
                           showSelectedIcon: false,
-                          segments: const [
+                          segments: [
                             ButtonSegment(
                               value: WebViewAccountMode.single,
-                              icon: Icon(Icons.person_outline, size: 16),
-                              label: Text('1アカウント'),
+                              icon: const Icon(Icons.person_outline, size: 16),
+                              label: const Text('1アカウント'),
                             ),
                             ButtonSegment(
                               value: WebViewAccountMode.dual,
-                              icon: Icon(Icons.people_outline, size: 16),
-                              label: Text('2アカウント'),
+                              icon: const Icon(Icons.people_outline, size: 16),
+                              label: const Text('2アカウント'),
+                              enabled: ctrl.supportsMultiAccount,
                             ),
                           ],
                           selected: {ctrl.settings.webViewAccountMode},
@@ -728,16 +747,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ? SegmentedButton<WebViewAccountMode>(
             showSelectedIcon: false,
             style: style,
-            segments: const [
+            segments: [
               ButtonSegment(
                 value: WebViewAccountMode.single,
-                icon: Icon(Icons.person_outline, size: 15),
-                label: Text('1アカウント'),
+                icon: const Icon(Icons.person_outline, size: 15),
+                label: const Text('1アカウント'),
               ),
               ButtonSegment(
                 value: WebViewAccountMode.dual,
-                icon: Icon(Icons.people_outline, size: 15),
-                label: Text('2アカウント'),
+                icon: const Icon(Icons.people_outline, size: 15),
+                label: const Text('2アカウント'),
+                enabled: ctrl.supportsMultiAccount,
               ),
             ],
             selected: {ctrl.settings.webViewAccountMode},

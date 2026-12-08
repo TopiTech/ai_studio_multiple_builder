@@ -311,6 +311,8 @@ class WorkspaceController extends ChangeNotifier {
   static const int _maxCapturedImageBytes = 50 * 1024 * 1024;
   static const int _maxSingleWebviewRefBytes = 15 * 1024 * 1024;
   static const int _maxTotalWebviewRefBytes = 30 * 1024 * 1024;
+  static const Duration _webviewCommandTimeout = Duration(seconds: 15);
+  static const Duration _webviewUrlTimeout = Duration(seconds: 5);
   final Map<String, GenerationSession> _sessionsById = {};
   final Set<String> _deletedSessionIds = {};
   int _libraryRefreshSeq = 0;
@@ -352,6 +354,7 @@ class WorkspaceController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_isDisposed) return;
     _isDisposed = true;
     _headlessAutoBatchStopRequested = true;
     _isHeadlessAutoBatchRunning = false;
@@ -450,10 +453,12 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   GenerationSession? findSessionById(String sessionId) {
+    final cached = _sessionsById[sessionId];
+    if (cached != null) return cached;
     for (final s in _sessions) {
       if (s.id == sessionId) return s;
     }
-    return _sessionsById[sessionId];
+    return null;
   }
 
   Future<GenerationSession?> loadSessionById(String sessionId) async {
@@ -506,11 +511,13 @@ class WorkspaceController extends ChangeNotifier {
           'WebView2 環境の初期化に問題が発生しました: ${_profileManager.lastInitError}';
     }
 
+    var correctedAccountMode = false;
     if (_settings.webViewAccountMode == WebViewAccountMode.dual) {
       if (!_profileManager.supportsMultiAccount) {
         _settings = _settings.copyWith(
           webViewAccountMode: WebViewAccountMode.single,
         );
+        correctedAccountMode = true;
       } else {
         final env1 = await _profileManager.ensureEnvironment(1);
         if (_isDisposed) return;
@@ -518,10 +525,26 @@ class WorkspaceController extends ChangeNotifier {
           _settings = _settings.copyWith(
             webViewAccountMode: WebViewAccountMode.single,
           );
+          correctedAccountMode = true;
           _lastGlobalNotice =
               'アカウント2用の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードで起動しました。';
         }
       }
+    }
+    if (correctedAccountMode) {
+      // Keep persisted settings consistent with the effective mode. Otherwise a
+      // stale "dual" value is retried on every launch and cannot be cleared by
+      // selecting the already-effective single mode in the UI.
+      try {
+        await _settingsService.save(_settings);
+      } catch (e) {
+        if (_isDisposed) return;
+        final notice = _lastGlobalNotice;
+        _lastGlobalNotice = notice == null
+            ? '1アカウント共有モードへの補正を保存できませんでした: $e'
+            : '$notice（1アカウント共有モードへの補正を保存できませんでした: $e）';
+      }
+      if (_isDisposed) return;
     }
     _mode = _settings.defaultMode;
     _webViewContentMode = _settings.defaultWebViewContentMode;
@@ -572,19 +595,20 @@ class WorkspaceController extends ChangeNotifier {
     final webViewUrlModel = AppSettings.imageModelIdFromUrl(
       baseNormalized.aiStudioImageUrl,
     );
-    final apiModelChanged =
-        baseNormalized.apiModelId != _settings.apiModelId ||
-        normalizedCustomModelId != _settings.customApiModelId;
-    final modelIdForConstraints =
-        (isWebViewImageMode &&
-                !apiModelChanged &&
-                webViewUrlModel != null &&
-                GeminiImageModelPreset.findByModelId(webViewUrlModel) != null)
-            ? webViewUrlModel
-            : effectiveApiModel;
-    final presetForSettings = GeminiImageModelPreset.findByModelId(
-      modelIdForConstraints,
-    );
+    // Resolution/thinking preferences belong to the model that will actually
+    // consume them: the paid API model in API mode, and the URL model in WebView
+    // image mode. WebView text mode has no image model active, so keep the
+    // stored preferences untouched or an unrelated API preset change would
+    // silently clamp them for a later image-mode session.
+    final GeminiImageModelPreset? presetForSettings = switch (_mode) {
+      WorkspaceMode.api => GeminiImageModelPreset.findByModelId(
+        effectiveApiModel,
+      ),
+      WorkspaceMode.webview =>
+        isWebViewImageMode && webViewUrlModel != null
+            ? GeminiImageModelPreset.findByModelId(webViewUrlModel)
+            : null,
+    };
     final resolutionNormalized = presetForSettings == null
         ? baseNormalized
         : baseNormalized.copyWith(
@@ -615,10 +639,15 @@ class WorkspaceController extends ChangeNotifier {
         break;
       }
     }
+    final headlessChanged =
+        _settings.headlessMode != normalized.headlessMode;
     if (_isHeadlessAutoBatchRunning &&
-        (uaChanged || activeUrlChanged || paneAccountChanged)) {
+        (uaChanged ||
+            activeUrlChanged ||
+            paneAccountChanged ||
+            headlessChanged)) {
       throw StateError(
-        'ヘッドレス自動生成中は WebView 接続設定（URL / User-Agent / アカウント）を変更できません。停止後にもう一度お試しください。',
+        'ヘッドレス自動生成中は WebView 接続設定（URL / User-Agent / アカウント）とヘッドレスモードを変更できません。停止後にもう一度お試しください。',
       );
     }
 
@@ -728,7 +757,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     return _enqueueSettingsMutation(() async {
       if (_isDisposed) return;
-      if (_isHeadlessAutoBatchRunning) {
+      if (_isBroadcasting || _isHeadlessAutoBatchRunning) {
         _rejectIfBroadcasting('アカウントモードの切替');
         return;
       }
@@ -771,7 +800,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     return _enqueueSettingsMutation(() async {
       if (_isDisposed) return;
-      if (_isHeadlessAutoBatchRunning) {
+      if (_isBroadcasting || _isHeadlessAutoBatchRunning) {
         _rejectIfBroadcasting('アカウント切替');
         return;
       }
@@ -808,7 +837,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     return _enqueueSettingsMutation(() async {
       if (_isDisposed) return;
-      if (_isHeadlessAutoBatchRunning) {
+      if (_isBroadcasting || _isHeadlessAutoBatchRunning) {
         _rejectIfBroadcasting('アカウント配置の変更');
         return;
       }
@@ -937,6 +966,13 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
     _layout = layout;
+    final visibleCount = activePaneCount;
+    if (visibleCount > 0 &&
+        !_targetPanes.take(visibleCount).any((selected) => selected)) {
+      // A single-pane layout has no visible target chip, so leaving every
+      // visible pane deselected would brick sending until the layout changes.
+      _targetPanes[_focusedPaneIndex.clamp(0, visibleCount - 1)] = true;
+    }
     _clampFocusedPaneToActiveCount();
     _safeNotifyListeners();
   }
@@ -948,6 +984,10 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void toggleForceGridOnCompact() {
+    if (_isBroadcasting || _isHeadlessAutoBatchRunning) {
+      _rejectIfBroadcasting('表示形式の切替');
+      return;
+    }
     _forceGridOnCompact = !_forceGridOnCompact;
     _safeNotifyListeners();
   }
@@ -962,7 +1002,9 @@ class WorkspaceController extends ChangeNotifier {
     final existingPaths = _referenceImages.map((e) => e.filePath).toSet();
     var added = 0;
     for (final item in items) {
-      if (_referenceImages.length >= 14) break;
+      if (_referenceImages.length >= GeminiApiService.maxReferenceImageCount) {
+        break;
+      }
       if (!existingPaths.contains(item.filePath)) {
         _referenceImages.add(item);
         existingPaths.add(item.filePath);
@@ -1112,22 +1154,39 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed || _isBroadcasting || _isHeadlessAutoBatchRunning) return;
     final accountIndex = accountIndexForPane(sourcePaneIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
+    final navSeq = _webviewNavigationSeq;
     var synced = 0;
 
     for (var i = 0; i < activePaneCount; i++) {
-      if (_isDisposed) return;
+      if (_isDisposed ||
+          _isBroadcasting ||
+          _isHeadlessAutoBatchRunning ||
+          _mode != WorkspaceMode.webview ||
+          navSeq != _webviewNavigationSeq) {
+        return;
+      }
       if (i == sourcePaneIndex) continue;
       if (accountIndexForPane(i) != accountIndex) continue;
       if (!isGoogleLoginUrl(_paneStates[i].currentUrl)) continue;
       final controller = _webControllers[i];
       if (controller == null) continue;
+      // We are navigating this login-page sibling to AI Studio; treat it as
+      // already handled so its own load-stop does not trigger another sibling
+      // sync cascade (which used to reload the remaining login panes again).
+      _paneWasOnLoginPage[i] = false;
       try {
         await controller.loadUrl(urlRequest: URLRequest(url: aiStudioUri));
         synced++;
       } catch (_) {}
     }
 
-    if (_isDisposed) return;
+    if (_isDisposed ||
+        _isBroadcasting ||
+        _isHeadlessAutoBatchRunning ||
+        _mode != WorkspaceMode.webview ||
+        navSeq != _webviewNavigationSeq) {
+      return;
+    }
     if (synced > 0) {
       _lastGlobalNotice =
           '${_settings.accountLabel(accountIndex)} のログイン完了を検知し、同じアカウントの他 $synced 画面を AI Studio へ更新しました。';
@@ -1159,6 +1218,12 @@ class WorkspaceController extends ChangeNotifier {
         'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(activeAiStudioUrl)}';
     await openUrlInPane(targetPanes.first, loginUrl);
     if (_isDisposed) return;
+    if (_isBroadcasting || _isHeadlessAutoBatchRunning) {
+      // A broadcast/auto-batch started while the navigation was in flight. Do
+      // not overwrite its progress notice with the (already completed) login
+      // navigation message.
+      return;
+    }
     _lastGlobalNotice =
         '画面${targetPanes.first + 1} で ${_settings.accountLabel(accountIndex)} のログイン画面を開きました。ログイン完了後、同じアカウントの他画面も自動更新されます。';
     _safeNotifyListeners();
@@ -1201,7 +1266,12 @@ class WorkspaceController extends ChangeNotifier {
         );
       } catch (_) {}
     }
-    if (_isDisposed || navSeq != _webviewNavigationSeq) return;
+    if (_isDisposed ||
+        navSeq != _webviewNavigationSeq ||
+        _isBroadcasting ||
+        _isHeadlessAutoBatchRunning) {
+      return;
+    }
     if (targetPanes.isNotEmpty) {
       _lastGlobalNotice =
           '${_settings.accountLabel(accountIndex)} の ${targetPanes.length} 画面を AI Studio へ更新しました。';
@@ -1214,13 +1284,28 @@ class WorkspaceController extends ChangeNotifier {
     if (_rejectIfBroadcasting('ログアウトする操作')) return false;
     final cleared = await _profileManager.clearAccountCookies(accountIndex);
     if (_isDisposed) return false;
+    final label = _settings.accountLabel(accountIndex);
+    if (_isBroadcasting || _isHeadlessAutoBatchRunning) {
+      // Cookies are already cleared. Reloading panes now would tear down the
+      // in-flight broadcast/auto-batch, so defer it to the next navigation.
+      _lastGlobalNotice = cleared
+          ? '$label からログアウトしました（一斉送信中/自動生成中のため画面の再読み込みはスキップしました）。'
+          : '$label の Cookie 削除に失敗しました。';
+      _safeNotifyListeners();
+      return cleared;
+    }
     final targetPanes = visiblePanesForAccount(accountIndex);
     final aiStudioUri = WebUri(activeAiStudioUrl);
     if (cleared) {
       final navSeq = ++_webviewNavigationSeq;
       _resetWebviewSessionContext();
       for (final paneIndex in targetPanes) {
-        if (_isDisposed || navSeq != _webviewNavigationSeq) return true;
+        if (_isDisposed ||
+            navSeq != _webviewNavigationSeq ||
+            _isBroadcasting ||
+            _isHeadlessAutoBatchRunning) {
+          return true;
+        }
         _paneWasOnLoginPage[paneIndex] = false;
         try {
           await _webControllers[paneIndex]?.loadUrl(
@@ -1228,12 +1313,15 @@ class WorkspaceController extends ChangeNotifier {
           );
         } catch (_) {}
       }
-      if (_isDisposed) return true;
-      _lastGlobalNotice =
-          '${_settings.accountLabel(accountIndex)} からログアウトしました。';
+      if (_isDisposed ||
+          navSeq != _webviewNavigationSeq ||
+          _isBroadcasting ||
+          _isHeadlessAutoBatchRunning) {
+        return true;
+      }
+      _lastGlobalNotice = '$label からログアウトしました。';
     } else {
-      _lastGlobalNotice =
-          '${_settings.accountLabel(accountIndex)} の Cookie 削除に失敗しました。';
+      _lastGlobalNotice = '$label の Cookie 削除に失敗しました。';
     }
     _safeNotifyListeners();
     return cleared;
@@ -1354,7 +1442,10 @@ class WorkspaceController extends ChangeNotifier {
     var currentUrl = _paneStates[paneIndex].currentUrl;
     if (currentUrl.isEmpty) {
       try {
-        currentUrl = (await controller.getUrl())?.toString() ?? '';
+        currentUrl =
+            (await controller.getUrl().timeout(_webviewUrlTimeout))
+                    ?.toString() ??
+                '';
       } catch (_) {}
     }
     if (currentUrl.isEmpty) {
@@ -1362,6 +1453,9 @@ class WorkspaceController extends ChangeNotifier {
     }
     if (isGoogleLoginUrl(currentUrl)) {
       return 'ログイン画面のため送信スキップ';
+    }
+    if (_paneStates[paneIndex].isWebLoading) {
+      return 'ページ読み込み待ちのためスキップ';
     }
     if (!isAllowedAiStudioOrigin(currentUrl)) {
       return 'AI Studio 以外のページのためスキップ';
@@ -1387,7 +1481,9 @@ class WorkspaceController extends ChangeNotifier {
       requirePostSubmit: _isHeadlessAutoBatchRunning,
     );
     try {
-      await controller.evaluateJavascript(source: script);
+      await controller
+          .evaluateJavascript(source: script)
+          .timeout(_webviewCommandTimeout);
     } catch (_) {}
   }
 
@@ -1403,7 +1499,11 @@ class WorkspaceController extends ChangeNotifier {
       return false;
     }
     final rejection = await _checkPaneOriginRejection(paneIndex, controller);
-    if (_isDisposed) return false;
+    if (_isDisposed ||
+        _isBroadcasting ||
+        _isHeadlessAutoBatchRunning) {
+      return false;
+    }
     if (rejection != null) {
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
         lastStatusMessage: rejection == 'ログイン画面のため送信スキップ'
@@ -1421,12 +1521,20 @@ class WorkspaceController extends ChangeNotifier {
         selectors: _settings.selectorConfig,
         autoCaptureEnabled: effectiveAutoCaptureWebviewImages,
       );
-      await controller.evaluateJavascript(source: script);
-      await controller.evaluateJavascript(
-        source:
-            'window.__aiStudioMultiManualScan && window.__aiStudioMultiManualScan();',
-      );
-      if (_isDisposed) return false;
+      await controller
+          .evaluateJavascript(source: script)
+          .timeout(_webviewCommandTimeout);
+      await controller
+          .evaluateJavascript(
+            source:
+                'window.__aiStudioMultiManualScan && window.__aiStudioMultiManualScan();',
+          )
+          .timeout(_webviewCommandTimeout);
+      if (_isDisposed ||
+          _isBroadcasting ||
+          _isHeadlessAutoBatchRunning) {
+        return false;
+      }
       _lastGlobalNotice = '画面${paneIndex + 1} の画像スキャンを実行しました。';
       _safeNotifyListeners();
       return true;
@@ -1444,11 +1552,19 @@ class WorkspaceController extends ChangeNotifier {
     if (_rejectIfBroadcasting('画像を回収する操作')) return 0;
     var triggered = 0;
     for (var i = 0; i < activePaneCount; i++) {
-      if (_isDisposed) return triggered;
+      if (_isDisposed ||
+          _isBroadcasting ||
+          _isHeadlessAutoBatchRunning) {
+        break;
+      }
       final controller = _webControllers[i];
       if (controller == null) continue;
       final rejection = await _checkPaneOriginRejection(i, controller);
-      if (_isDisposed) return triggered;
+      if (_isDisposed ||
+          _isBroadcasting ||
+          _isHeadlessAutoBatchRunning) {
+        break;
+      }
       if (rejection != null) continue;
       try {
         final script = AiStudioJsBridge.buildImageObserverScript(
@@ -1456,15 +1572,23 @@ class WorkspaceController extends ChangeNotifier {
           selectors: _settings.selectorConfig,
           autoCaptureEnabled: effectiveAutoCaptureWebviewImages,
         );
-        await controller.evaluateJavascript(source: script);
-        await controller.evaluateJavascript(
-          source:
-              'window.__aiStudioMultiManualScan && window.__aiStudioMultiManualScan();',
-        );
+        await controller
+            .evaluateJavascript(source: script)
+            .timeout(_webviewCommandTimeout);
+        await controller
+            .evaluateJavascript(
+              source:
+                  'window.__aiStudioMultiManualScan && window.__aiStudioMultiManualScan();',
+            )
+            .timeout(_webviewCommandTimeout);
         triggered++;
       } catch (_) {}
     }
-    if (_isDisposed) return triggered;
+    if (_isDisposed ||
+        _isBroadcasting ||
+        _isHeadlessAutoBatchRunning) {
+      return triggered;
+    }
     _lastGlobalNotice = '$triggered 画面から画像スキャンを実行しました。';
     _safeNotifyListeners();
     return triggered;
@@ -1548,6 +1672,7 @@ class WorkspaceController extends ChangeNotifier {
     required String base64Data,
     required String mimeType,
     bool isAutoCapture = false,
+    int remainingInBatch = 0,
   }) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return false;
     if (isAutoCapture && !effectiveAutoCaptureWebviewImages) return false;
@@ -1601,6 +1726,13 @@ class WorkspaceController extends ChangeNotifier {
       );
       _libraryMutationSeq++;
       if (_isDisposed) return false;
+      if (_deletedSessionIds.contains(sessionId)) {
+        // The session was deleted while the image bytes were being written and
+        // persisted. Do not resurrect a deleted session in pane/UI state. Report
+        // success so the JS observer marks the image as captured instead of
+        // retrying it into a fresh session.
+        return true;
+      }
 
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
         latestRecord: record,
@@ -1608,7 +1740,12 @@ class WorkspaceController extends ChangeNotifier {
       );
       if (_isHeadlessAutoBatchRunning) {
         _headlessAutoBatchGeneratedCount++;
-        _headlessRoundCapturedPanes.add(paneIndex);
+        // A single response can contain several final images. Only mark the
+        // pane complete after the last capture so the round does not reset the
+        // page (and lose the remaining captures) between them.
+        if (remainingInBatch <= 0) {
+          _headlessRoundCapturedPanes.add(paneIndex);
+        }
         final wakeup = _headlessCaptureWakeup;
         if (wakeup != null && !wakeup.isCompleted) {
           wakeup.complete();
@@ -1788,6 +1925,10 @@ class WorkspaceController extends ChangeNotifier {
     if (_rejectIfBroadcasting('ヘッドレスモードの切替')) return;
     await _enqueueSettingsMutation(() async {
       if (_isDisposed || _settings.headlessMode == enabled) return;
+      if (_isBroadcasting || _isHeadlessAutoBatchRunning) {
+        _rejectIfBroadcasting('ヘッドレスモードの切替');
+        return;
+      }
       await _applySettingsUpdate(_settings.copyWith(headlessMode: enabled));
       if (_isDisposed) return;
       if (enabled) {
@@ -1802,6 +1943,9 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void setHeadlessAutoBatchTargetCount(int count) {
+    // The running batch owns its resolved target. Letting the UI/property drift
+    // during a run would make the progress text and stop condition disagree.
+    if (_isHeadlessAutoBatchRunning) return;
     final clamped = count.clamp(
       minHeadlessAutoBatchTarget,
       maxHeadlessAutoBatchTarget,
@@ -1933,10 +2077,12 @@ class WorkspaceController extends ChangeNotifier {
         return;
       }
       // ヘッドレス自動生成では最終画像のみを対象にした自動スキャンを使う
-      await controller.evaluateJavascript(
-        source:
-            'window.__aiStudioMultiAutoScan && window.__aiStudioMultiAutoScan();',
-      );
+      await controller
+          .evaluateJavascript(
+            source:
+                'window.__aiStudioMultiAutoScan && window.__aiStudioMultiAutoScan();',
+          )
+          .timeout(_webviewCommandTimeout);
     } catch (_) {}
   }
 
@@ -2105,10 +2251,18 @@ class WorkspaceController extends ChangeNotifier {
           return;
         }
         for (final entry in validated) {
+          if (_isDisposed ||
+              _headlessAutoBatchStopRequested ||
+              runSeq != _headlessAutoBatchRunSeq) {
+            return;
+          }
+          final encoded = entry.bytes.length >= _computeBase64ThresholdLength
+              ? await compute(base64Encode, entry.bytes)
+              : base64Encode(entry.bytes);
           refPayloads.add({
             'name': entry.item.fileName,
             'mimeType': entry.mimeType,
-            'base64': base64Encode(entry.bytes),
+            'base64': encoded,
           });
         }
       } catch (e) {
@@ -2212,6 +2366,14 @@ class WorkspaceController extends ChangeNotifier {
         _headlessRoundCapturedPanes.clear();
         final submittedPanes = <int>[];
         var roundRateLimited = false;
+        // Pane-independent and potentially large (embedded reference images).
+        final roundBroadcastBody = AiStudioJsBridge.buildBroadcastFunctionBody(
+          prompt: trimmedPrompt,
+          referenceFiles: refPayloads,
+          selectors: _settings.selectorConfig,
+          autoSubmit: true,
+          extraSubmitDelayMs: 0,
+        );
 
         await Future.wait(
           activeTargets.map((paneIndex) async {
@@ -2256,15 +2418,8 @@ class WorkspaceController extends ChangeNotifier {
                   !identical(_webControllers[paneIndex], controller)) {
                 return;
               }
-              final functionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
-                prompt: trimmedPrompt,
-                referenceFiles: refPayloads,
-                selectors: _settings.selectorConfig,
-                autoSubmit: true,
-                extraSubmitDelayMs: 0,
-              );
               final asyncResult = await controller
-                  .callAsyncJavaScript(functionBody: functionBody)
+                  .callAsyncJavaScript(functionBody: roundBroadcastBody)
                   .timeout(const Duration(seconds: 30));
               if (_isDisposed || runSeq != _headlessAutoBatchRunSeq) return;
 
@@ -2471,15 +2626,16 @@ class WorkspaceController extends ChangeNotifier {
                   'ヘッドレス自動生成を終了しました（$_headlessAutoBatchGeneratedCount / $resolvedTarget 枚）: $stopReason';
             }
           }
-          if (!_settings.autoCaptureWebviewImages) {
-            try {
-              await Future.wait([
-                for (var i = 0; i < 4; i++)
-                  if (_webControllers[i] != null)
-                    installObserverOnPane(i, forceConfigUpdate: true),
-              ]);
-            } catch (_) {}
-          }
+          // Restore the normal observer config after the batch. This also
+          // clears the headless-only requirePostSubmit setting when auto
+          // capture is enabled.
+          try {
+            await Future.wait([
+              for (var i = 0; i < 4; i++)
+                if (_webControllers[i] != null)
+                  installObserverOnPane(i, forceConfigUpdate: true),
+            ]);
+          } catch (_) {}
           _safeNotifyListeners();
           try {
             await refreshLibrary();
@@ -2819,7 +2975,7 @@ class WorkspaceController extends ChangeNotifier {
       if (!silent || appliedCount > 0) {
         final msg = failedCount > 0
             ? '設定一部未反映 (反映:$okCount / 未反映:$failedCount)'
-            : '設定同期OK';
+            : (okCount > 0 ? '設定同期OK' : '設定を反映できませんでした');
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
           lastStatusMessage: msg,
         );
@@ -2967,10 +3123,14 @@ class WorkspaceController extends ChangeNotifier {
       );
       if (_isDisposed) return;
       for (final entry in validated) {
+        if (_isDisposed) return;
+        final encoded = entry.bytes.length >= _computeBase64ThresholdLength
+            ? await compute(base64Encode, entry.bytes)
+            : base64Encode(entry.bytes);
         refPayloads.add({
           'name': entry.item.fileName,
           'mimeType': entry.mimeType,
-          'base64': base64Encode(entry.bytes),
+          'base64': encoded,
         });
       }
     } catch (e) {
@@ -3022,7 +3182,7 @@ class WorkspaceController extends ChangeNotifier {
 
     if (activeTargets.isEmpty) {
       _lastGlobalNotice = 'WebView ${targets.length} 画面中 0 画面へ一斉送信しました。';
-      await refreshLibrary();
+      await _refreshLibraryAfterOperation();
       return;
     }
 
@@ -3046,6 +3206,16 @@ class WorkspaceController extends ChangeNotifier {
           accountProtectionDelays[pane] ?? 0,
         ),
     };
+
+    // The broadcast body is pane-independent and can be large (reference images
+    // are embedded as base64). Build it once instead of re-encoding it per pane.
+    final broadcastFunctionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
+      prompt: prompt,
+      referenceFiles: refPayloads,
+      selectors: _settings.selectorConfig,
+      autoSubmit: autoSubmit,
+      extraSubmitDelayMs: 0,
+    );
 
     for (final paneIndex in activeTargets) {
       final delayMs = staggerDelays[paneIndex] ?? 0;
@@ -3101,15 +3271,8 @@ class WorkspaceController extends ChangeNotifier {
           if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
             return;
           }
-          final functionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
-            prompt: prompt,
-            referenceFiles: refPayloads,
-            selectors: _settings.selectorConfig,
-            autoSubmit: autoSubmit,
-            extraSubmitDelayMs: 0,
-          );
           final asyncResult = await controller
-              .callAsyncJavaScript(functionBody: functionBody)
+              .callAsyncJavaScript(functionBody: broadcastFunctionBody)
               .timeout(const Duration(seconds: 30));
           if (_isDisposed) return;
           if (asyncResult?.error != null) {
@@ -3182,7 +3345,7 @@ class WorkspaceController extends ChangeNotifier {
       _lastGlobalNotice =
           'WebView ${targets.length} 画面中 $successCount 画面へ一斉送信しました。$rateLimitNote';
     }
-    await refreshLibrary();
+    await _refreshLibraryAfterOperation();
   }
 
   Future<void> _broadcastToGeminiApi({
@@ -3272,8 +3435,8 @@ class WorkspaceController extends ChangeNotifier {
           refsSnapshot,
           maxSingleBytes: GeminiApiService.maxSingleReferenceBytes,
           maxTotalBytes: GeminiApiService.maxTotalReferenceBytes,
-          singleLimitLabel: 'サイズ上限 (20MB)',
-          totalLimitLabel: '上限 (50MB)',
+          singleLimitLabel: 'サイズ上限 (14MB)',
+          totalLimitLabel: '上限 (14MB)',
           isCancelled: () => _isDisposed,
         );
       } on FormatException catch (e) {
@@ -3406,7 +3569,7 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed) return;
     _lastGlobalNotice =
         'Gemini API: ${targets.length} 枚中 $successCount 枚の画像を生成・保存しました。';
-    await refreshLibrary();
+    await _refreshLibraryAfterOperation();
   }
 
   Future<void> regenerateSingleApiPane({
@@ -3489,6 +3652,23 @@ class WorkspaceController extends ChangeNotifier {
           _inFlightRefresh = null;
         }
       }
+    }
+  }
+
+  /// Refreshes the library after a send/generation operation without turning a
+  /// successful (and already reported) operation into a failure notice. A
+  /// transient DB/read error only means the in-memory library is stale; the
+  /// next explicit or automatic refresh will retry.
+  Future<void> _refreshLibraryAfterOperation() async {
+    try {
+      await refreshLibrary();
+    } catch (e) {
+      if (_isDisposed) return;
+      final notice = _lastGlobalNotice;
+      _lastGlobalNotice = notice == null
+          ? 'ライブラリの更新に失敗しました: $e'
+          : '$notice（ライブラリの更新に失敗しました: $e）';
+      _safeNotifyListeners();
     }
   }
 

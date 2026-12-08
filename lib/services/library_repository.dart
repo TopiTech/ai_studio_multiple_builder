@@ -512,6 +512,20 @@ class LibraryRepository {
   }
 
   static final RegExp _safeExtPattern = RegExp(r'^\.[a-zA-Z0-9]{1,8}$');
+  static final RegExp _unsafeFileTagPattern = RegExp(r'[^A-Za-z0-9_-]');
+
+  static String _sessionFileTag(String sessionId) {
+    final cleaned = sessionId.replaceAll(_unsafeFileTagPattern, '');
+    if (cleaned.isEmpty) return 'session';
+    // FNV-1a over the full id avoids prefix/suffix collisions between session
+    // ids while keeping export filenames short.
+    var hash = 0x811c9dc5;
+    for (final unit in cleaned.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xffffffff;
+    }
+    return hash.toRadixString(16).padLeft(8, '0');
+  }
 
   Future<_PreparedExportPlan> _prepareSessionExportPlan({
     required GenerationSession session,
@@ -525,6 +539,9 @@ class LibraryRepository {
     final entries = <_ExportFileEntry>[];
     final exportedItems = <Map<String, dynamic>>[];
     final timestamp = session.createdAt.millisecondsSinceEpoch;
+    // Include a short session tag so two batches created in the same millisecond
+    // (or exported from a filtered/old library) cannot overwrite each other.
+    final sessionTag = _sessionFileTag(session.id);
 
     for (var i = 0; i < targets.length; i++) {
       final img = targets[i];
@@ -536,7 +553,7 @@ class LibraryRepository {
         ext = ImageMediaUtils.extensionForMime(safeMime);
       }
       final outName =
-          'aistudio_${timestamp}_pane${img.paneIndex + 1}_${i + 1}$ext';
+          'aistudio_${timestamp}_${sessionTag}_pane${img.paneIndex + 1}_${i + 1}$ext';
       entries.add(
         _ExportFileEntry(
           sourceFile: sourceFile,
@@ -551,7 +568,8 @@ class LibraryRepository {
     }
 
     Uint8List? metadataJsonBytes;
-    final metadataFileName = 'aistudio_${timestamp}_metadata.json';
+    final metadataFileName =
+        'aistudio_${timestamp}_${sessionTag}_metadata.json';
     if (includeMetadataJson && entries.isNotEmpty) {
       final payload = {
         'sessionId': session.id,
