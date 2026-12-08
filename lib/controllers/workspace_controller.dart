@@ -1384,6 +1384,7 @@ class WorkspaceController extends ChangeNotifier {
       paneIndex: paneIndex,
       selectors: _settings.selectorConfig,
       autoCaptureEnabled: effectiveAutoCaptureWebviewImages,
+      requirePostSubmit: _isHeadlessAutoBatchRunning,
     );
     try {
       await controller.evaluateJavascript(source: script);
@@ -1931,9 +1932,10 @@ class WorkspaceController extends ChangeNotifier {
       if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
         return;
       }
+      // ヘッドレス自動生成では最終画像のみを対象にした自動スキャンを使う
       await controller.evaluateJavascript(
         source:
-            'window.__aiStudioMultiManualScan && window.__aiStudioMultiManualScan();',
+            'window.__aiStudioMultiAutoScan && window.__aiStudioMultiAutoScan();',
       );
     } catch (_) {}
   }
@@ -2405,7 +2407,23 @@ class WorkspaceController extends ChangeNotifier {
               'ヘッドレス自動生成 実行中: $_headlessAutoBatchGeneratedCount / $resolvedTarget 枚（周回 $roundNumber）';
           _safeNotifyListeners();
 
-          if (allPendingIdle) break;
+          if (allPendingIdle) {
+            // 生成終了直後の最終画像回収が完了するまで少し待ってから周回を終える
+            final captureGraceDeadline = DateTime.now().add(
+              const Duration(seconds: 8),
+            );
+            while (!_isDisposed &&
+                !_headlessAutoBatchStopRequested &&
+                runSeq == _headlessAutoBatchRunSeq &&
+                _headlessAutoBatchGeneratedCount < resolvedTarget &&
+                DateTime.now().isBefore(captureGraceDeadline)) {
+              if (submittedPanes.every(_headlessRoundCapturedPanes.contains)) {
+                break;
+              }
+              await _waitForHeadlessCaptureOrPoll(400, runSeq: runSeq);
+            }
+            break;
+          }
         }
 
         if (_headlessAutoBatchGeneratedCount > countBeforeRound) {

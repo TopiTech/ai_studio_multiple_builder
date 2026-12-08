@@ -313,6 +313,7 @@ void main() {
       expect(script, contains('A cyberpunk cat in Yokohama'));
       expect(script, isNot(contains('innerHTML')));
       expect(script, contains('DataTransfer'));
+      expect(script, contains('markGenerationAwaiting'));
     });
 
     test('builds MutationObserver image capture script', () {
@@ -323,6 +324,11 @@ void main() {
       expect(script, contains('MutationObserver'));
       expect(script, contains('onImageCaptured'));
       expect(script, contains('"paneIndex":2'));
+      // 添付入力画像・思考中の中間画像を回収せず、生成完了後の最終画像だけを回収する
+      expect(script, contains('ms-user-turn'));
+      expect(script, contains('THINKING_SELECTOR'));
+      expect(script, contains('waitForStableFinalOutput'));
+      expect(script, contains('__aiStudioMultiBaselineSrcs'));
     });
   });
 
@@ -1511,7 +1517,7 @@ void main() {
       expect(observer, contains('function hashKey'));
       expect(observer, contains('"autoCaptureEnabled":false'));
       expect(observer, contains(';base64'));
-      expect(observer, contains("source: forceAll ? 'manual' : 'auto'"));
+      expect(observer, contains("source: sourceLabel"));
       expect(observer, contains('res && res.ok === true'));
       expect(
         observer,

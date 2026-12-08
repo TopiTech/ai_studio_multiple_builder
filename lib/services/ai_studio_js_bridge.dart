@@ -501,6 +501,23 @@ try {
     report.promptInjected = true;
   }
 
+  // 送信直前に表示済みだった画像 (添付画像・過去の生成結果) を基準として記録し、
+  // 新しい生成結果と誤認して回収しないようにする。
+  const markGenerationAwaiting = () => {
+    try {
+      const srcs = new Set();
+      document.querySelectorAll('img').forEach((img) => {
+        if (img && img.src) srcs.add(img.src);
+      });
+      window.__aiStudioMultiBaselineSrcs = srcs;
+      window.__aiStudioMultiLastSubmitAt = Date.now();
+      if (window.__aiStudioMultiRetryTimer) {
+        clearTimeout(window.__aiStudioMultiRetryTimer);
+        window.__aiStudioMultiRetryTimer = null;
+      }
+    } catch (_) {}
+  };
+
   // 3. 送信ボタンのクリック（有効化待機・誤爆防止・送信開始確認付き）
   if (payload.autoSubmit) {
     const delayMs = (sel.submitDelayMs || 650) + (payload.extraSubmitDelayMs || 0);
@@ -561,6 +578,7 @@ try {
       try {
         submitBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       } catch (_) {}
+      markGenerationAwaiting();
       submitBtn.click();
 
       if (await waitForSubmissionStart(submitBtn, 750)) {
@@ -595,6 +613,7 @@ try {
     } else {
       const targetInput = findPromptInput();
       if (targetInput) {
+        markGenerationAwaiting();
         dispatchEnterShortcut(targetInput, true);
         if (await waitForSubmissionStart(null, 600)) {
           report.submitted = true;
@@ -652,16 +671,26 @@ return JSON.stringify(report);
   }
 
   /// 生成された画像を MutationObserver で監視し、新規画像を Flutter 側へ転送するスクリプト。
+  ///
+  /// 自動回収では次の条件を満たす画像だけを回収する。
+  /// - 送信前に表示されていた画像（プロンプトへの添付画像・過去の生成結果）ではない
+  /// - ユーザーターンや思考 (thinking) 領域の画像ではない
+  /// - 生成が完全に終了し、出力が安定している
+  /// - 最後のアシスタントターンの最終画像である
   static String buildImageObserverScript({
     required int paneIndex,
     required SelectorConfig selectors,
     bool autoCaptureEnabled = true,
+    bool requirePostSubmit = false,
   }) {
     final configJson = _encodeJsonForJs({
       'paneIndex': paneIndex,
       'selectors': selectors.generatedImageSelectors,
       'minDim': selectors.minImageDimension,
       'autoCaptureEnabled': autoCaptureEnabled,
+      'requirePostSubmit': requirePostSubmit,
+      'settleMs': 1200,
+      'maxIdleWaitMs': 9000,
     });
 
     return '''
@@ -675,6 +704,79 @@ return JSON.stringify(report);
   }
   if (!window.__aiStudioMultiPendingLoads) {
     window.__aiStudioMultiPendingLoads = new WeakSet();
+  }
+  if (!window.__aiStudioMultiBaselineSrcs) {
+    window.__aiStudioMultiBaselineSrcs = new Set();
+  }
+
+  const NON_OUTPUT_SELECTOR = [
+    'ms-prompt-input-wrapper',
+    'ms-prompt-box',
+    'ms-chat-input',
+    'ms-navbar',
+    'ms-run-settings',
+    'header',
+    'nav'
+  ].join(',');
+
+  // プロンプトへ添付した入力画像・ユーザーターン側の画像は生成結果ではない
+  const INPUT_IMAGE_SELECTOR = [
+    'ms-user-turn',
+    'ms-user-query',
+    'ms-user-message',
+    'ms-attachment',
+    'ms-attachment-preview',
+    '.user-turn',
+    '.user-query',
+    '.user-message',
+    '[class*="user-turn" i]',
+    '[class*="user-query" i]',
+    '[class*="user-message" i]',
+    '[class*="attachment" i]',
+    '[data-turn-role="user"]',
+    '[data-message-author-role="user"]',
+    '[data-role="user"]'
+  ].join(',');
+
+  // 思考 (thinking) 中の中間画像は最終生成物ではない
+  const THINKING_SELECTOR = [
+    'ms-thinking',
+    'ms-thought',
+    'ms-thoughts',
+    'ms-thinking-chunk',
+    'ms-reasoning',
+    '[class*="thought-chunk" i]',
+    '[class*="thinking-chunk" i]',
+    '[class*="reasoning-chunk" i]',
+    '[data-test-id*="thought" i]',
+    '[data-test-id*="thinking" i]'
+  ].join(',');
+
+  const STOP_BUTTON_SELECTOR = [
+    'button[aria-label*="Stop" i]',
+    'button[aria-label*="停止"]',
+    'ms-stop-button',
+    'button.stop-button'
+  ].join(',');
+
+  const BUSY_SELECTOR = [
+    'ms-progress-spinner',
+    'mat-progress-spinner',
+    '[role="progressbar"]'
+  ].join(',');
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   function rememberCapturedKey(key) {
@@ -822,36 +924,191 @@ return JSON.stringify(report);
     }
   }
 
-  function isInsideNonOutputRegion(el) {
-    if (!el || !el.closest) return false;
-    return Boolean(
-      el.closest('ms-prompt-input-wrapper, ms-prompt-box, ms-chat-input, ms-navbar, header, nav, ms-run-settings')
-    );
+  function isUserTurn(turn) {
+    if (!turn) return false;
+    try {
+      if (turn.matches && turn.matches(
+        '[data-turn-role="user"], [data-role="user"], [data-message-author-role="user"], ' +
+        '[data-author="user"], .user-turn, [class*="user-turn" i]'
+      )) {
+        return true;
+      }
+      if (turn.querySelector && turn.querySelector(
+        'ms-user-turn, ms-user-query, ms-user-message, .user-turn, .user-query, ' +
+        '.user-message, [class*="user-query" i]'
+      )) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
-  async function scanAndReportInternal(forceAll) {
-    const cfg = window.__aiStudioMultiConfig;
-    if (!cfg || !Array.isArray(cfg.selectors)) return 0;
+  function findTargetTurn() {
+    let turns = [];
+    try {
+      turns = Array.from(document.querySelectorAll('ms-chat-turn'));
+    } catch (_) {
+      turns = [];
+    }
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (!isUserTurn(turns[i])) return turns[i];
+    }
+    return turns.length > 0 ? turns[turns.length - 1] : null;
+  }
 
+  function isInsideNonOutputRegion(el) {
+    if (!el || !el.closest) return false;
+    try {
+      return Boolean(el.closest(NON_OUTPUT_SELECTOR)) || Boolean(el.closest(INPUT_IMAGE_SELECTOR));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isInsideThinkingRegion(el) {
+    if (!el || !el.closest) return false;
+    try {
+      return Boolean(el.closest(THINKING_SELECTOR));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isGeneratingNow() {
+    try {
+      const stops = document.querySelectorAll(STOP_BUTTON_SELECTOR);
+      for (const node of stops) {
+        if (isVisible(node)) return true;
+      }
+    } catch (_) {}
+    const scope = findTargetTurn();
+    if (!scope) return false;
+    try {
+      const busy = scope.querySelectorAll(BUSY_SELECTOR);
+      for (const node of busy) {
+        if (isVisible(node)) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function collectImages(scope, excludeThinking) {
+    const cfg = window.__aiStudioMultiConfig;
+    if (!scope || !cfg || !Array.isArray(cfg.selectors)) return [];
     const matched = new Set();
     for (const s of cfg.selectors) {
       try {
-        document.querySelectorAll(s).forEach((el) => matched.add(el));
+        scope.querySelectorAll(s).forEach((el) => matched.add(el));
       } catch (_) {}
     }
-
-    let sent = 0;
+    const result = [];
     for (const img of matched) {
-      if (!img || img.tagName !== 'IMG' || isInsideNonOutputRegion(img)) continue;
-      const src = img.src ? img.src : '';
-      if (!src) continue;
-      const srcKey = hashKey(src);
-      const preW = img.naturalWidth || 0;
-      const preH = img.naturalHeight || 0;
-      const preKey = srcKey + '|' + preW + 'x' + preH;
-      if (preW > 0 && preH > 0 && window.__aiStudioMultiCaptured.has(preKey)) {
-        continue;
+      if (!img || img.tagName !== 'IMG' || !img.src) continue;
+      if (isInsideNonOutputRegion(img)) continue;
+      if (excludeThinking && isInsideThinkingRegion(img)) continue;
+      result.push(img);
+    }
+    return result;
+  }
+
+  function sortByDocumentOrder(list) {
+    return list.slice().sort((a, b) => {
+      if (a === b) return 0;
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
+  }
+
+  function imageChunkOf(img) {
+    if (!img || !img.closest) return null;
+    try {
+      return img.closest('ms-image-chunk, ms-image, [class*="image-chunk" i]');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // 最終出力は「最後のアシスタントターンの最後の画像」。
+  // 同じ画像チャンクに複数枚出力された場合だけ、そのチャンク内の画像をまとめて返す。
+  function selectFinalImages(list) {
+    const ordered = sortByDocumentOrder(list);
+    if (ordered.length === 0) return [];
+    const last = ordered[ordered.length - 1];
+    const chunk = imageChunkOf(last);
+    if (!chunk) return [last];
+    const finals = [last];
+    for (let i = ordered.length - 2; i >= 0; i--) {
+      if (imageChunkOf(ordered[i]) === chunk) {
+        finals.unshift(ordered[i]);
+      } else {
+        break;
       }
+    }
+    return finals;
+  }
+
+  function isAlreadyCaptured(img) {
+    if (!img || !img.src) return false;
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
+    if (w <= 0 || h <= 0) return false;
+    return window.__aiStudioMultiCaptured.has(hashKey(img.src) + '|' + w + 'x' + h);
+  }
+
+  function collectAutoCandidates() {
+    const cfg = window.__aiStudioMultiConfig;
+    if (!cfg || !Array.isArray(cfg.selectors)) return [];
+    const baseline = window.__aiStudioMultiBaselineSrcs;
+    const turn = findTargetTurn();
+    const scopes = turn ? [turn] : [document];
+    for (const scope of scopes) {
+      const images = collectImages(scope, true).filter(
+        (img) => !(baseline && baseline.has(img.src))
+      );
+      if (images.length === 0) continue;
+      return selectFinalImages(images);
+    }
+    return [];
+  }
+
+  // 生成中は回収せず、出力が一定時間変化しないことを確認してから回収する
+  async function waitForStableFinalOutput() {
+    const cfg = window.__aiStudioMultiConfig || {};
+    const settleMs = Math.max(600, Number(cfg.settleMs) || 1200);
+    const maxWaitMs = Math.max(settleMs, Number(cfg.maxIdleWaitMs) || 9000);
+    const deadline = Date.now() + maxWaitMs;
+    let lastSignature = null;
+    let stableSince = 0;
+    while (Date.now() < deadline) {
+      if (isGeneratingNow()) {
+        lastSignature = null;
+        stableSince = 0;
+      } else {
+        const finals = collectAutoCandidates();
+        const signature = finals.map((img) => img.src).join('|') + '#' + finals.length;
+        if (signature !== lastSignature) {
+          lastSignature = signature;
+          stableSince = 0;
+        } else if (stableSince === 0) {
+          stableSince = Date.now();
+        } else if ((Date.now() - stableSince) >= settleMs) {
+          return collectAutoCandidates();
+        }
+      }
+      await sleep(250);
+    }
+    if (isGeneratingNow()) return [];
+    return collectAutoCandidates();
+  }
+
+  async function captureImages(images, sourceLabel) {
+    let sent = 0;
+    const cfg = window.__aiStudioMultiConfig || {};
+    for (const img of images) {
+      if (!img || !img.src) continue;
+      const srcKey = hashKey(img.src);
       if (window.__aiStudioMultiInFlight.has(srcKey)) continue;
       window.__aiStudioMultiInFlight.add(srcKey);
       try {
@@ -866,7 +1123,7 @@ return JSON.stringify(report);
             mimeType: data.mimeType,
             width: data.width,
             height: data.height,
-            source: forceAll ? 'manual' : 'auto'
+            source: sourceLabel
           });
           if (res && res.ok === true) {
             rememberCapturedKey(finalKey);
@@ -880,6 +1137,36 @@ return JSON.stringify(report);
     return sent;
   }
 
+  async function scanAndReportInternal(forceAll) {
+    const cfg = window.__aiStudioMultiConfig;
+    if (!cfg || !Array.isArray(cfg.selectors)) return 0;
+
+    if (forceAll) {
+      return captureImages(collectImages(document, true), 'manual');
+    }
+
+    if (cfg.requirePostSubmit && !window.__aiStudioMultiLastSubmitAt) {
+      return 0;
+    }
+    if (isGeneratingNow()) {
+      scheduleAutoScanRetry();
+      return 0;
+    }
+
+    const pending = collectAutoCandidates();
+    if (pending.length === 0) return 0;
+    if (pending.every(isAlreadyCaptured)) return 0;
+
+    const finals = await waitForStableFinalOutput();
+    if (finals.length === 0) {
+      if (isGeneratingNow()) {
+        scheduleAutoScanRetry();
+      }
+      return 0;
+    }
+    return captureImages(finals, 'auto');
+  }
+
   function enqueueScan(forceAll) {
     const prev = window.__aiStudioMultiScanQueue || Promise.resolve(0);
     const next = prev
@@ -887,6 +1174,20 @@ return JSON.stringify(report);
       .then(() => scanAndReportInternal(forceAll));
     window.__aiStudioMultiScanQueue = next;
     return next;
+  }
+
+  // 生成中に自動スキャンが走った場合、生成完了後に再度スキャンする
+  function scheduleAutoScanRetry() {
+    const cfg = window.__aiStudioMultiConfig;
+    if (!cfg || !cfg.autoCaptureEnabled) return;
+    if (window.__aiStudioMultiRetryTimer) return;
+    window.__aiStudioMultiRetryTimer = setTimeout(() => {
+      window.__aiStudioMultiRetryTimer = null;
+      const latest = window.__aiStudioMultiConfig;
+      if (latest && latest.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
+        window.__aiStudioMultiAutoScan();
+      }
+    }, 1500);
   }
 
   window.__aiStudioMultiManualScan = () => enqueueScan(true);
@@ -913,6 +1214,19 @@ return JSON.stringify(report);
             }
           }
         }
+        // 生成終了 (Stop ボタンの消滅) も検知して最終画像の回収を取りこぼさない
+        if (m.removedNodes && m.removedNodes.length > 0) {
+          for (const node of m.removedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            const tag = node.tagName;
+            if (tag === 'MS-STOP-BUTTON' || tag === 'MS-IMAGE-CHUNK') return true;
+            try {
+              if (node.matches && node.matches('button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop-button')) {
+                return true;
+              }
+            } catch (_) {}
+          }
+        }
       }
       return false;
     };
@@ -922,6 +1236,10 @@ return JSON.stringify(report);
         if (timer) {
           clearTimeout(timer);
           timer = null;
+        }
+        if (window.__aiStudioMultiRetryTimer) {
+          clearTimeout(window.__aiStudioMultiRetryTimer);
+          window.__aiStudioMultiRetryTimer = null;
         }
         return;
       }
