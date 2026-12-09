@@ -111,8 +111,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   void _openLatestSessionCompare() {
     final latest = widget.controller.latestSession;
     if (latest == null) {
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SnackBar(content: Text('まだ保存された画像セッションがありません。')));
       return;
     }
     _openSessionCompare(latest.id);
@@ -155,88 +156,91 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             _hasMountedWebview = true;
           }
           return Column(
-          children: [
-            if (!isFocusMode)
-              isCompactWidth
-                  ? _buildCompactHeader(ctrl)
-                  : _buildWideHeader(ctrl),
-            if (isFocusMode &&
-                (ctrl.mode == WorkspaceMode.api || ctrl.forceGridOnCompact))
-              _buildFocusExitStrip(ctrl),
-            if (ctrl.lastGlobalNotice != null)
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                color: theme.colorScheme.secondaryContainer,
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.info_outline,
-                      size: 15,
-                      color: theme.colorScheme.onSecondaryContainer,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        ctrl.lastGlobalNotice!,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSecondaryContainer,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '閉じる',
-                      iconSize: 16,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 28,
-                        minHeight: 28,
-                      ),
-                      icon: Icon(
-                        Icons.close,
+            children: [
+              if (!isFocusMode)
+                isCompactWidth
+                    ? _buildCompactHeader(ctrl)
+                    : _buildWideHeader(ctrl),
+              if (isFocusMode &&
+                  (ctrl.mode == WorkspaceMode.api || ctrl.forceGridOnCompact))
+                _buildFocusExitStrip(ctrl),
+              if (ctrl.lastGlobalNotice != null)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  color: theme.colorScheme.secondaryContainer,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline,
+                        size: 15,
                         color: theme.colorScheme.onSecondaryContainer,
                       ),
-                      onPressed: ctrl.clearGlobalNotice,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          ctrl.lastGlobalNotice!,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '閉じる',
+                        iconSize: 16,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        icon: Icon(
+                          Icons.close,
+                          color: theme.colorScheme.onSecondaryContainer,
+                        ),
+                        onPressed: ctrl.clearGlobalNotice,
+                      ),
+                    ],
+                  ),
+                ),
+              Expanded(
+                child: IndexedStack(
+                  index: ctrl.mode == WorkspaceMode.api ? 1 : 0,
+                  children: [
+                    if (_hasMountedWebview)
+                      _buildWebviewArea(
+                        isCompactWidth,
+                        isFocusMode: isFocusMode,
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    Column(
+                      children: [
+                        Expanded(
+                          child: ApiPaneGrid(
+                            controller: ctrl,
+                            promptController: _promptController,
+                            onInspectSession: _openSessionCompare,
+                          ),
+                        ),
+                        if (!isFocusMode) _buildApiContinuousBatchBar(ctrl),
+                      ],
                     ),
                   ],
                 ),
               ),
-            Expanded(
-              child: IndexedStack(
-                index: ctrl.mode == WorkspaceMode.api ? 1 : 0,
-                children: [
-                  if (_hasMountedWebview)
-                    _buildWebviewArea(isCompactWidth, isFocusMode: isFocusMode)
-                  else
-                    const SizedBox.shrink(),
-                  Column(
-                    children: [
-                      Expanded(
-                        child: ApiPaneGrid(
-                          controller: ctrl,
-                          promptController: _promptController,
-                          onInspectSession: _openSessionCompare,
-                        ),
-                      ),
-                      if (!isFocusMode) _buildApiContinuousBatchBar(ctrl),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            if (!isFocusMode) ...[
-              GenerationSettingsBar(controller: ctrl),
-              MasterPromptBar(
-                controller: ctrl,
-                promptController: _promptController,
-                onOpenSettings: widget.onOpenSettings,
-              ),
+              if (!isFocusMode) ...[
+                GenerationSettingsBar(controller: ctrl),
+                MasterPromptBar(
+                  controller: ctrl,
+                  promptController: _promptController,
+                  onOpenSettings: widget.onOpenSettings,
+                ),
+              ],
             ],
-          ],
-        );
+          );
         },
       ),
     );
@@ -611,7 +615,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                       ? '最大4'
                                       : mode.label,
                                 ),
-                                enabled: !mode.isMultiAccount ||
+                                enabled:
+                                    !mode.isMultiAccount ||
                                     ctrl.supportsMultiAccount,
                               ),
                           ],
@@ -640,7 +645,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
                               icon: const Icon(Icons.login, size: 16),
-                              label: Text('${ctrl.settings.accountLabel(acct)} ログイン'),
+                              label: Text(
+                                '${ctrl.settings.accountLabel(acct)} ログイン',
+                              ),
                             ),
                             OutlinedButton.icon(
                               onPressed: isBusy
@@ -650,7 +657,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
                               icon: const Icon(Icons.refresh, size: 16),
-                              label: Text('${ctrl.settings.accountLabel(acct)} 更新'),
+                              label: Text(
+                                '${ctrl.settings.accountLabel(acct)} 更新',
+                              ),
                             ),
                             OutlinedButton.icon(
                               onPressed: isBusy
@@ -946,7 +955,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           ),
           PopupMenuItem(
             value: 'logout_$acct',
-            child: Text('${ctrl.settings.accountLabel(acct)}: ログアウト (Cookie削除)'),
+            child: Text(
+              '${ctrl.settings.accountLabel(acct)}: ログアウト (Cookie削除)',
+            ),
           ),
         ],
         if (isMultiAccount) ...[
@@ -971,8 +982,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         descendantsAreFocusable: false,
         child: IgnorePointer(
           child: OutlinedButton.icon(
-            onPressed:
-                (ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning)
+            onPressed: (ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning)
                 ? null
                 : () {},
             icon: Icon(
@@ -1379,11 +1389,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
-            Icon(
-              Icons.repeat,
-              size: 16,
-              color: theme.colorScheme.primary,
-            ),
+            Icon(Icons.repeat, size: 16, color: theme.colorScheme.primary),
             const SizedBox(width: 6),
             Text(
               'ヘッドレス連続生成',
@@ -1399,7 +1405,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              onPressed: (running ||
+              onPressed:
+                  (running ||
                       target <= WorkspaceController.minHeadlessAutoBatchTarget)
                   ? null
                   : () => ctrl.setHeadlessAutoBatchTargetCount(target - 1),
@@ -1436,9 +1443,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surface,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: theme.colorScheme.outlineVariant,
-                  ),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1460,7 +1465,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              onPressed: (running ||
+              onPressed:
+                  (running ||
                       target >= WorkspaceController.maxHeadlessAutoBatchTarget)
                   ? null
                   : () => ctrl.setHeadlessAutoBatchTargetCount(target + 1),
@@ -1568,7 +1574,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              onPressed: (running || target <= ApiBatchController.minTargetCount)
+              onPressed:
+                  (running || target <= ApiBatchController.minTargetCount)
                   ? null
                   : () => ctrl.setApiAutoBatchTargetCount(target - 1),
             ),
@@ -1603,9 +1610,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surface,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: theme.colorScheme.outlineVariant,
-                  ),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1627,7 +1632,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-              onPressed: (running || target >= ApiBatchController.maxTargetCount)
+              onPressed:
+                  (running || target >= ApiBatchController.maxTargetCount)
                   ? null
                   : () => ctrl.setApiAutoBatchTargetCount(target + 1),
             ),
@@ -1676,9 +1682,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       ? theme.colorScheme.secondaryContainer
                       : theme.colorScheme.surface,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: theme.colorScheme.outlineVariant,
-                  ),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1712,7 +1716,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               SizedBox(
                 width: 72,
                 child: LinearProgressIndicator(
-                  value: target > 0 ? (generated / target).clamp(0.0, 1.0) : null,
+                  value: target > 0
+                      ? (generated / target).clamp(0.0, 1.0)
+                      : null,
                 ),
               ),
               const SizedBox(width: 6),

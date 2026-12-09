@@ -310,14 +310,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (_selectorJsonCtrl.text == submittedSelectorText) {
         _selectorJsonCtrl.text = saved.selectorConfig.toPrettyJson();
       }
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text('設定の保存に失敗しました: $e')));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text('設定の保存に失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -367,9 +365,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted || !wasBusy) return;
     final notice = widget.controller.lastGlobalNotice;
     if (notice != null && notice.isNotEmpty) {
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text(notice)));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(notice)));
     }
   }
 
@@ -390,14 +387,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       } else {
         message = '$label の Cookie 削除に失敗しました。';
       }
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text('ログアウトに失敗しました: $e')));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text('ログアウトに失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _loggingOutAccounts.remove(accountIndex));
@@ -623,7 +618,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (settings.advancedMode) ...[
                       const SizedBox(height: 4),
                       ListTile(
-                        key: const ValueKey('settings_api_advanced_params_tile'),
+                        key: const ValueKey(
+                          'settings_api_advanced_params_tile',
+                        ),
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.tune_outlined),
                         title: const Text(
@@ -634,7 +631,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   settings.apiTemperature == null)
                               ? '未設定（モデル既定）'
                               : 'System: ${settings.apiSystemInstruction.trim().isEmpty ? "なし" : "設定済"}'
-                                ' / Temp: ${settings.apiTemperature?.toStringAsFixed(1) ?? "既定"}',
+                                    ' / Temp: ${settings.apiTemperature?.toStringAsFixed(1) ?? "既定"}',
                         ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => showApiAdvancedParamsDialog(
@@ -753,7 +750,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('WebView 起動時のデフォルトモード', style: theme.textTheme.titleSmall),
+                    Text(
+                      'WebView 起動時のデフォルトモード',
+                      style: theme.textTheme.titleSmall,
+                    ),
                     const SizedBox(height: 6),
                     SegmentedButton<WebViewContentMode>(
                       segments: WebViewContentMode.values
@@ -799,8 +799,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       smartQuotesType: SmartQuotesType.disabled,
                       decoration: InputDecoration(
                         labelText: 'AI Studio 画像生成モード URL',
-                        helperText:
-                            '画像生成モードの既定は Nano Banana 3 (gemini-nano-banana-3) 選択画面です',
+                        helperText: '画像生成モードの既定は Nano Banana 3 (gemini-nano-banana-3) 選択画面です',
                         helperMaxLines: 2,
                         border: const OutlineInputBorder(),
                         errorText: _imageUrlError,
@@ -815,8 +814,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       isExpanded: true,
                       decoration: const InputDecoration(
                         labelText: 'User-Agent プリセット（Google ログイン・権限エラー対策）',
-                        helperText:
-                            'Windows 版では「デフォルト」を推奨（UA と Client Hints の不整合による権限エラーを防止）',
+                        helperText: 'Windows 版では「デフォルト」を推奨（UA と Client Hints の不整合による権限エラーを防止）',
                         helperMaxLines: 2,
                         border: OutlineInputBorder(),
                       ),
@@ -838,8 +836,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               customUa.isNotEmpty &&
                               !AppSettings.isValidCustomUserAgent(customUa)) {
                             setState(() {
-                              _uaError =
-                                  'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。';
+                              _uaError = 'カスタム User-Agent は 1024 文字以内で、制御文字を含まないようにしてください。';
                               _dropdownResetSeq++;
                             });
                             return;
@@ -900,9 +897,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onChanged: (v) => runGuardedUiAction(
                         context,
                         () => ctrl.mutateSettings(
-                          (current) => current.copyWith(
-                            autoCaptureWebviewImages: v,
-                          ),
+                          (current) =>
+                              current.copyWith(autoCaptureWebviewImages: v),
                         ),
                         errorPrefix: '自動キャプチャ設定の更新に失敗しました',
                       ),
@@ -923,16 +919,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             (mode) => ButtonSegment(
                               value: mode,
                               label: Text(mode.label),
-                              enabled: !mode.isMultiAccount ||
+                              enabled:
+                                  !mode.isMultiAccount ||
                                   ctrl.supportsMultiAccount,
                             ),
                           )
                           .toList(),
                       selected: {settings.webViewAccountMode},
-                      onSelectionChanged: (set) => _runControllerActionWithNotice(
-                        () => ctrl.setWebViewAccountMode(set.first),
-                        errorPrefix: 'アカウントモードの切替に失敗しました',
-                      ),
+                      onSelectionChanged: (set) =>
+                          _runControllerActionWithNotice(
+                            () => ctrl.setWebViewAccountMode(set.first),
+                            errorPrefix: 'アカウントモードの切替に失敗しました',
+                          ),
                     ),
                     const SizedBox(height: 12),
                     LayoutBuilder(
@@ -1018,7 +1016,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           acct++
                         )
                           if (acct == 0 ||
-                              acct < settings.webViewAccountMode.maxAccountCount ||
+                              acct <
+                                  settings.webViewAccountMode.maxAccountCount ||
                               acct == 1)
                             OutlinedButton.icon(
                               onPressed: _loggingOutAccounts.contains(acct)

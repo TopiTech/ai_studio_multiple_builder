@@ -129,9 +129,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       await widget.controller.loadSessionById(widget.sessionId);
     } catch (e) {
       if (mounted && seq == _loadSeq) {
-        ScaffoldMessenger.maybeOf(
-          context,
-        )?.showSnackBar(SnackBar(content: Text('セッションの読み込みに失敗しました: $e')));
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text('セッションの読み込みに失敗しました: $e')));
       }
     } finally {
       if (mounted && seq == _loadSeq) {
@@ -198,15 +197,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   }) async {
     if (_isExporting) return;
     if (pickedOnly && session.pickedCount == 0) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('採用ステータスの画像がありません。')),
-      );
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text('採用ステータスの画像がありません。')));
       return;
     }
     if (!pickedOnly && session.images.isEmpty) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('エクスポート対象の画像がありません。')),
-      );
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text('エクスポート対象の画像がありません。')));
       return;
     }
     setState(() => _isExporting = true);
@@ -217,15 +214,14 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       if (!mounted || dirUri == null) return;
       final latestSession = _findSession();
       if (latestSession == null) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(content: Text('対象のセッションは既に削除されています。')),
-        );
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('対象のセッションは既に削除されています。')));
         return;
       }
       if (pickedOnly && latestSession.pickedCount == 0) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(content: Text('採用ステータスの画像がありません。')),
-        );
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(const SnackBar(content: Text('採用ステータスの画像がありません。')));
         return;
       }
 
@@ -250,9 +246,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       } else {
         if (!mounted) return;
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(
-            content: Text('未対応の出力先スキームです: ${dirUri.scheme}'),
-          ),
+          SnackBar(content: Text('未対応の出力先スキームです: ${dirUri.scheme}')),
         );
         return;
       }
@@ -269,9 +263,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _isExporting = false);
@@ -317,9 +310,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       AddToReferenceResult.limitReached => '参照画像は最大14枚までです。',
       AddToReferenceResult.missingFile => '元画像ファイルが見つかりませんでした。',
     };
-    ScaffoldMessenger.maybeOf(
-      context,
-    )?.showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _handleCopyOrShare(
@@ -327,49 +319,37 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     String? promptText,
   }) async {
     final usesShare = widget.controller.imagePlatformActions.usesShareSheet;
-    await runGuardedUiAction(
-      context,
-      () async {
-        await widget.controller.copyOrShareGeneratedImage(
-          record,
-          promptText: promptText,
-        );
-        if (!usesShare && mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(content: Text('画像をクリップボードにコピーしました。')),
-          );
-        }
-      },
-      errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました',
-    );
+    await runGuardedUiAction(context, () async {
+      await widget.controller.copyOrShareGeneratedImage(
+        record,
+        promptText: promptText,
+      );
+      if (!usesShare && mounted) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('画像をクリップボードにコピーしました。')));
+      }
+    }, errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました');
   }
 
   Future<void> _restoreToWorkspace(GenerationSession session) async {
-    await runGuardedUiAction(
-      context,
-      () async {
-        final result = await widget.controller.restoreSessionToWorkspace(
-          session,
-        );
-        if (!mounted) return;
-        if (result == null) {
-          final notice = widget.controller.lastGlobalNotice;
-          if (notice != null && notice.isNotEmpty) {
-            ScaffoldMessenger.maybeOf(
-              context,
-            )?.showSnackBar(SnackBar(content: Text(notice)));
-          }
-          return;
+    await runGuardedUiAction(context, () async {
+      final result = await widget.controller.restoreSessionToWorkspace(session);
+      if (!mounted) return;
+      if (result == null) {
+        final notice = widget.controller.lastGlobalNotice;
+        if (notice != null && notice.isNotEmpty) {
+          ScaffoldMessenger.maybeOf(context)
+              ?.showSnackBar(SnackBar(content: Text(notice)));
         }
-        ScaffoldMessenger.maybeOf(
-          context,
-        )?.showSnackBar(SnackBar(content: Text(result.message)));
-        if (Navigator.of(context).canPop()) {
-          Navigator.of(context).pop();
-        }
-      },
-      errorPrefix: 'ワークスペースへの復元に失敗しました',
-    );
+        return;
+      }
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(result.message)));
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    }, errorPrefix: 'ワークスペースへの復元に失敗しました');
   }
 
   int _quadPageCount(int totalImages) =>
@@ -660,9 +640,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     ),
                     Text(
                       'ページ ${safePage + 1} / $pageCount（全${images.length}枚・${startIdx + 1}〜$endIdx枚目を表示中）',
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: Theme.of(context).textTheme.labelMedium
+                          ?.copyWith(fontWeight: FontWeight.w600),
                     ),
                     IconButton.outlined(
                       tooltip: '次のページ (])',
@@ -1100,8 +1079,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       errorPrefix: 'お気に入り更新に失敗しました',
                     ),
                     onEditNote: () => _editNote(activeRecord),
-                    onAddToReference: () =>
-                        _handleAddToReference(activeRecord),
+                    onAddToReference: () => _handleAddToReference(activeRecord),
                     onCopyOrShare: () => _handleCopyOrShare(activeRecord),
                   ),
                 ],
@@ -1217,10 +1195,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       record: record,
                       compact: compactActions,
                       foldUtilityActions: foldUtilityActions,
-                      usesShareSheet: widget
-                          .controller
-                          .imagePlatformActions
-                          .usesShareSheet,
+                      usesShareSheet:
+                          widget.controller.imagePlatformActions.usesShareSheet,
                       onTogglePicked: () => runGuardedUiAction(
                         context,
                         () => widget.controller.updateImageReview(
@@ -1319,10 +1295,7 @@ class _OverlayBadge extends StatelessWidget {
 }
 
 class _NoteEditDialog extends StatefulWidget {
-  const _NoteEditDialog({
-    required this.paneIndex,
-    required this.initialNote,
-  });
+  const _NoteEditDialog({required this.paneIndex, required this.initialNote});
 
   final int paneIndex;
   final String initialNote;

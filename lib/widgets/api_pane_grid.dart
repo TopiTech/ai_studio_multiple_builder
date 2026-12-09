@@ -72,7 +72,10 @@ class _ApiPaneCard extends StatelessWidget {
   final TextEditingController promptController;
   final void Function(String sessionId) onInspectSession;
 
-  void _handleAddToReference(BuildContext context, GeneratedImageRecord record) {
+  void _handleAddToReference(
+    BuildContext context,
+    GeneratedImageRecord record,
+  ) {
     final result = controller.addGeneratedImageToReferences(record);
     final msg = switch (result) {
       AddToReferenceResult.added =>
@@ -81,9 +84,8 @@ class _ApiPaneCard extends StatelessWidget {
       AddToReferenceResult.limitReached => '参照画像は最大14枚までです。',
       AddToReferenceResult.missingFile => '元画像ファイルが見つかりませんでした。',
     };
-    ScaffoldMessenger.maybeOf(
-      context,
-    )?.showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _handleCopyOrShare(
@@ -91,18 +93,14 @@ class _ApiPaneCard extends StatelessWidget {
     GeneratedImageRecord record,
   ) async {
     final usesShare = controller.imagePlatformActions.usesShareSheet;
-    await runGuardedUiAction(
-      context,
-      () async {
-        await controller.copyOrShareGeneratedImage(record);
-        if (!usesShare && context.mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(content: Text('画像をクリップボードにコピーしました。')),
-          );
-        }
-      },
-      errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました',
-    );
+    await runGuardedUiAction(context, () async {
+      await controller.copyOrShareGeneratedImage(record);
+      if (!usesShare && context.mounted) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('画像をクリップボードにコピーしました。')));
+      }
+    }, errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました');
   }
 
   @override
