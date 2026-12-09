@@ -16,6 +16,7 @@ class ReviewActionButtons extends StatelessWidget {
     this.onEditNote,
     this.onAddToReference,
     this.onCopyOrShare,
+    this.onDownload,
     this.usesShareSheet = false,
     this.onRegenerate,
     this.regenerateEnabled = true,
@@ -31,6 +32,7 @@ class ReviewActionButtons extends StatelessWidget {
   final VoidCallback? onEditNote;
   final VoidCallback? onAddToReference;
   final VoidCallback? onCopyOrShare;
+  final VoidCallback? onDownload;
   final bool usesShareSheet;
   final VoidCallback? onRegenerate;
   final bool regenerateEnabled;
@@ -59,6 +61,8 @@ class ReviewActionButtons extends StatelessWidget {
       onAddToReference?.call();
     } else if (value == 'copy_or_share') {
       onCopyOrShare?.call();
+    } else if (value == 'download') {
+      onDownload?.call();
     } else if (value == 'regenerate') {
       onRegenerate?.call();
     }
@@ -148,6 +152,17 @@ class ReviewActionButtons extends StatelessWidget {
                 ],
               ),
             ),
+          if (onDownload != null)
+            const PopupMenuItem(
+              value: 'download',
+              child: Row(
+                children: [
+                  Icon(Icons.download_outlined, size: 18),
+                  SizedBox(width: 8),
+                  Text('画像をダウンロード'),
+                ],
+              ),
+            ),
           if (onRegenerate != null)
             PopupMenuItem(
               value: 'regenerate',
@@ -210,6 +225,12 @@ class ReviewActionButtons extends StatelessWidget {
             icon: _copyOrShareIcon,
             onPressed: onCopyOrShare!,
           ),
+        if (!foldUtilityActions && onDownload != null)
+          _IconAction(
+            tooltip: '画像をダウンロード',
+            icon: Icons.download_outlined,
+            onPressed: onDownload!,
+          ),
         if (onRegenerate != null)
           _IconAction(
             tooltip: regenerateTooltip,
@@ -217,7 +238,9 @@ class ReviewActionButtons extends StatelessWidget {
             onPressed: regenerateEnabled ? onRegenerate : null,
           ),
         if (foldUtilityActions &&
-            (onAddToReference != null || onCopyOrShare != null))
+            (onAddToReference != null ||
+                onCopyOrShare != null ||
+                onDownload != null))
           PopupMenuButton<String>(
             tooltip: 'その他の操作',
             padding: EdgeInsets.zero,
@@ -242,6 +265,17 @@ class ReviewActionButtons extends StatelessWidget {
                       Icon(_copyOrShareIcon, size: 18),
                       const SizedBox(width: 8),
                       Text(_copyOrShareLabel),
+                    ],
+                  ),
+                ),
+              if (onDownload != null)
+                const PopupMenuItem(
+                  value: 'download',
+                  child: Row(
+                    children: [
+                      Icon(Icons.download_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('画像をダウンロード'),
                     ],
                   ),
                 ),

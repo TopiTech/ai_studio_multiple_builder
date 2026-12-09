@@ -13,6 +13,22 @@ import '../widgets/ui_helpers.dart';
 import 'headless_batch_controller.dart';
 import 'library_controller.dart';
 
+class CapturedImageEvent {
+  const CapturedImageEvent({
+    required this.seq,
+    required this.sessionId,
+    required this.record,
+    required this.isAutoCapture,
+    required this.capturedAt,
+  });
+
+  final int seq;
+  final String sessionId;
+  final GeneratedImageRecord record;
+  final bool isAutoCapture;
+  final DateTime capturedAt;
+}
+
 class PaneRuntimeState {
   const PaneRuntimeState({
     required this.index,
@@ -174,6 +190,10 @@ class WebViewCoordinator extends ChangeNotifier {
   int _pendingSessionEpoch = -1;
   int _sessionEpoch = 0;
   _PendingWebviewSession? _pendingSession;
+
+  CapturedImageEvent? _latestCapturedImage;
+  CapturedImageEvent? get latestCapturedImage => _latestCapturedImage;
+  int _captureEventSeq = 0;
 
   bool _isDisposed = false;
 
@@ -379,6 +399,10 @@ class WebViewCoordinator extends ChangeNotifier {
       _activeSessionId = null;
     }
     var changed = false;
+    if (_latestCapturedImage?.sessionId == sessionId) {
+      _latestCapturedImage = null;
+      changed = true;
+    }
     for (var i = 0; i < _paneStates.length; i++) {
       if (_paneStates[i].latestRecord?.sessionId == sessionId) {
         _paneStates[i] = _paneStates[i].copyWith(clearLatestRecord: true);
@@ -1384,6 +1408,13 @@ class WebViewCoordinator extends ChangeNotifier {
           lastStatusMessage: '画像をライブラリに保存しました',
         );
       }
+      _latestCapturedImage = CapturedImageEvent(
+        seq: ++_captureEventSeq,
+        sessionId: sessionId,
+        record: record,
+        isAutoCapture: isAutoCapture,
+        capturedAt: DateTime.now(),
+      );
       _headlessBatch.recordCapturedImage(
         paneIndex: paneIndex,
         captureRunSeq: captureBatchRunSeq,

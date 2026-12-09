@@ -1,12 +1,13 @@
 import 'dart:io';
 import 'dart:math';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/generation_models.dart';
+import '../services/library_repository.dart';
+import 'image_export_actions.dart';
 import 'review_action_buttons.dart';
 import 'safe_file_image.dart';
 import 'ui_helpers.dart';
@@ -44,10 +45,14 @@ class SynchronizedCompareView extends StatefulWidget {
     super.key,
     required this.sessionId,
     required this.controller,
+    this.pickDirectoryOverride,
+    this.safWriterOverride,
   });
 
   final String sessionId;
   final WorkspaceController controller;
+  final PickDirectoryCallback? pickDirectoryOverride;
+  final SafFileWriter? safWriterOverride;
 
   @override
   State<SynchronizedCompareView> createState() =>
@@ -198,80 +203,36 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     return widget.controller.findSessionById(widget.sessionId);
   }
 
+  Future<void> _downloadSingle(GeneratedImageRecord record) async {
+    if (_isExporting) return;
+    setState(() => _isExporting = true);
+    try {
+      await saveSingleGeneratedImage(context, widget.controller, record);
+    } finally {
+      if (mounted) {
+        setState(() => _isExporting = false);
+        _focusNode.requestFocus();
+      } else {
+        _isExporting = false;
+      }
+    }
+  }
+
   Future<void> _exportSession(
     GenerationSession session, {
     required bool pickedOnly,
   }) async {
     if (_isExporting) return;
-    if (pickedOnly && session.pickedCount == 0) {
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(const SnackBar(content: Text('採用ステータスの画像がありません。')));
-      return;
-    }
-    if (!pickedOnly && session.images.isEmpty) {
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(const SnackBar(content: Text('エクスポート対象の画像がありません。')));
-      return;
-    }
     setState(() => _isExporting = true);
     try {
-      final dirUri = await FilePicker.pickDirectory(
-        dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
+      await exportSessionWithPicker(
+        context,
+        widget.controller,
+        session,
+        pickedOnly: pickedOnly,
+        pickDirectoryOverride: widget.pickDirectoryOverride,
+        safWriterOverride: widget.safWriterOverride,
       );
-      if (!mounted || dirUri == null) return;
-      final latestSession = _findSession();
-      if (latestSession == null) {
-        ScaffoldMessenger.maybeOf(
-          context,
-        )?.showSnackBar(const SnackBar(content: Text('対象のセッションは既に削除されています。')));
-        return;
-      }
-      if (pickedOnly && latestSession.pickedCount == 0) {
-        ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(const SnackBar(content: Text('採用ステータスの画像がありません。')));
-        return;
-      }
-
-      final int count;
-      final String destinationLabel;
-      if (dirUri.isScheme('file')) {
-        final dirPath = dirUri.toFilePath();
-        if (dirPath.isEmpty) return;
-        count = await widget.controller.exportSession(
-          session: latestSession,
-          targetDirectoryPath: dirPath,
-          pickedOnly: pickedOnly,
-        );
-        destinationLabel = dirPath;
-      } else if (dirUri.isScheme('content')) {
-        count = await widget.controller.exportSessionToSaf(
-          session: latestSession,
-          treeUri: dirUri,
-          pickedOnly: pickedOnly,
-        );
-        destinationLabel = '選択したフォルダ';
-      } else {
-        if (!mounted) return;
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('未対応の出力先スキームです: ${dirUri.scheme}')),
-        );
-        return;
-      }
-
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
-            count > 0
-                ? '$count 枚の画像とメタデータを書き出しました ($destinationLabel)'
-                : '対象の画像がありませんでした。',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(SnackBar(content: Text('エクスポートに失敗しました: $e')));
     } finally {
       if (mounted) {
         setState(() => _isExporting = false);
@@ -526,13 +487,36 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         )
                       : const Icon(Icons.file_download_outlined),
                   onSelected: (value) {
-                    if (value == 'picked') {
+                    if (value == 'single' && images.isNotEmpty) {
+                      final idx = _viewMode == CompareViewMode.single
+                          ? _selectedSingleIndex.clamp(0, images.length - 1)
+                          : (_viewMode == CompareViewMode.sideBySide
+                                ? (_isFlickerShowingB
+                                      ? _compareIndexB.clamp(0, images.length - 1)
+                                      : _compareIndexA.clamp(0, images.length - 1))
+                                : (_quadPageIndex.clamp(
+                                        0,
+                                        _quadPageCount(images.length) - 1,
+                                      ) *
+                                      4)
+                                      .clamp(0, images.length - 1));
+                      safeUnawaited(_downloadSingle(images[idx]));
+                    } else if (value == 'picked') {
                       _exportSession(session, pickedOnly: true);
                     } else if (value == 'all') {
                       _exportSession(session, pickedOnly: false);
                     }
                   },
                   itemBuilder: (_) => [
+                    if (images.isNotEmpty)
+                      PopupMenuItem(
+                        value: 'single',
+                        child: Text(
+                          images.length == 1
+                              ? 'この画像をダウンロード (1枚)'
+                              : '表示中の1枚をダウンロード',
+                        ),
+                      ),
                     PopupMenuItem(
                       value: 'picked',
                       child: Text('採用画像のみ書き出し (${session.pickedCount}枚)'),
@@ -1094,6 +1078,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     onEditNote: () => _editNote(activeRecord),
                     onAddToReference: () => _handleAddToReference(activeRecord),
                     onCopyOrShare: () => _handleCopyOrShare(activeRecord),
+                    onDownload: () =>
+                        safeUnawaited(_downloadSingle(activeRecord)),
                   ),
                 ],
               ),
@@ -1241,6 +1227,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       onEditNote: () => _editNote(record),
                       onAddToReference: () => _handleAddToReference(record),
                       onCopyOrShare: () => _handleCopyOrShare(record),
+                      onDownload: () => safeUnawaited(_downloadSingle(record)),
                     ),
                   ],
                 );

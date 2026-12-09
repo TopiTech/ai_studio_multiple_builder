@@ -3,8 +3,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
+import '../services/library_repository.dart';
 import '../widgets/api_pane_grid.dart';
 import '../widgets/generation_settings_bar.dart';
+import '../widgets/image_export_actions.dart';
 import '../widgets/master_prompt_bar.dart';
 import '../widgets/synchronized_compare_view.dart';
 import '../widgets/ui_helpers.dart';
@@ -17,6 +19,8 @@ class WorkspaceScreen extends StatefulWidget {
     required this.onOpenSettings,
     this.isFocusMode = false,
     this.onToggleFocusMode,
+    this.pickDirectoryOverride,
+    this.safWriterOverride,
   });
 
   /// Below this width the workspace switches to its compact tabbed layout and
@@ -31,6 +35,8 @@ class WorkspaceScreen extends StatefulWidget {
   final VoidCallback onOpenSettings;
   final bool isFocusMode;
   final VoidCallback? onToggleFocusMode;
+  final PickDirectoryCallback? pickDirectoryOverride;
+  final SafFileWriter? safWriterOverride;
 
   @override
   State<WorkspaceScreen> createState() => _WorkspaceScreenState();
@@ -101,6 +107,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         builder: (_) => SynchronizedCompareView(
           sessionId: sessionId,
           controller: widget.controller,
+          pickDirectoryOverride: widget.pickDirectoryOverride,
+          safWriterOverride: widget.safWriterOverride,
         ),
       ),
     );
@@ -115,6 +123,103 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       return;
     }
     _openSessionCompare(latest.id);
+  }
+
+  Widget? _buildLatestDownloadMenu(
+    WorkspaceController ctrl, {
+    required bool compact,
+  }) {
+    if (ctrl.mode != WorkspaceMode.api && !ctrl.isWebViewImageMode) {
+      return null;
+    }
+    final latest = ctrl.latestSession;
+    if (latest == null || latest.images.isEmpty) {
+      return null;
+    }
+    return PopupMenuButton<String>(
+      key: const ValueKey('workspace_latest_download_menu'),
+      tooltip: '最新画像をダウンロード',
+      onSelected: (value) {
+        if (value == 'single') {
+          safeUnawaited(
+            saveSingleGeneratedImage(context, ctrl, latest.images.last),
+          );
+        } else if (value == 'picked') {
+          safeUnawaited(
+            exportSessionWithPicker(
+              context,
+              ctrl,
+              latest,
+              pickedOnly: true,
+              pickDirectoryOverride: widget.pickDirectoryOverride,
+              safWriterOverride: widget.safWriterOverride,
+            ),
+          );
+        } else if (value == 'all') {
+          safeUnawaited(
+            exportSessionWithPicker(
+              context,
+              ctrl,
+              latest,
+              pickedOnly: false,
+              pickDirectoryOverride: widget.pickDirectoryOverride,
+              safWriterOverride: widget.safWriterOverride,
+            ),
+          );
+        } else if (value == 'compare') {
+          _openSessionCompare(latest.id);
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'single',
+          child: Text(
+            latest.images.length == 1
+                ? '最新の画像を保存 (1枚)'
+                : '最新の1枚をダウンロード',
+          ),
+        ),
+        if (latest.pickedCount > 0)
+          PopupMenuItem(
+            value: 'picked',
+            child: Text('最新バッチの採用画像を書き出し (${latest.pickedCount}枚)'),
+          ),
+        PopupMenuItem(
+          value: 'all',
+          child: Text(
+            latest.images.length == 1
+                ? 'フォルダへ書き出し (メタデータ付)'
+                : '最新バッチの全画像を書き出し (${latest.images.length}枚)',
+          ),
+        ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: 'compare',
+          child: Text('精査ビューを開く'),
+        ),
+      ],
+      child: compact
+          ? const SizedBox(
+              width: 32,
+              height: 32,
+              child: Icon(Icons.download_outlined, size: 19),
+            )
+          : Focus(
+              canRequestFocus: false,
+              descendantsAreFocusable: false,
+              child: IgnorePointer(
+                child: OutlinedButton.icon(
+                  onPressed: () {},
+                  icon: const Icon(Icons.download_outlined, size: 15),
+                  label: Text('保存 (${latest.images.length})'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+              ),
+            ),
+    );
   }
 
   @override
@@ -415,6 +520,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
             ),
             const SizedBox(width: 4),
+            if (_buildLatestDownloadMenu(ctrl, compact: true)
+                case final downloadMenu?)
+              downloadMenu,
             if (ctrl.isAdvancedMode &&
                 (ctrl.mode == WorkspaceMode.api || ctrl.isWebViewImageMode))
               IconButton(
@@ -861,6 +969,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final accountMenu = ctrl.mode == WorkspaceMode.webview
         ? _buildAccountMenu(ctrl, includePaneReset: !isAdvanced)
         : null;
+    final latestDownloadMenu = _buildLatestDownloadMenu(ctrl, compact: false);
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -885,6 +994,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             if (ctrl.mode == WorkspaceMode.webview) headlessChip,
             if (accountModeSelector != null) accountModeSelector,
             if (accountMenu != null) accountMenu,
+            if (latestDownloadMenu != null) latestDownloadMenu,
             if (compareButton != null) compareButton,
           ],
         ),

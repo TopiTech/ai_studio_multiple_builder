@@ -1,14 +1,27 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
+import '../services/library_repository.dart';
+import '../widgets/capture_notification_overlay.dart';
+import '../widgets/image_export_actions.dart';
+import '../widgets/synchronized_compare_view.dart';
 import 'library_screen.dart';
 import 'settings_screen.dart';
 import 'workspace_screen.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.controller});
+  const HomeScreen({
+    super.key,
+    required this.controller,
+    this.pickDirectoryOverride,
+    this.safWriterOverride,
+    this.captureNotificationDuration = const Duration(seconds: 8),
+  });
 
   final WorkspaceController controller;
+  final PickDirectoryCallback? pickDirectoryOverride;
+  final SafFileWriter? safWriterOverride;
+  final Duration captureNotificationDuration;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -79,16 +92,13 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     if (!_isInitialized) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= WorkspaceScreen.desktopRailBreakpoint;
     final isCompactWorkspace = !isWide && _selectedTab == 0;
-    final isFocusEligible =
-        width < WorkspaceScreen.compactWidthBreakpoint;
+    final isFocusEligible = width < WorkspaceScreen.compactWidthBreakpoint;
     final hideBottomNav =
         isCompactWorkspace && isFocusEligible && _isWorkspaceFocusMode;
     final pages = [
@@ -99,11 +109,16 @@ class _HomeScreenState extends State<HomeScreen> {
           _selectedTab = 2;
         }),
         isFocusMode: isFocusEligible && _isWorkspaceFocusMode,
-        onToggleFocusMode: () => setState(
-          () => _isWorkspaceFocusMode = !_isWorkspaceFocusMode,
-        ),
+        onToggleFocusMode: () =>
+            setState(() => _isWorkspaceFocusMode = !_isWorkspaceFocusMode),
+        pickDirectoryOverride: widget.pickDirectoryOverride,
+        safWriterOverride: widget.safWriterOverride,
       ),
-      LibraryScreen(controller: widget.controller),
+      LibraryScreen(
+        controller: widget.controller,
+        pickDirectoryOverride: widget.pickDirectoryOverride,
+        safWriterOverride: widget.safWriterOverride,
+      ),
       SettingsScreen(controller: widget.controller),
     ];
 
@@ -219,12 +234,45 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
-      body: SafeArea(
-        top: isCompactWorkspace,
-        bottom: isCompactWorkspace && hideBottomNav,
-        left: isCompactWorkspace,
-        right: isCompactWorkspace,
-        child: mainContent,
+      body: Stack(
+        children: [
+          SafeArea(
+            top: isCompactWorkspace,
+            bottom: isCompactWorkspace && hideBottomNav,
+            left: isCompactWorkspace,
+            right: isCompactWorkspace,
+            child: mainContent,
+          ),
+          Positioned(
+            top: isCompactWorkspace
+                ? MediaQuery.paddingOf(context).top + 8
+                : 10,
+            left: 12,
+            right: 12,
+            child: Align(
+              alignment: Alignment.topRight,
+              heightFactor: 1.0,
+              child: CaptureNotificationOverlay(
+                controller: widget.controller,
+                autoDismissDuration: widget.captureNotificationDuration,
+                pickDirectoryOverride: widget.pickDirectoryOverride,
+                safWriterOverride: widget.safWriterOverride,
+                onInspectSession: (sessionId) {
+                  Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SynchronizedCompareView(
+                        sessionId: sessionId,
+                        controller: widget.controller,
+                        pickDirectoryOverride: widget.pickDirectoryOverride,
+                        safWriterOverride: widget.safWriterOverride,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
       ),
       bottomNavigationBar: (isWide || hideBottomNav)
           ? null

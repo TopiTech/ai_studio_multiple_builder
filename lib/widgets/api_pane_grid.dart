@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
+import 'image_export_actions.dart';
 import 'pane_override_dialog.dart';
 import 'review_action_buttons.dart';
 import 'safe_file_image.dart';
@@ -252,6 +253,9 @@ class _ApiPaneCard extends StatelessWidget {
                             _handleAddToReference(context, record),
                         onCopyOrShare: () =>
                             _handleCopyOrShare(context, record),
+                        onDownload: () => safeUnawaited(
+                          saveSingleGeneratedImage(context, controller, record),
+                        ),
                         onRegenerate: () => runGuardedUiAction(
                           context,
                           () => controller.regenerateSingleApiPane(

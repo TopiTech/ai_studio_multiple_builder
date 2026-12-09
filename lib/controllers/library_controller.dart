@@ -617,6 +617,36 @@ class LibraryController extends ChangeNotifier {
     );
   }
 
+  Future<int> exportImageRecords({
+    required GenerationSession session,
+    required List<GeneratedImageRecord> records,
+    required String targetDirectoryPath,
+    bool includeMetadataJson = true,
+  }) {
+    return _repository.exportImageRecords(
+      session: session,
+      records: records,
+      targetDirectoryPath: targetDirectoryPath,
+      includeMetadataJson: includeMetadataJson,
+    );
+  }
+
+  Future<int> exportImageRecordsToSaf({
+    required GenerationSession session,
+    required List<GeneratedImageRecord> records,
+    required Uri treeUri,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) {
+    return _repository.exportImageRecordsToSaf(
+      session: session,
+      records: records,
+      treeUri: treeUri,
+      includeMetadataJson: includeMetadataJson,
+      safWriter: safWriter,
+    );
+  }
+
   Future<int> exportMultipleSessionsImages({
     required List<GenerationSession> sessions,
     required String targetDirectoryPath,

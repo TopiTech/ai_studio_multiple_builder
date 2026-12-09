@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +9,7 @@ import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../services/library_repository.dart';
 import '../widgets/api_cost_summary_card.dart';
+import '../widgets/image_export_actions.dart';
 import '../widgets/library_storage_card.dart';
 import '../widgets/safe_file_image.dart';
 import '../widgets/synchronized_compare_view.dart';
@@ -24,7 +24,7 @@ class LibraryScreen extends StatefulWidget {
   });
 
   final WorkspaceController controller;
-  final Future<Uri?> Function({String? dialogTitle})? pickDirectoryOverride;
+  final PickDirectoryCallback? pickDirectoryOverride;
   final SafFileWriter? safWriterOverride;
 
   @override
@@ -205,14 +205,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Future<Uri?> _pickTargetDirectory(String title) {
-    final override = widget.pickDirectoryOverride;
-    if (override != null) {
-      return override(dialogTitle: title);
-    }
-    return FilePicker.pickDirectory(dialogTitle: title);
-  }
-
   Future<void> _exportSessionsList(
     List<GenerationSession> targetSessions, {
     required bool pickedOnly,
@@ -234,70 +226,55 @@ class _LibraryScreenState extends State<LibraryScreen> {
     List<GenerationSession> targetSessions, {
     required bool pickedOnly,
   }) async {
-    final eligibleImageCount = targetSessions.fold<int>(
-      0,
-      (sum, s) => sum + (pickedOnly ? s.pickedCount : s.images.length),
+    await exportMultipleSessionsWithPicker(
+      context,
+      widget.controller,
+      targetSessions,
+      pickedOnly: pickedOnly,
+      pickDirectoryOverride: widget.pickDirectoryOverride,
+      safWriterOverride: widget.safWriterOverride,
     );
-    if (targetSessions.isEmpty || eligibleImageCount == 0) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
-            pickedOnly
-                ? '書き出し対象の採用画像がありません。'
-                : '書き出し対象の画像がありません。',
-          ),
-        ),
-      );
-      return;
-    }
+  }
 
+  Future<void> _downloadSingleFromSession(GenerationSession session) async {
+    if (_isBulkExporting || session.images.isEmpty) return;
+    setState(() => _isBulkExporting = true);
     try {
-      final dirUri = await _pickTargetDirectory(
-        pickedOnly ? '一括書き出し（採用画像）の出力先を選択' : '一括書き出し（全画像）の出力先を選択',
-      );
-      if (!mounted || dirUri == null) return;
-
-      final int exportedCount;
-      final String destinationLabel;
-      if (dirUri.isScheme('file')) {
-        final dirPath = dirUri.toFilePath();
-        if (dirPath.isEmpty) return;
-        exportedCount = await widget.controller.exportMultipleSessions(
-          sessions: targetSessions,
-          targetDirectoryPath: dirPath,
-          pickedOnly: pickedOnly,
-        );
-        destinationLabel = dirPath;
-      } else if (dirUri.isScheme('content')) {
-        exportedCount = await widget.controller.exportMultipleSessionsToSaf(
-          sessions: targetSessions,
-          treeUri: dirUri,
-          pickedOnly: pickedOnly,
-          safWriter: widget.safWriterOverride,
-        );
-        destinationLabel = '選択したフォルダ';
-      } else {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('未対応の出力先スキームです: ${dirUri.scheme}')),
-        );
-        return;
-      }
-
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(
-          content: Text(
-            exportedCount > 0
-                ? '${targetSessions.length}セッションから $exportedCount 枚の画像を書き出しました ($destinationLabel)'
-                : '対象の画像がありませんでした。',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(
+      await saveSingleGeneratedImage(
         context,
-      )?.showSnackBar(SnackBar(content: Text('一括書き出しに失敗しました: $e')));
+        widget.controller,
+        session.images.last,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isBulkExporting = false);
+      } else {
+        _isBulkExporting = false;
+      }
+    }
+  }
+
+  Future<void> _exportSingleSession(
+    GenerationSession session, {
+    required bool pickedOnly,
+  }) async {
+    if (_isBulkExporting) return;
+    setState(() => _isBulkExporting = true);
+    try {
+      await exportSessionWithPicker(
+        context,
+        widget.controller,
+        session,
+        pickedOnly: pickedOnly,
+        pickDirectoryOverride: widget.pickDirectoryOverride,
+        safWriterOverride: widget.safWriterOverride,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isBulkExporting = false);
+      } else {
+        _isBulkExporting = false;
+      }
     }
   }
 
@@ -734,6 +711,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             );
                           },
                           onRestore: () => _restoreSession(session),
+                          onDownloadSingle: () =>
+                              _downloadSingleFromSession(session),
+                          onExportPicked: () => _exportSingleSession(
+                            session,
+                            pickedOnly: true,
+                          ),
+                          onExportAll: () => _exportSingleSession(
+                            session,
+                            pickedOnly: false,
+                          ),
+                          downloadEnabled:
+                              !_isBulkExporting && session.images.isNotEmpty,
                           onDelete: () => _confirmDelete(session),
                         );
                       },
@@ -755,6 +744,10 @@ class _SessionCard extends StatelessWidget {
     required this.onToggleSelected,
     required this.onInspect,
     required this.onRestore,
+    required this.onDownloadSingle,
+    required this.onExportPicked,
+    required this.onExportAll,
+    required this.downloadEnabled,
     required this.onDelete,
   });
 
@@ -765,6 +758,10 @@ class _SessionCard extends StatelessWidget {
   final VoidCallback onToggleSelected;
   final VoidCallback onInspect;
   final VoidCallback onRestore;
+  final VoidCallback onDownloadSingle;
+  final VoidCallback onExportPicked;
+  final VoidCallback onExportAll;
+  final bool downloadEnabled;
   final VoidCallback onDelete;
 
   @override
@@ -835,6 +832,56 @@ class _SessionCard extends StatelessWidget {
                     label: const Text('復元'),
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'このセッションの画像をダウンロード',
+                    enabled: downloadEnabled,
+                    onSelected: (value) {
+                      if (value == 'single') {
+                        onDownloadSingle();
+                      } else if (value == 'picked') {
+                        onExportPicked();
+                      } else if (value == 'all') {
+                        onExportAll();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'single',
+                        child: Text(
+                          session.images.length == 1
+                              ? 'この画像をダウンロード (1枚)'
+                              : '最新の1枚をダウンロード',
+                        ),
+                      ),
+                      if (session.pickedCount > 0)
+                        PopupMenuItem(
+                          value: 'picked',
+                          child: Text('採用画像を書き出し (${session.pickedCount}枚)'),
+                        ),
+                      PopupMenuItem(
+                        value: 'all',
+                        child: Text(
+                          session.images.length == 1
+                              ? 'フォルダへ書き出し (メタデータ付)'
+                              : '全画像を書き出し (${session.images.length}枚)',
+                        ),
+                      ),
+                    ],
+                    child: Focus(
+                      canRequestFocus: false,
+                      descendantsAreFocusable: false,
+                      child: IgnorePointer(
+                        child: OutlinedButton.icon(
+                          onPressed: downloadEnabled ? () {} : null,
+                          icon: const Icon(Icons.download_outlined, size: 16),
+                          label: const Text('保存'),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                   IconButton(

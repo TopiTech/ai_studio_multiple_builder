@@ -27,7 +27,7 @@ import 'webview_coordinator.dart';
 export '../models/api_cost_models.dart';
 export '../models/prompt_models.dart';
 export '../services/image_platform_actions.dart'
-    show ImagePlatformActionKind, ImagePlatformActions;
+    show ImagePlatformActionKind, ImagePlatformActions, SaveFileLauncher;
 export '../services/library_repository.dart' show LibraryStorageStats;
 export '../utils/prompt_variation_utils.dart';
 export 'api_batch_controller.dart';
@@ -356,6 +356,7 @@ class WorkspaceController extends ChangeNotifier {
 
   bool get isSyncingWebviewSettings => _webView.isSyncingSettings;
   String? get activeWebviewSessionId => _webView.activeSessionId;
+  CapturedImageEvent? get latestCapturedImage => _webView.latestCapturedImage;
 
   String? _lastGlobalNotice;
   String? get lastGlobalNotice => _lastGlobalNotice;
@@ -2652,6 +2653,32 @@ class WorkspaceController extends ChangeNotifier {
     safWriter: safWriter,
   );
 
+  Future<int> exportImageRecords({
+    required GenerationSession session,
+    required List<GeneratedImageRecord> records,
+    required String targetDirectoryPath,
+    bool includeMetadataJson = true,
+  }) => _library.exportImageRecords(
+    session: session,
+    records: records,
+    targetDirectoryPath: targetDirectoryPath,
+    includeMetadataJson: includeMetadataJson,
+  );
+
+  Future<int> exportImageRecordsToSaf({
+    required GenerationSession session,
+    required List<GeneratedImageRecord> records,
+    required Uri treeUri,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) => _library.exportImageRecordsToSaf(
+    session: session,
+    records: records,
+    treeUri: treeUri,
+    includeMetadataJson: includeMetadataJson,
+    safWriter: safWriter,
+  );
+
   Set<String> _protectedSessionIds() {
     final activeWeb = activeWebviewSessionId;
     return {
@@ -2894,5 +2921,26 @@ class WorkspaceController extends ChangeNotifier {
       return shareGeneratedImage(record, promptText: promptText);
     }
     return copyGeneratedImageToClipboard(record);
+  }
+
+  /// Prompts the user to save a single generated image using the platform save
+  /// dialog (Downloads on desktop by default, SAF document picker on Android).
+  Future<Uri?> saveGeneratedImage(
+    GeneratedImageRecord record, {
+    String? dialogTitle,
+  }) {
+    final safeMime = ImageMediaUtils.sanitizeMimeType(record.mimeType);
+    var ext = p.extension(record.filePath);
+    if (!RegExp(r'^\.[a-zA-Z0-9]{1,8}$').hasMatch(ext)) {
+      ext = ImageMediaUtils.extensionForMime(safeMime);
+    }
+    final fileName =
+        'aistudio_${record.createdAt.millisecondsSinceEpoch}_pane${record.paneIndex + 1}$ext';
+    return _imagePlatformActions.saveImageFile(
+      record.filePath,
+      fileName: fileName,
+      mimeType: safeMime,
+      dialogTitle: dialogTitle ?? '画像を保存',
+    );
   }
 }

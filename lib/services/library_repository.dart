@@ -695,11 +695,22 @@ class LibraryRepository {
     required GenerationSession session,
     required bool pickedOnly,
     required bool includeMetadataJson,
-  }) async {
+  }) {
     final targets = pickedOnly
         ? session.images.where((e) => e.status == ReviewStatus.picked).toList()
         : session.images;
+    return _prepareExportPlanForRecords(
+      session: session,
+      targets: targets,
+      includeMetadataJson: includeMetadataJson,
+    );
+  }
 
+  Future<_PreparedExportPlan> _prepareExportPlanForRecords({
+    required GenerationSession session,
+    required List<GeneratedImageRecord> targets,
+    required bool includeMetadataJson,
+  }) async {
     final entries = <_ExportFileEntry>[];
     final exportedItems = <Map<String, dynamic>>[];
     final timestamp = session.createdAt.millisecondsSinceEpoch;
@@ -757,17 +768,10 @@ class LibraryRepository {
     );
   }
 
-  Future<int> exportSessionImages({
-    required GenerationSession session,
-    required String targetDirectoryPath,
-    required bool pickedOnly,
-    bool includeMetadataJson = true,
-  }) async {
-    final plan = await _prepareSessionExportPlan(
-      session: session,
-      pickedOnly: pickedOnly,
-      includeMetadataJson: includeMetadataJson,
-    );
+  Future<int> _writePlanToDirectory(
+    _PreparedExportPlan plan,
+    String targetDirectoryPath,
+  ) async {
     if (plan.entries.isEmpty) return 0;
 
     final targetDir = Directory(targetDirectoryPath);
@@ -785,19 +789,11 @@ class LibraryRepository {
     return plan.entries.length;
   }
 
-
-  Future<int> exportSessionImagesToSaf({
-    required GenerationSession session,
-    required Uri treeUri,
-    required bool pickedOnly,
-    bool includeMetadataJson = true,
+  Future<int> _writePlanToSaf(
+    _PreparedExportPlan plan,
+    Uri treeUri, {
     SafFileWriter? safWriter,
   }) async {
-    final plan = await _prepareSessionExportPlan(
-      session: session,
-      pickedOnly: pickedOnly,
-      includeMetadataJson: includeMetadataJson,
-    );
     if (plan.entries.isEmpty) return 0;
 
     final writer = safWriter ?? _writeSafFileViaPlatformChannel;
@@ -821,6 +817,66 @@ class LibraryRepository {
     }
 
     return plan.entries.length;
+  }
+
+  Future<int> exportSessionImages({
+    required GenerationSession session,
+    required String targetDirectoryPath,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+  }) async {
+    final plan = await _prepareSessionExportPlan(
+      session: session,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
+    return _writePlanToDirectory(plan, targetDirectoryPath);
+  }
+
+  Future<int> exportSessionImagesToSaf({
+    required GenerationSession session,
+    required Uri treeUri,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) async {
+    final plan = await _prepareSessionExportPlan(
+      session: session,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
+    return _writePlanToSaf(plan, treeUri, safWriter: safWriter);
+  }
+
+  Future<int> exportImageRecords({
+    required GenerationSession session,
+    required List<GeneratedImageRecord> records,
+    required String targetDirectoryPath,
+    bool includeMetadataJson = true,
+  }) async {
+    if (records.isEmpty) return 0;
+    final plan = await _prepareExportPlanForRecords(
+      session: session,
+      targets: records,
+      includeMetadataJson: includeMetadataJson,
+    );
+    return _writePlanToDirectory(plan, targetDirectoryPath);
+  }
+
+  Future<int> exportImageRecordsToSaf({
+    required GenerationSession session,
+    required List<GeneratedImageRecord> records,
+    required Uri treeUri,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) async {
+    if (records.isEmpty) return 0;
+    final plan = await _prepareExportPlanForRecords(
+      session: session,
+      targets: records,
+      includeMetadataJson: includeMetadataJson,
+    );
+    return _writePlanToSaf(plan, treeUri, safWriter: safWriter);
   }
 
   static String _canonicalPathKey(String rawPath) {
