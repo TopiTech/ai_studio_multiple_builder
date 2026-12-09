@@ -119,9 +119,9 @@ class GeminiApiService {
   }
 
   // Gemini inline image requests are limited to a 20MB total request body
-  // (prompt + base64 data). Base64 expands raw bytes by ~4/3, so keep the raw
-  // reference budget near 14MB; larger inputs would require a Files API upload
-  // flow, which this app does not implement.
+  // (prompt + base64 data). Base64 expands raw bytes by ~4/3, so keep the
+  // inline reference budget near 14MB; larger inputs can fall back to the
+  // Gemini Files API upload flow when useFilesApiFallback is enabled.
   static const int maxSingleReferenceBytes = 14 * 1024 * 1024;
   static const int maxTotalReferenceBytes = 14 * 1024 * 1024;
   static const int maxFilesApiSingleBytes = 100 * 1024 * 1024;
@@ -231,6 +231,75 @@ class GeminiApiService {
     cancelToken?.addListener(cancelAll);
     secondaryToken?.addListener(cancelAll);
     return done.future;
+  }
+
+  Future<http.Response> _sendGetCancellable({
+    required Uri uri,
+    required Map<String, String> headers,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    if (_isDisposed) {
+      throw const _CancelledException();
+    }
+    final bool useTransient = transientClientFactory != null || _ownsClient;
+    final http.Client client = useTransient
+        ? (transientClientFactory?.call() ?? http.Client())
+        : _client;
+
+    final completer = Completer<http.Response>();
+    final timeoutTimer = Timer(timeout, () {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          TimeoutException('Request timed out after ${timeout.inSeconds}s'),
+        );
+      }
+    });
+    _activeTimers.add(timeoutTimer);
+
+    void onAbort() {
+      if (useTransient) {
+        try {
+          client.close();
+        } catch (_) {}
+      }
+      if (!completer.isCompleted) {
+        completer.completeError(const _CancelledException());
+      }
+    }
+
+    _cancelWaiters.add(onAbort);
+
+    try {
+      final getFuture = client.get(uri, headers: headers);
+      unawaited(
+        getFuture.then<void>(
+          (resp) {
+            if (!completer.isCompleted) {
+              completer.complete(resp);
+            }
+          },
+          onError: (Object err, StackTrace st) {
+            if (!completer.isCompleted) {
+              completer.completeError(err, st);
+            }
+          },
+        ),
+      );
+      final response = await completer.future;
+      if (_isDisposed) {
+        throw const _CancelledException();
+      }
+      return response;
+    } finally {
+      _activeTimers.remove(timeoutTimer);
+      timeoutTimer.cancel();
+      _cancelWaiters.remove(onAbort);
+      if (useTransient) {
+        try {
+          client.close();
+        } catch (_) {}
+      }
+    }
   }
 
   Future<http.Response> _sendPostCancellable({
@@ -1402,6 +1471,7 @@ class GeminiApiService {
           activePrepPanes.every((p) => perPaneCancelTokens[p] != null)) {
         for (final pane in activePrepPanes) {
           final pToken = perPaneCancelTokens[pane]!;
+          if (perPanePrepListeners.containsKey(pToken)) continue;
           void checkAllCancelled() {
             if (activePrepPanes.every(
               (p) => perPaneCancelTokens[p]!.isCancelled,
@@ -1635,12 +1705,11 @@ class GeminiApiService {
       final uri = Uri.parse(
         '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}',
       );
-      final response = await _client
-          .get(
-            uri,
-            headers: {'x-goog-api-key': trimmedKey},
-          )
-          .timeout(const Duration(seconds: 20));
+      final response = await _sendGetCancellable(
+        uri: uri,
+        headers: {'x-goog-api-key': trimmedKey},
+        timeout: const Duration(seconds: 20),
+      );
       if (_isDisposed) {
         return (false, '接続テストはキャンセルされました。');
       }
@@ -1661,6 +1730,8 @@ class GeminiApiService {
       final msg = (errorObj is Map ? errorObj['message'] : null)?.toString() ??
           'HTTP ${response.statusCode}';
       return (false, '接続失敗 (${response.statusCode}): $msg');
+    } on _CancelledException {
+      return (false, '接続テストはキャンセルされました。');
     } catch (e) {
       if (_isDisposed) {
         return (false, '接続テストはキャンセルされました。');

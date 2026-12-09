@@ -266,8 +266,7 @@ class _ApiPaneCard extends StatelessWidget {
                         ),
                         regenerateEnabled:
                             !controller.isPaneApiBusy(paneIndex) &&
-                            !controller.isBroadcasting &&
-                            !controller.isApiAutoBatchRunning,
+                            !controller.isAnyBatchOrBroadcastRunning,
                         regenerateTooltip: 'この画面のみ再生成',
                       ),
                     if (controller.isPaneApiBusy(paneIndex) &&
@@ -300,8 +299,7 @@ class _ApiPaneCard extends StatelessWidget {
                         icon: const Icon(Icons.refresh),
                         onPressed:
                             (controller.isPaneApiBusy(paneIndex) ||
-                                controller.isBroadcasting ||
-                                controller.isApiAutoBatchRunning)
+                                controller.isAnyBatchOrBroadcastRunning)
                             ? null
                             : () => runGuardedUiAction(
                                 context,

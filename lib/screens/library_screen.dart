@@ -706,6 +706,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                 builder: (_) => SynchronizedCompareView(
                                   sessionId: session.id,
                                   controller: ctrl,
+                                  pickDirectoryOverride:
+                                      widget.pickDirectoryOverride,
+                                  safWriterOverride: widget.safWriterOverride,
                                 ),
                               ),
                             );

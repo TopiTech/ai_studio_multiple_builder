@@ -31,11 +31,7 @@ class GenerationSettingsBar extends StatelessWidget {
         final isCustomApiModel = isApi && settings.activeModelPreset == null;
         final isCompact = MediaQuery.sizeOf(context).width < 600;
         final isSyncing = controller.isSyncingWebviewSettings;
-        final enabled =
-            !controller.isBroadcasting &&
-            !controller.isHeadlessAutoBatchRunning &&
-            !controller.isApiAutoBatchRunning &&
-            !isSyncing;
+        final enabled = !controller.isAnyBatchOrBroadcastRunning && !isSyncing;
         final aspectRatio =
             AppSettings.supportedAspectRatios.contains(settings.aspectRatio)
             ? settings.aspectRatio

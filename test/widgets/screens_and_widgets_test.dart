@@ -3910,5 +3910,95 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'LibraryScreen forwards pickDirectoryOverride and safWriterOverride to SynchronizedCompareView',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        late WorkspaceController controller;
+        late Directory exportDir;
+        var pickedCount = 0;
+
+        await tester.runAsync(() async {
+          exportDir = Directory(p.join(tempDir.path, 'library_compare_export'));
+          controller = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await controller.initialize();
+          final session = await repo.createSession(
+            prompt: 'library forward override test',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+            aspectRatio: '1:1',
+          );
+          await repo.saveImageBytes(
+            sessionId: session.id,
+            paneIndex: 0,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+          );
+          await controller.refreshLibrary();
+        });
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: LibraryScreen(
+                controller: controller,
+                pickDirectoryOverride: ({String? dialogTitle}) async {
+                  pickedCount++;
+                  return Uri.directory(exportDir.path);
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('精査比較'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SynchronizedCompareView), findsOneWidget);
+
+        await tester.tap(find.byTooltip('エクスポート'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('バッチ全画像を書き出し (1枚)'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        for (var i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+          if (find.textContaining('書き出しました').evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        await tester.pumpAndSettle();
+
+        expect(pickedCount, 1);
+        late List<FileSystemEntity> files;
+        await tester.runAsync(() async {
+          expect(await exportDir.exists(), isTrue);
+          files = await exportDir.list().toList();
+        });
+        expect(files.where((e) => e.path.endsWith('.png')), hasLength(1));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }

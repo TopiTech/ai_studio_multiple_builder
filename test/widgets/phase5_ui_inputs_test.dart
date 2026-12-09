@@ -395,4 +395,118 @@ void main() {
     expect(controller.settings.account3Label, 'Sub3');
     expect(controller.settings.account4Label, 'Sub4');
   });
+
+  testWidgets(
+      'showPaneOverrideDialog resets resolution and thinking FormFields cleanly across incompatible model switches',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    late Directory tempDir;
+    late LibraryRepository repo;
+    late WorkspaceController controller;
+
+    await tester.runAsync(() async {
+      tempDir = await Directory.systemTemp.createTemp('p5_ui_override_reset_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'repo.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+      final settingsService = SettingsService();
+      await settingsService.save(
+        const AppSettings(
+          defaultMode: WorkspaceMode.api,
+          defaultLayout: PaneLayout.dual,
+          geminiApiKey: 'AIzaTestKey',
+          advancedMode: true,
+        ),
+      );
+      controller = WorkspaceController(
+        settingsService: settingsService,
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(
+          httpClient: MockClient((_) async => http.Response('{}', 200)),
+        ),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+    });
+
+    addTearDown(() async {
+      controller.dispose();
+      await tester.runAsync(() async {
+        await repo.close();
+        await deleteTempDirWithRetry(tempDir);
+      });
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WorkspaceScreen(
+            controller: controller,
+            onOpenSettings: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('api_pane_override_button_0')));
+    await tester.pumpAndSettle();
+
+    // Select Nano Banana 3, then 8K resolution and medium thinking.
+    await tester.tap(find.byKey(const ValueKey('pane_override_model_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nano Banana 3 (推奨)').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('pane_override_resolution_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('8K').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('pane_override_thinking_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('標準').last);
+    await tester.pumpAndSettle();
+
+    // Switch to Nano Banana 2 (Flash Image): 8K & medium are unsupported -> both reset cleanly.
+    await tester.tap(find.byKey(const ValueKey('pane_override_model_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nano Banana 2 (Flash Image)').last);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final resDropdown = tester.widget<DropdownButtonFormField<ImageResolution?>>(
+      find.descendant(
+        of: find.byKey(const ValueKey('pane_override_resolution_dropdown')),
+        matching: find.byType(DropdownButtonFormField<ImageResolution?>),
+      ),
+    );
+    expect(resDropdown.initialValue, isNull);
+
+    // Also switch to Gemini 2.5 Flash Image (thinking unsupported) and pick minimal first? Wait: verify 2.5 Flash locks cleanly.
+    await tester.tap(find.byKey(const ValueKey('pane_override_model_dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gemini 2.5 Flash Image').last);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('このモデルの思考強度は固定です'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await tester.tap(find.text('適用'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+
+    final saved = controller.paneOverrideForPane(0);
+    expect(saved?.modelId, 'gemini-2.5-flash-image');
+    expect(saved?.imageResolution, isNull);
+    expect(saved?.thinkingLevel, isNull);
+  });
 }

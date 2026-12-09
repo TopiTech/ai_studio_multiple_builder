@@ -886,6 +886,17 @@ class LibraryRepository {
         : normalized;
   }
 
+  bool _isInsideProtectedSessionDir(
+    String filePath,
+    Directory rootDir,
+    Set<String> protectedSessionIds,
+  ) {
+    if (protectedSessionIds.isEmpty) return false;
+    final relParts = p.split(p.relative(filePath, from: rootDir.path));
+    return relParts.length >= 2 &&
+        protectedSessionIds.contains(relParts.first);
+  }
+
   Future<LibraryStorageStats> computeStorageStats({
     Set<String> protectedSessionIds = const {},
   }) async {
@@ -935,7 +946,12 @@ class LibraryRepository {
           final key = _canonicalPathKey(entity.path);
           final status = dbPathStatus[key];
           if (status == null) {
-            if (!_inFlightSavePaths.contains(key)) {
+            if (!_inFlightSavePaths.contains(key) &&
+                !_isInsideProtectedSessionDir(
+                  entity.path,
+                  rootDir,
+                  protectedSessionIds,
+                )) {
               orphanFileCount++;
               orphanBytes += size;
             }
@@ -1075,8 +1091,9 @@ class LibraryRepository {
       final file = File(candidate);
       try {
         if (await file.exists()) {
-          freedBytes += await file.length();
+          final size = await file.length();
           await file.delete();
+          freedBytes += size;
         }
       } catch (_) {}
     }
@@ -1126,12 +1143,12 @@ class LibraryRepository {
     )) {
       if (entity is File) {
         final key = _canonicalPathKey(entity.path);
-        if (_inFlightSavePaths.contains(key)) {
-          continue;
-        }
-        final relParts = p.split(p.relative(entity.path, from: rootDir.path));
-        if (relParts.length >= 2 &&
-            protectedSessionIds.contains(relParts.first)) {
+        if (_inFlightSavePaths.contains(key) ||
+            _isInsideProtectedSessionDir(
+              entity.path,
+              rootDir,
+              protectedSessionIds,
+            )) {
           continue;
         }
         if (!validPaths.contains(key)) {
@@ -1263,19 +1280,7 @@ class LibraryRepository {
       pickedOnly: pickedOnly,
       includeMetadataJson: includeMetadataJson,
     );
-    if (plan.entries.isEmpty) return 0;
-
-    final targetDir = Directory(targetDirectoryPath);
-    await targetDir.create(recursive: true);
-
-    for (final entry in plan.entries) {
-      await entry.sourceFile.copy(p.join(targetDir.path, entry.outName));
-    }
-    if (plan.metadataJsonBytes != null) {
-      final metaFile = File(p.join(targetDir.path, plan.metadataFileName));
-      await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
-    }
-    return plan.entries.length;
+    return _writePlanToDirectory(plan, targetDirectoryPath);
   }
 
   Future<int> exportMultipleSessionsImagesToSaf({
@@ -1300,27 +1305,7 @@ class LibraryRepository {
       pickedOnly: pickedOnly,
       includeMetadataJson: includeMetadataJson,
     );
-    if (plan.entries.isEmpty) return 0;
-
-    final writer = safWriter ?? _writeSafFileViaPlatformChannel;
-    for (final entry in plan.entries) {
-      final bytes = await entry.sourceFile.readAsBytes();
-      await writer(
-        treeUri: treeUri,
-        fileName: entry.outName,
-        mimeType: entry.mimeType,
-        bytes: bytes,
-      );
-    }
-    if (plan.metadataJsonBytes != null) {
-      await writer(
-        treeUri: treeUri,
-        fileName: plan.metadataFileName,
-        mimeType: 'application/json',
-        bytes: plan.metadataJsonBytes!,
-      );
-    }
-    return plan.entries.length;
+    return _writePlanToSaf(plan, treeUri, safWriter: safWriter);
   }
 
   static Future<void> _writeSafFileViaPlatformChannel({

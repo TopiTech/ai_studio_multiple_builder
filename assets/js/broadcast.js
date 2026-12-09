@@ -498,6 +498,11 @@ async function aiStudioBroadcast(payload) {
           clearTimeout(window.__aiStudioMultiRetryTimer);
           window.__aiStudioMultiRetryTimer = null;
         }
+        if (window.__aiStudioMultiDebounceTimer) {
+          clearTimeout(window.__aiStudioMultiDebounceTimer);
+          window.__aiStudioMultiDebounceTimer = null;
+        }
+        window.__aiStudioMultiDebouncePending = false;
       } catch (_) {}
     };
 

@@ -183,6 +183,7 @@ class WebViewCoordinator extends ChangeNotifier {
   final List<Future<void>?> _paneRunSettingsQueues = List.filled(4, null);
   int _settingsBatchSeq = 0;
   int _navigationSeq = 0;
+  final List<int> _paneNavigationSeq = List.filled(4, 0);
 
   String? _activeSessionId;
   String? get activeSessionId => _activeSessionId;
@@ -492,6 +493,7 @@ class WebViewCoordinator extends ChangeNotifier {
   Future<void> _runFallbackRunSettingsSync(
     List<int> navigatedPanes, {
     required int navSeq,
+    Map<int, int>? paneNavSeqs,
     int? contentModeSeq,
     int Function()? currentContentModeSeq,
   }) async {
@@ -519,6 +521,10 @@ class WebViewCoordinator extends ChangeNotifier {
 
     final remainingPanes = <int>[];
     for (final paneIndex in navigatedPanes) {
+      if (paneNavSeqs != null &&
+          paneNavSeqs[paneIndex] != _paneNavigationSeq[paneIndex]) {
+        continue;
+      }
       if (_pendingRunSettingsSyncOnLoad[paneIndex] &&
           !_paneStates[paneIndex].isWebLoading &&
           _webControllers[paneIndex] != null) {
@@ -689,13 +695,20 @@ class WebViewCoordinator extends ChangeNotifier {
       }
       return;
     }
-    final navSeq = ++_navigationSeq;
+    final globalNavSeq = _navigationSeq;
+    final paneNavSeq = ++_paneNavigationSeq[paneIndex];
     _markPendingRunSettingsSync(paneIndex);
     try {
       await controller.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
     } catch (_) {}
     if (_isWebViewImageMode) {
-      safeUnawaited(_runFallbackRunSettingsSync([paneIndex], navSeq: navSeq));
+      safeUnawaited(
+        _runFallbackRunSettingsSync(
+          [paneIndex],
+          navSeq: globalNavSeq,
+          paneNavSeqs: {paneIndex: paneNavSeq},
+        ),
+      );
     }
   }
 

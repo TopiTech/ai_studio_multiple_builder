@@ -1051,6 +1051,55 @@ void main() {
         expect(batch.maxCostUsd, 0.25);
       },
     );
+
+    test(
+      'ApiBatchController.requestStop() during prepareBeforeStart aborts before Round 1 without mutating targetCount or maxCostUsd',
+      () async {
+        final batch = ApiBatchController();
+        addTearDown(batch.dispose);
+
+        final prepGate = Completer<void>();
+        var runRoundCalls = 0;
+        String? lastNotice;
+
+        final batchFuture = batch.startAutoBatch(
+          targetCountOverride: 20,
+          maxCostUsdOverride: 5.0,
+          prepareBeforeStart: () => prepGate.future,
+          isBroadcasting: () => false,
+          isApiMode: () => true,
+          selectedTargets: () => [0],
+          validateBeforeStart: () => null,
+          estimateRoundCostUsd: (_) => 0.04,
+          setGlobalNotice: (msg, {notify = true}) {
+            lastNotice = msg;
+          },
+          runRound: (_) async {
+            runRoundCalls++;
+            return (successCount: 1, estimatedCostUsd: 0.04, cancelled: false);
+          },
+        );
+
+        await Future<void>.delayed(Duration.zero);
+        expect(batch.isStarting, isTrue);
+        expect(batch.isRunning, isFalse);
+
+        batch.requestStop(onNotice: (n) => lastNotice = n);
+        expect(batch.stopRequested, isTrue);
+        expect(lastNotice, contains('停止をリクエスト'));
+
+        prepGate.complete();
+        await batchFuture;
+
+        expect(runRoundCalls, 0);
+        expect(batch.isStarting, isFalse);
+        expect(batch.isRunning, isFalse);
+        expect(batch.stopRequested, isFalse);
+        expect(batch.targetCount, 8);
+        expect(batch.maxCostUsd, isNull);
+        expect(lastNotice, contains('停止しました'));
+      },
+    );
   });
 }
 

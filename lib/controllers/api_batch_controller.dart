@@ -39,6 +39,7 @@ class ApiBatchController extends ChangeNotifier {
   int get round => _round;
 
   bool _isStarting = false;
+  bool get isStarting => _isStarting;
   bool _isDisposed = false;
 
   void _safeNotifyListeners() {
@@ -72,7 +73,7 @@ class ApiBatchController extends ChangeNotifier {
   }
 
   void requestStop({void Function(String? notice)? onNotice}) {
-    if (!_isRunning || _stopRequested) return;
+    if ((!_isRunning && !_isStarting) || _stopRequested) return;
     _stopRequested = true;
     onNotice?.call('API 連続生成の停止をリクエストしました...');
     _safeNotifyListeners();
@@ -98,11 +99,24 @@ class ApiBatchController extends ChangeNotifier {
       return;
     }
 
+    _stopRequested = false;
     _isStarting = true;
+    _safeNotifyListeners();
     try {
       if (prepareBeforeStart != null) {
         await prepareBeforeStart();
         if (_isDisposed) return;
+      }
+      if (_stopRequested) {
+        _stopRequested = false;
+        final displayTarget =
+            targetCountOverride?.clamp(minTargetCount, maxTargetCount) ??
+            _targetCount;
+        setGlobalNotice(
+          'API 連続生成を停止しました（0 / $displayTarget 枚, ユーザー操作により停止しました。）。',
+          notify: true,
+        );
+        return;
       }
       if (_isRunning || isBroadcasting()) return;
       if (!isApiMode()) {
@@ -138,6 +152,10 @@ class ApiBatchController extends ChangeNotifier {
       _round = 0;
     } finally {
       _isStarting = false;
+      if (!_isRunning) {
+        _stopRequested = false;
+        _safeNotifyListeners();
+      }
     }
 
     _safeNotifyListeners();

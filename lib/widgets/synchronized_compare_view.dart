@@ -446,13 +446,17 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
         final images = session.images;
         final theme = Theme.of(context);
-        final shortcutHint =
-            _viewMode == CompareViewMode.sideBySide &&
-                _abSubMode == AbCompareSubMode.flicker
-            ? 'ショートカット: [Space長押し/タップ] A/B切替 / [Z] ズーム解除 / [1-2] 採用切替'
-            : (images.length > 4 && _viewMode == CompareViewMode.quad
-                  ? 'ショートカット: [1-4] 表示ページ採用切替 / [[] 前へ / []] 次へ / [Z] ズーム解除 / [S] 同期切替'
-                  : 'ショートカット: [1-4] 採用切替 / [Z] ズーム解除 / [S] 同期切替');
+        final shortcutHint = switch (_viewMode) {
+          CompareViewMode.quad =>
+            images.length > 4
+                ? 'ショートカット: [1-4] 表示ページ採用切替 / [[] 前へ / []] 次へ / [Z] ズーム解除 / [S] 同期切替'
+                : 'ショートカット: [1-4] 採用切替 / [Z] ズーム解除 / [S] 同期切替',
+          CompareViewMode.sideBySide =>
+            _abSubMode == AbCompareSubMode.flicker
+                ? 'ショートカット: [Space長押し/タップ] A/B切替 / [Z] ズーム解除 / [1-2] 採用切替'
+                : 'ショートカット: [1-2] A/B採用切替 / [Z] ズーム解除 / [S] 同期切替',
+          CompareViewMode.single => 'ショートカット: [1] 採用切替 / [Z] ズーム解除',
+        };
 
         return KeyboardListener(
           focusNode: _focusNode,
@@ -491,7 +495,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       final idx = _viewMode == CompareViewMode.single
                           ? _selectedSingleIndex.clamp(0, images.length - 1)
                           : (_viewMode == CompareViewMode.sideBySide
-                                ? (_isFlickerShowingB
+                                ? (_abSubMode == AbCompareSubMode.flicker &&
+                                          _isFlickerShowingB
                                       ? _compareIndexB.clamp(0, images.length - 1)
                                       : _compareIndexA.clamp(0, images.length - 1))
                                 : (_quadPageIndex.clamp(

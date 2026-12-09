@@ -4082,6 +4082,210 @@ void main() {
         expect(loadedUrls.last, contains('gemini-nano-banana-2.1'));
       },
     );
+
+    test(
+      'Unit 3 controller fixes: setLayout blocks single-pane API gen, startApiAutoBatch picks up queued ref updates, cancelSingleApiPane marks cancelled during metadata wait, and clearAllPaneGenerationOverrides syncs all navigated panes',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ws_unit3_');
+        final repo = LibraryRepository(
+          databasePathOverride: p.join(tempDir.path, 'unit3.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        addTearDown(() async {
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+
+        final refFile = File(p.join(tempDir.path, 'queued_ref.png'));
+        await refFile.writeAsBytes(valid1x1Png);
+
+        final paneGates = <int, Completer<void>>{};
+        final sentRefCounts = <int>[];
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => _CapturingMockClient((req) async {
+            final decoded = jsonDecode(req.body) as Map<String, dynamic>;
+            final contents = decoded['contents'] as List<dynamic>;
+            final parts =
+                (contents.first as Map<String, dynamic>)['parts']
+                    as List<dynamic>;
+            final inlineCount = parts
+                .whereType<Map<String, dynamic>>()
+                .where((p) => p.containsKey('inlineData'))
+                .length;
+            sentRefCounts.add(inlineCount);
+            final gate = paneGates[sentRefCounts.length - 1];
+            if (gate != null && !gate.isCompleted) {
+              await gate.future;
+            }
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(service.dispose);
+
+        final slowSettings = SlowSettingsService();
+        final controller = WorkspaceController(
+          settingsService: slowSettings,
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(() {
+          for (final g in paneGates.values) {
+            if (!g.isCompleted) g.complete();
+          }
+          controller.dispose();
+        });
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+        controller.setLayout(PaneLayout.dual);
+        await controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'AIzaUnit3Key'),
+        );
+
+        // 1. Concurrent single-pane regens: setLayout is rejected, and cancelling
+        // pane 1 (even if throwing/cancelled before HTTP) marks pane 1 '中止済み'.
+        paneGates[0] = Completer<void>();
+        paneGates[1] = Completer<void>();
+        final r0 = controller.regenerateSingleApiPane(
+          paneIndex: 0,
+          prompt: 'pane 0',
+        );
+        for (var i = 0; i < 40 && !controller.isPaneApiCancellable(0); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(controller.hasActiveApiGeneration, isTrue);
+
+        controller.setLayout(PaneLayout.single);
+        expect(controller.layout, PaneLayout.dual);
+        expect(controller.lastGlobalNotice, contains('画面レイアウトを変更できません'));
+
+        final r1 = controller.regenerateSingleApiPane(
+          paneIndex: 1,
+          prompt: 'pane 1',
+        );
+        for (var i = 0; i < 40 && !controller.isPaneApiCancellable(1); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        controller.cancelSingleApiPane(1);
+        paneGates[1]!.complete();
+        await r1;
+        expect(controller.paneStates[1].apiError, isNull);
+        expect(controller.paneStates[1].lastStatusMessage, '中止済み');
+
+        paneGates[0]!.complete();
+        await r0;
+
+        // 2. startApiAutoBatch with image-only restored session queued in settings mutation:
+        // validation and Round 1 must see the newly restored reference image.
+        slowSettings.saveGate = Completer<void>();
+        final restoreSession = GenerationSession(
+          id: 'restore_ref_session',
+          prompt: '',
+          referenceImagePaths: [refFile.path],
+          sourceMode: WorkspaceMode.api,
+          modelId: AppSettings.defaultApiModelId,
+          aspectRatio: '1:1',
+          createdAt: DateTime.now(),
+        );
+        controller.setLayout(PaneLayout.single);
+        final restoreFuture = controller.restoreSessionToWorkspace(
+          restoreSession,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        sentRefCounts.clear();
+        paneGates.clear();
+        final batchFuture = controller.startApiAutoBatch(
+          prompt: '',
+          targetCount: 1,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(controller.isApiAutoBatchStarting, isTrue);
+
+        slowSettings.saveGate!.complete();
+        await restoreFuture;
+        await batchFuture;
+        expect(controller.apiAutoBatchGeneratedCount, 1);
+        expect(sentRefCounts.last, 1);
+
+        // 3. clearAllPaneGenerationOverrides on 2 panes with model overrides:
+        // fallback run-settings sync must execute for BOTH pane 0 and pane 1.
+        controller.setMode(WorkspaceMode.webview);
+        await controller.setWebViewContentMode(WebViewContentMode.image);
+        controller.setLayout(PaneLayout.dual);
+        await controller.updateSettings(
+          controller.settings.copyWith(
+            paneGenerationOverrides: const [
+              PaneGenerationOverride(modelId: 'gemini-3-pro-image'),
+              PaneGenerationOverride(modelId: 'gemini-3.1-flash-image'),
+              null,
+              null,
+            ],
+          ),
+        );
+
+        final paneUrls = List.generate(
+          2,
+          (i) => controller.webView.targetUrlForPane(i),
+        );
+        final syncedPanes = <int>[];
+        for (var i = 0; i < 2; i++) {
+          final paneIdx = i;
+          final fakeCtrl = InAppWebViewController.fromPlatform(
+            platform: RecordingPlatformInAppWebViewController(
+              onLoadUrl: (nextUrl) => paneUrls[paneIdx] = nextUrl,
+              onEvaluateJavascript: (_) {},
+              onCallAsyncJavaScript: (body) async {
+                if (body.contains('aiStudioApplyRunSettings')) {
+                  syncedPanes.add(paneIdx);
+                  return CallAsyncJavaScriptResult(
+                    value: jsonEncode({
+                      'results': {
+                        'resolution': {'status': 'applied'},
+                      },
+                    }),
+                    error: null,
+                  );
+                }
+                return null;
+              },
+            ),
+          );
+          controller.registerWebController(paneIdx, fakeCtrl);
+          controller.updateWebPaneLoading(
+            paneIdx,
+            false,
+            url: paneUrls[paneIdx],
+          );
+        }
+
+        await controller.clearAllPaneGenerationOverrides();
+        // Wait for _runFallbackRunSettingsSync (1200ms) for both panes without calling onLoadStop.
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        expect(syncedPanes, containsAll(<int>[0, 1]));
+      },
+    );
   });
 }
 

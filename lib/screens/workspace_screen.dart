@@ -907,10 +907,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
         label: const Text('ヘッドレス'),
         selected: ctrl.headlessMode,
-        onSelected:
-            (ctrl.isBroadcasting ||
-                ctrl.isHeadlessAutoBatchRunning ||
-                ctrl.isApiAutoBatchRunning)
+        onSelected: ctrl.isAnyBatchOrBroadcastRunning
             ? null
             : (value) => runGuardedUiAction(
                 context,
@@ -1011,7 +1008,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final accountCount = accountMode.maxAccountCount;
 
     return PopupMenuButton<String>(
-      enabled: !ctrl.isBroadcasting && !ctrl.isHeadlessAutoBatchRunning,
+      enabled: !ctrl.isAnyBatchOrBroadcastRunning,
       tooltip: includePaneReset ? 'アカウント・画面操作' : 'アカウントログイン・ログアウト管理',
       onSelected: (value) {
         final Future<void> Function() action;
@@ -1091,9 +1088,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         descendantsAreFocusable: false,
         child: IgnorePointer(
           child: OutlinedButton.icon(
-            onPressed: (ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning)
-                ? null
-                : () {},
+            onPressed: ctrl.isAnyBatchOrBroadcastRunning ? null : () {},
             icon: Icon(
               isMultiAccount
                   ? Icons.people_outline
@@ -1478,7 +1473,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final target = ctrl.headlessAutoBatchTargetCount;
     final generated = ctrl.headlessAutoBatchGeneratedCount;
     final round = ctrl.headlessAutoBatchRound;
-    final busyOther = ctrl.isBroadcasting;
+    final busyOther = ctrl.isAnyBatchOrBroadcastRunning;
 
     return Container(
       key: const ValueKey('headless_auto_batch_bar'),
@@ -1640,11 +1635,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   Widget _buildApiContinuousBatchBar(WorkspaceController ctrl) {
     final theme = Theme.of(context);
     final running = ctrl.isApiAutoBatchRunning;
+    final starting = ctrl.isApiAutoBatchStarting;
+    final batchActive = running || starting;
     final target = ctrl.apiAutoBatchTargetCount;
     final generated = ctrl.apiAutoBatchGeneratedCount;
     final spent = ctrl.apiAutoBatchSpentUsd;
     final maxCostUsd = ctrl.apiAutoBatchMaxCostUsd;
-    final busyOther = ctrl.isBroadcasting;
+    final busyOther =
+        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
     final selectedCostLimitCents = maxCostUsd == null
         ? -1
         : (maxCostUsd * 100).round();
@@ -1684,13 +1682,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
               onPressed:
-                  (running || target <= ApiBatchController.minTargetCount)
+                  (batchActive || target <= ApiBatchController.minTargetCount)
                   ? null
                   : () => ctrl.setApiAutoBatchTargetCount(target - 1),
             ),
             PopupMenuButton<int>(
               tooltip: '目標枚数を選択',
-              enabled: !running,
+              enabled: !batchActive,
               initialValue: target,
               onSelected: ctrl.setApiAutoBatchTargetCount,
               itemBuilder: (context) => [
@@ -1742,7 +1740,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
               onPressed:
-                  (running || target >= ApiBatchController.maxTargetCount)
+                  (batchActive || target >= ApiBatchController.maxTargetCount)
                   ? null
                   : () => ctrl.setApiAutoBatchTargetCount(target + 1),
             ),
@@ -1750,7 +1748,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             PopupMenuButton<int>(
               key: const ValueKey('api_batch_cost_limit_button'),
               tooltip: '連続生成のコスト上限を設定',
-              enabled: !running,
+              enabled: !batchActive,
               initialValue: selectedCostLimitCents,
               onSelected: (cents) => ctrl.setApiAutoBatchMaxCostUsd(
                 cents < 0 ? null : cents / 100.0,
@@ -1821,7 +1819,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            if (running) ...[
+            if (batchActive) ...[
               SizedBox(
                 width: 72,
                 child: LinearProgressIndicator(

@@ -221,5 +221,123 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets('Shortcut hints match active compare mode and Side-by-Side download picks image A even after Flicker toggled to B', (tester) async {
+      late GenerationSession session;
+      late WorkspaceController ctrl;
+      final savedFileNames = <String>[];
+
+      await tester.runAsync(() async {
+        session = await repo.createSession(
+          prompt: 'Mode hint and download test',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.api,
+          modelId: AppSettings.defaultApiModelId,
+          aspectRatio: '1:1',
+        );
+        for (var i = 0; i < 2; i++) {
+          await repo.saveImageBytes(
+            sessionId: session.id,
+            paneIndex: i,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+          );
+        }
+        ctrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+          imagePlatformActions: ImagePlatformActions(
+            saveFileLauncher: ({
+              required fileName,
+              required bytes,
+              required mimeType,
+              dialogTitle,
+              initialDirectory,
+            }) async {
+              savedFileNames.add(fileName);
+              return Uri.file(p.join(tempDir.path, fileName));
+            },
+          ),
+        );
+        await ctrl.initialize();
+      });
+      addTearDown(ctrl.dispose);
+
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SynchronizedCompareView(
+            sessionId: session.id,
+            controller: ctrl,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Quad mode hint
+      expect(
+        find.text('ショートカット: [1-4] 採用切替 / [Z] ズーム解除 / [S] 同期切替'),
+        findsOneWidget,
+      );
+
+      // Single mode hint
+      await tester.tap(find.text('単体'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('ショートカット: [1] 採用切替 / [Z] ズーム解除'),
+        findsOneWidget,
+      );
+
+      // Side-by-Side -> Flicker toggled to B -> back to 並列 -> single download must pick pane 1 (A), not pane 2 (B)
+      await tester.tap(find.text('A/B'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('ショートカット: [1-2] A/B採用切替 / [Z] ズーム解除 / [S] 同期切替'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('フリッカー'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('ショートカット: [Space長押し/タップ] A/B切替 / [Z] ズーム解除 / [1-2] 採用切替'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('A/B 切替'));
+      await tester.pumpAndSettle();
+      expect(find.text('表示中: B (画面 2)'), findsOneWidget);
+
+      await tester.tap(find.text('並列'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('エクスポート'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('表示中の1枚をダウンロード'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+        if (savedFileNames.isNotEmpty &&
+            find.textContaining('画像を保存しました').evaluate().isNotEmpty) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+
+      expect(savedFileNames, hasLength(1));
+      expect(savedFileNames.single, contains('_pane1.'));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
   });
 }

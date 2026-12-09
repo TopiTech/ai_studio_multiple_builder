@@ -123,6 +123,7 @@ class AiStudioJsBridge {
       'minDim': selectors.minImageDimension,
       'autoCaptureEnabled': autoCaptureEnabled,
       'requirePostSubmit': requirePostSubmit,
+      'resetPostSubmit': resetPostSubmit,
       'settleMs': 1200,
       'maxIdleWaitMs': 9000,
     });
@@ -131,6 +132,15 @@ class AiStudioJsBridge {
         ? '  window.__aiStudioMultiLastSubmitAt = null;\n'
               '  window.__aiStudioMultiCapturedSinceSubmit = 0;\n'
               '  window.__aiStudioMultiRetryCounts = new Map();\n'
+              '  if (window.__aiStudioMultiRetryTimer) {\n'
+              '    clearTimeout(window.__aiStudioMultiRetryTimer);\n'
+              '    window.__aiStudioMultiRetryTimer = null;\n'
+              '  }\n'
+              '  if (window.__aiStudioMultiDebounceTimer) {\n'
+              '    clearTimeout(window.__aiStudioMultiDebounceTimer);\n'
+              '    window.__aiStudioMultiDebounceTimer = null;\n'
+              '  }\n'
+              '  window.__aiStudioMultiDebouncePending = false;\n'
         : '';
     return '(function() {\n'
         '$template\n'

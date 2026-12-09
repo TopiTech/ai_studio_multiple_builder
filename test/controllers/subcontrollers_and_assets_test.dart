@@ -181,5 +181,59 @@ void main() {
       expect(loaded!.images, hasLength(1));
       expect(library.findSessionById(session.id)?.images, hasLength(1));
     });
+
+    test('LibraryController.loadMoreSessions discards stale results when refreshLibrary runs mid-load', () async {
+      final spyRepo = Unit2AuditRepository(
+        databasePathOverride: p.join(tempDir.path, 'lib_load_more.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'lib_load_more_imgs')),
+      );
+      addTearDown(spyRepo.close);
+
+      final library = LibraryController(repository: spyRepo, pageSize: 1);
+      addTearDown(library.dispose);
+
+      // Create 3 sessions (1 image each) with distinct timestamps so ordering is deterministic.
+      final sessionIds = <String>[];
+      for (var i = 0; i < 3; i++) {
+        final s = await library.createSession(
+          prompt: 'session_$i',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-3',
+          aspectRatio: '1:1',
+        );
+        await library.persistImageBytes(
+          sessionId: s.id,
+          paneIndex: 0,
+          bytes: valid1x1Png,
+          mimeType: 'image/png',
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-3',
+        );
+        sessionIds.add(s.id);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      await library.refreshLibrary();
+      expect(library.sessions, hasLength(1));
+      expect(library.hasMoreSessions, isTrue);
+
+      // Hold the page-2 listSessions query inside loadMoreSessions, then trigger refreshLibrary.
+      final gate = Completer<void>();
+      spyRepo.listSessionsGate = gate;
+      final loadMoreFuture = library.loadMoreSessions();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      spyRepo.listSessionsGate = null;
+      // Delete the 2nd session before refreshing so the refreshed list changes.
+      await library.deleteSession(sessionIds[1]);
+      gate.complete();
+      await loadMoreFuture;
+
+      // Refresh kept only remaining sessions (session 2 and 0); stale loadMore must not append session_1 back.
+      expect(library.sessions.any((s) => s.id == sessionIds[1]), isFalse);
+      expect(library.sessions, hasLength(1));
+      expect(library.isLoadingMore, isFalse);
+    });
   });
 }

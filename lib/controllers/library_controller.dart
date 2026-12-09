@@ -351,6 +351,7 @@ class LibraryController extends ChangeNotifier {
         isRefreshingLibrary) {
       return;
     }
+    final refreshSeq = _libraryRefreshSeq;
     final filterSeq = _libraryFilterSeq;
     final mutationSeq = _libraryMutationSeq;
     final currentOffset = _sessions.length;
@@ -367,7 +368,8 @@ class LibraryController extends ChangeNotifier {
         offset: currentOffset,
       );
       if (_isDisposed) return;
-      if (filterSeq != _libraryFilterSeq ||
+      if (refreshSeq != _libraryRefreshSeq ||
+          filterSeq != _libraryFilterSeq ||
           mutationSeq != _libraryMutationSeq) {
         return;
       }

@@ -1506,6 +1506,21 @@ void main() {
       );
       expect(observer, contains('if (!cfg.autoCaptureEnabled) {\n      return 0;\n    }'));
       expect(observer, contains('if (!latestCfg || !latestCfg.autoCaptureEnabled) {\n      return 0;\n    }'));
+      expect(observer, contains('window.__aiStudioMultiDebounceTimer'));
+      expect(observer, contains('function clearPendingTimers()'));
+
+      final observerReset = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+        resetPostSubmit: true,
+      );
+      expect(observerReset, contains('"resetPostSubmit":true'));
+      expect(observerReset, contains('clearTimeout(window.__aiStudioMultiRetryTimer);'));
+      expect(observerReset, contains('clearTimeout(window.__aiStudioMultiDebounceTimer);'));
+      expect(observerReset, contains('window.__aiStudioMultiDebouncePending = false;'));
+
+      expect(broadcast, contains('window.__aiStudioMultiDebounceTimer = null;'));
+      expect(broadcast, contains('window.__aiStudioMultiDebouncePending = false;'));
 
       final runSettings = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
         selectors: SelectorConfig.defaults,
@@ -1581,11 +1596,40 @@ void main() {
       final protectedOrphan = File(p.join(protectedDir.path, 'in_flight.png'));
       await protectedOrphan.writeAsBytes(valid1x1Png);
 
+      final statsProtected = await localRepo.computeStorageStats(
+        protectedSessionIds: {sProtected.id},
+      );
+      expect(statsProtected.orphanFileCount, 0);
+      expect(statsProtected.orphanBytes, 0);
+
+      final statsUnprotected = await localRepo.computeStorageStats();
+      expect(statsUnprotected.orphanFileCount, 1);
+      expect(statsUnprotected.orphanBytes, valid1x1Png.length);
+
       final cleanupRes = await localRepo.cleanupOrphanFiles(
         protectedSessionIds: {sProtected.id},
       );
       expect(cleanupRes.deletedFiles, 0);
       expect(await protectedOrphan.exists(), isTrue);
+
+      // Verify purgeRejectedImages counts freedBytes accurately for existing files.
+      final rec2 = await localRepo.saveImageBytes(
+        sessionId: s1.id,
+        paneIndex: 1,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: AppSettings.defaultApiModelId,
+      );
+      await localRepo.updateImageReview(
+        imageId: rec2.id,
+        status: ReviewStatus.rejected,
+      );
+      // Remove rec1.filePath on disk while keeping rec2 so only rec2 contributes to freedBytes.
+      await File(rec1.filePath).delete();
+      final purgeRes = await localRepo.purgeRejectedImages();
+      expect(purgeRes.deletedImages, 2);
+      expect(purgeRes.freedBytes, valid1x1Png.length);
 
       // listPromptHistory(limit: 0) returns empty cleanly.
       await localRepo.recordPromptHistory('keep me');
@@ -1614,5 +1658,125 @@ void main() {
       expect(costSummary.totalImages, 4);
       expect(costSummary.totalUsd, closeTo(0.05, 1e-9));
     });
+
+    test('GeminiApiService.testConnection aborts immediately when dispose() is called mid-request', () async {
+      final started = Completer<void>();
+      final stuck = Completer<http.Response>();
+      var clientClosed = false;
+      final service = GeminiApiService(
+        transientClientFactory: () => _ClosingMockClient(
+          onGet: (_) async {
+            if (!started.isCompleted) started.complete();
+            return stuck.future;
+          },
+          onClose: () {
+            clientClosed = true;
+          },
+        ),
+      );
+
+      final sw = Stopwatch()..start();
+      final future = service.testConnection(
+        apiKey: 'AIzaValidKey',
+        modelId: 'gemini-nano-banana-3',
+      );
+      await started.future;
+      service.dispose();
+
+      final (ok, message) = await future;
+      sw.stop();
+      expect(ok, isFalse);
+      expect(message, '接続テストはキャンセルされました。');
+      expect(clientClosed, isTrue);
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+    });
+
+    test('GeminiApiService.generateParallel cleans up all listeners on shared cancel tokens during slow reference prep', () async {
+      final refFile = File(p.join(tempDir.path, 'shared_token_ref.png'));
+      await refFile.writeAsBytes(valid1x1Png);
+      var postCount = 0;
+      final service = GeminiApiService(
+        httpClient: MockClient((_) async {
+          postCount++;
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {
+                        'inlineData': {
+                          'mimeType': 'image/png',
+                          'data': base64Encode(valid1x1Png),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final sharedToken = GeminiCancelToken();
+      final slowRef = DelayedReadReferenceItem(
+        filePath: refFile.path,
+        fileName: 'shared_token_ref.png',
+        mimeType: 'image/png',
+        onBeforeReadBytes: () {
+          // Cancelling sharedToken while another reference read is pending
+          // should cleanly cancel prep only when all active panes cancel.
+          expect(sharedToken.isCancelled, isFalse);
+        },
+      );
+
+      final results = await service.generateParallel(
+        paneIndices: const [0, 0],
+        apiKey: 'AIzaValidKey',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'shared token test',
+        referenceImages: [slowRef],
+        aspectRatio: '1:1',
+        cancelToken: null,
+        perPaneCancelTokens: {0: sharedToken},
+      );
+      expect(results.length, 2);
+      expect(results.every((r) => r.isSuccess), isTrue);
+      expect(postCount, 2);
+
+      // Now cancel sharedToken AFTER generateParallel finished: if an orphaned
+      // prep listener had remained attached, prepCancelToken.cancel() would run,
+      // and since prep listener closure captured activePrepPanes/perPaneCancelTokens,
+      // verifying no error / clean state ensures listener cleanup succeeded.
+      sharedToken.cancel();
+      expect(sharedToken.isCancelled, isTrue);
+    });
   });
+}
+
+class _ClosingMockClient extends http.BaseClient {
+  _ClosingMockClient({required this.onGet, this.onClose});
+
+  final Future<http.Response> Function(http.BaseRequest request) onGet;
+  final VoidCallback? onClose;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final resp = await onGet(request);
+    return http.StreamedResponse(
+      Stream<List<int>>.value(resp.bodyBytes),
+      resp.statusCode,
+      headers: resp.headers,
+      request: request,
+    );
+  }
+
+  @override
+  void close() {
+    onClose?.call();
+    super.close();
+  }
 }

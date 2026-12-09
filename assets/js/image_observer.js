@@ -29,6 +29,22 @@ function aiStudioInstallImageObserver(config) {
     window.__aiStudioMultiDebouncePending = false;
   }
 
+  function clearPendingTimers() {
+    if (window.__aiStudioMultiDebounceTimer) {
+      clearTimeout(window.__aiStudioMultiDebounceTimer);
+      window.__aiStudioMultiDebounceTimer = null;
+    }
+    window.__aiStudioMultiDebouncePending = false;
+    if (window.__aiStudioMultiRetryTimer) {
+      clearTimeout(window.__aiStudioMultiRetryTimer);
+      window.__aiStudioMultiRetryTimer = null;
+    }
+  }
+
+  if (!config || !config.autoCaptureEnabled || config.resetPostSubmit === true) {
+    clearPendingTimers();
+  }
+
   const NON_OUTPUT_SELECTOR = [
     'ms-prompt-input-wrapper',
     'ms-prompt-box',
@@ -731,7 +747,6 @@ function aiStudioInstallImageObserver(config) {
 
   if (!window.__aiStudioMultiObserverInstalled && document.body) {
     window.__aiStudioMultiObserverInstalled = true;
-    let timer = null;
     const isImageRelevantMutation = (mutations) => {
       for (const m of mutations) {
         if (m.type === 'attributes') {
@@ -769,22 +784,16 @@ function aiStudioInstallImageObserver(config) {
     const observer = new MutationObserver((mutations) => {
       const currentCfg = window.__aiStudioMultiConfig;
       if (!currentCfg || !currentCfg.autoCaptureEnabled) {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        window.__aiStudioMultiDebouncePending = false;
-        if (window.__aiStudioMultiRetryTimer) {
-          clearTimeout(window.__aiStudioMultiRetryTimer);
-          window.__aiStudioMultiRetryTimer = null;
-        }
+        clearPendingTimers();
         return;
       }
       if (!isImageRelevantMutation(mutations)) return;
-      if (timer) clearTimeout(timer);
+      if (window.__aiStudioMultiDebounceTimer) {
+        clearTimeout(window.__aiStudioMultiDebounceTimer);
+      }
       window.__aiStudioMultiDebouncePending = true;
-      timer = setTimeout(() => {
-        timer = null;
+      window.__aiStudioMultiDebounceTimer = setTimeout(() => {
+        window.__aiStudioMultiDebounceTimer = null;
         window.__aiStudioMultiDebouncePending = false;
         const latestCfg = window.__aiStudioMultiConfig;
         if (latestCfg && latestCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
