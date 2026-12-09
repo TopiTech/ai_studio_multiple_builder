@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -63,7 +62,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         !HardwareKeyboard.instance.isAltPressed &&
         !HardwareKeyboard.instance.isShiftPressed &&
         !HardwareKeyboard.instance.isMetaPressed) {
-      unawaited(_pasteClipboardImages());
+      safeUnawaited(_pasteClipboardImages());
       return KeyEventResult.ignored;
     }
     final isEnter =
@@ -73,7 +72,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     if (event is KeyDownEvent &&
         !widget.controller.isBroadcasting &&
         !widget.controller.isHeadlessAutoBatchRunning) {
-      unawaited(_send());
+      safeUnawaited(_send());
     }
     return KeyEventResult.handled;
   }

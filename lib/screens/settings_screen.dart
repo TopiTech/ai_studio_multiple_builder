@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -697,7 +695,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           AppSettings.maxBroadcastStaggerIntervalMs,
                         );
                         setState(() => _pendingSliderStaggerMs = rounded);
-                        unawaited(
+                        safeUnawaited(
                           runGuardedUiAction(
                             context,
                             () => ctrl.setBroadcastStagger(intervalMs: rounded),

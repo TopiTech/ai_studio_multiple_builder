@@ -78,7 +78,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
         widget.controller.hasMoreLibrarySessions &&
         !widget.controller.isLoadingMoreLibrarySessions &&
         !widget.controller.isRefreshingLibrary) {
-      unawaited(widget.controller.loadMoreLibrarySessions());
+      safeUnawaited(widget.controller.loadMoreLibrarySessions());
     }
   }
 
@@ -407,9 +407,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             : const Icon(Icons.file_download_outlined),
                         onSelected: (value) {
                           if (value == 'filter_picked') {
-                            unawaited(_exportFilteredResults(pickedOnly: true));
+                            safeUnawaited(
+                              _exportFilteredResults(pickedOnly: true),
+                            );
                           } else if (value == 'filter_all') {
-                            unawaited(
+                            safeUnawaited(
                               _exportFilteredResults(pickedOnly: false),
                             );
                           }

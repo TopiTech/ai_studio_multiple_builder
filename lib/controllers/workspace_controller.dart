@@ -18,6 +18,7 @@ import '../services/library_repository.dart';
 import '../services/settings_service.dart';
 import '../services/webview_profile_manager.dart';
 import '../utils/prompt_variation_utils.dart';
+import '../widgets/ui_helpers.dart';
 import 'api_batch_controller.dart';
 import 'headless_batch_controller.dart';
 import 'library_controller.dart';
@@ -412,7 +413,19 @@ class WorkspaceController extends ChangeNotifier {
     _referenceImages.clear();
     _cleanupUnreferencedTempFiles(tempPathsToDelete);
     if (_ownsProfileManager) {
-      unawaited(_profileManager.dispose());
+      final profileDisposal = _profileManager.dispose();
+      unawaited(
+        profileDisposal.catchError((Object error, StackTrace stackTrace) {
+          FlutterError.reportError(
+            FlutterErrorDetails(
+              exception: error,
+              stack: stackTrace,
+              library: 'ai_studio_multiple_builder',
+              context: ErrorDescription('disposing the WebView environment'),
+            ),
+          );
+        }),
+      );
     }
     super.dispose();
   }
@@ -1407,7 +1420,7 @@ class WorkspaceController extends ChangeNotifier {
       }
 
       if (trimmedPrompt.isNotEmpty) {
-        unawaited(_recordPromptHistorySafe(trimmedPrompt));
+        safeUnawaited(_recordPromptHistorySafe(trimmedPrompt));
       }
       final expandedPanePrompts = PromptVariationUtils.assignPromptsToPanes(
         template: trimmedPrompt,
@@ -1918,7 +1931,7 @@ class WorkspaceController extends ChangeNotifier {
             ? expanded
             : null;
         if (trimmedPrompt.isNotEmpty) {
-          unawaited(_recordPromptHistorySafe(trimmedPrompt));
+          safeUnawaited(_recordPromptHistorySafe(trimmedPrompt));
         }
         final pendingSettings = _settingsMutationQueue;
         _isBroadcasting = true;

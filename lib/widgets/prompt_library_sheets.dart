@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -189,7 +187,7 @@ Future<void> showPromptTemplatesModal(
   required WorkspaceController controller,
   required TextEditingController promptController,
 }) async {
-  unawaited(controller.refreshPromptLibrary());
+  safeUnawaited(controller.refreshPromptLibrary());
   var selectedCategory = '';
   var searchQuery = '';
 
@@ -476,7 +474,7 @@ Future<void> showPromptHistoryModal(
   required WorkspaceController controller,
   required TextEditingController promptController,
 }) async {
-  unawaited(controller.refreshPromptLibrary());
+  safeUnawaited(controller.refreshPromptLibrary());
   final formatter = DateFormat('MM/dd HH:mm');
 
   await showModalBottomSheet<void>(

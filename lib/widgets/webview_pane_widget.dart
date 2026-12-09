@@ -147,7 +147,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     ctrl.paneOverrideForPane(widget.paneIndex) != null;
 
                 void openHome() {
-                  unawaited(
+                  safeUnawaited(
                     runGuardedUiAction(
                       context,
                       () => ctrl.openUrlInPane(
@@ -160,7 +160,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 }
 
                 void capture() {
-                  unawaited(
+                  safeUnawaited(
                     runGuardedUiAction(
                       context,
                       () async {
@@ -172,7 +172,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 }
 
                 void reload() {
-                  unawaited(
+                  safeUnawaited(
                     runGuardedUiAction(
                       context,
                       () => ctrl.reloadPane(widget.paneIndex),
@@ -201,7 +201,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         message: '$accountLabel（クリックでアカウントを切替）',
                         child: InkWell(
                           borderRadius: BorderRadius.circular(6),
-                          onTap: () => unawaited(
+                          onTap: () => safeUnawaited(
                             runGuardedUiAction(
                               context,
                               () => ctrl.togglePaneAccount(widget.paneIndex),
@@ -534,7 +534,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 if (!_isActiveController(webController)) {
                   return;
                 }
-                unawaited(
+                safeUnawaited(
                   widget.controller.onWebPaneLoadCompleted(widget.paneIndex),
                 );
               },

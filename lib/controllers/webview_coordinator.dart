@@ -9,6 +9,7 @@ import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../services/ai_studio_js_bridge.dart';
 import '../services/webview_profile_manager.dart';
+import '../widgets/ui_helpers.dart';
 import 'headless_batch_controller.dart';
 import 'library_controller.dart';
 
@@ -577,7 +578,7 @@ class WebViewCoordinator extends ChangeNotifier {
         contentModeSeq == currentContentModeSeq() &&
         navSeq == _navigationSeq &&
         _isWebViewImageMode) {
-      unawaited(
+      safeUnawaited(
         Future.wait(
           sameUrlPanes.map(
             (paneIndex) => applyRunSettingsToPane(paneIndex, silent: true),
@@ -586,7 +587,7 @@ class WebViewCoordinator extends ChangeNotifier {
       );
     }
     if (navigatedPanes.isNotEmpty) {
-      unawaited(
+      safeUnawaited(
         _runFallbackRunSettingsSync(
           navigatedPanes,
           navSeq: navSeq,
@@ -642,7 +643,7 @@ class WebViewCoordinator extends ChangeNotifier {
       } catch (_) {}
     }
     if (navigatedPanes.isNotEmpty) {
-      unawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
+      safeUnawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
     }
   }
 
@@ -670,7 +671,7 @@ class WebViewCoordinator extends ChangeNotifier {
       await controller.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
     } catch (_) {}
     if (_isWebViewImageMode) {
-      unawaited(_runFallbackRunSettingsSync([paneIndex], navSeq: navSeq));
+      safeUnawaited(_runFallbackRunSettingsSync([paneIndex], navSeq: navSeq));
     }
   }
 

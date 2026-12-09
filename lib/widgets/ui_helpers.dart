@@ -1,4 +1,27 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+
+/// Like [unawaited], but a failure in a fire-and-forget UI future is reported
+/// through [FlutterError.reportError] instead of surfacing as an unhandled
+/// async error (and is never silently swallowed).
+void safeUnawaited(Future<void> future) {
+  unawaited(
+    future.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'ai_studio_multiple_builder',
+            context: ErrorDescription('in a fire-and-forget UI action'),
+          ),
+        );
+      },
+    ),
+  );
+}
 
 /// Computes a safe, finite `childAspectRatio` for responsive grids.
 double computeResponsiveGridAspectRatio({

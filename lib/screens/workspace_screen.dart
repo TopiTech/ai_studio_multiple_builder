@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -139,7 +137,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             event.logicalKey == LogicalKeyboardKey.keyV &&
             FocusManager.instance.primaryFocus?.debugLabel !=
                 'master_prompt_input') {
-          unawaited(
+          safeUnawaited(
             runGuardedUiAction(
               context,
               () => ctrl.pasteReferenceImagesFromClipboard(),

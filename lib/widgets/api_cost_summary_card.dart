@@ -1,8 +1,7 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
+import 'ui_helpers.dart';
 
 /// Displays today / this month / total estimated Gemini API usage cost
 /// recorded in SQLite, with a confirmation-guarded reset action.
@@ -30,7 +29,7 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
   void initState() {
     super.initState();
     if (widget.autoLoad) {
-      unawaited(_refreshSummary());
+      safeUnawaited(_refreshSummary());
     }
   }
 

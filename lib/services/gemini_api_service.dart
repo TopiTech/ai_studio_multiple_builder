@@ -857,6 +857,9 @@ class GeminiApiService {
 
     final normalizedModelId = AppSettings.normalizeModelId(modelId);
     final uploadedFilesOwnedHere = <String>[];
+    // In parallel mode the caller uploads once, so this pane must not delete
+    // files that later panes still reference.
+    final canCleanupUploadsHere = preEncodedReferenceParts == null;
 
     try {
       final String encodedBody;
@@ -1274,7 +1277,7 @@ class GeminiApiService {
         errorMessage: '通信エラー: $e',
       );
     } finally {
-      if (uploadedFilesOwnedHere.isNotEmpty) {
+      if (canCleanupUploadsHere && uploadedFilesOwnedHere.isNotEmpty) {
         await _cleanupUploadedFiles(uploadedFilesOwnedHere, apiKey: apiKey);
       }
     }

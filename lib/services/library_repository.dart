@@ -135,6 +135,7 @@ class LibraryRepository {
     try {
       return await future;
     } finally {
+      // close() may already have cleared the in-flight entry.
       if (identical(_openingDb, future)) {
         _openingDb = null;
       }

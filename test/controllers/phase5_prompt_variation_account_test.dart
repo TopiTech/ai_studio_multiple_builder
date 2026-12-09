@@ -207,6 +207,23 @@ void main() {
         isFalse,
       );
 
+      // Cross-product expansion is capped so a large template cannot explode
+      // into thousands of pane prompts, and the cap is exact.
+      final capped = PromptVariationUtils.expand(
+        '{a|b|c|d} {w|x|y|z} {1|2|3}',
+        maxCombinations: 5,
+      );
+      expect(capped, hasLength(5));
+      expect(capped.toSet(), hasLength(5));
+      expect(
+        PromptVariationUtils.expand('{a|b} {c|d}', maxCombinations: 2),
+        ['a c', 'a d'],
+      );
+      expect(
+        PromptVariationUtils.expand('{a|b}', maxCombinations: 0),
+        hasLength(1),
+      );
+
       final mapped = PromptVariationUtils.assignPromptsToPanes(
         template: 'style {anime|oil}',
         targets: const [0, 1, 2, 3],

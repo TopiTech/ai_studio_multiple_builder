@@ -99,9 +99,9 @@ class WebViewProfileManager {
 
     late final Future<WebViewEnvironment?> future;
     future = _createAndRegisterEnvironment(normalized).whenComplete(() {
+      // dispose() may already have cleared the in-flight entry.
       if (identical(_inFlight[normalized], future)) {
-        final removed = _inFlight.remove(normalized);
-        assert(removed != null || _isDisposed);
+        _inFlight.remove(normalized);
       }
     });
     _inFlight[normalized] = future;

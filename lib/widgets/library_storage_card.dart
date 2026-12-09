@@ -1,8 +1,7 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
+import 'ui_helpers.dart';
 
 class LibraryStorageCard extends StatefulWidget {
   const LibraryStorageCard({
@@ -28,7 +27,7 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
   void initState() {
     super.initState();
     if (widget.autoLoad) {
-      unawaited(_refreshStats());
+      safeUnawaited(_refreshStats());
     }
   }
 
