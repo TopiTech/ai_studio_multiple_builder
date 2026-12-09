@@ -519,6 +519,7 @@ try {
       });
       window.__aiStudioMultiBaselineSrcs = srcs;
       window.__aiStudioMultiLastSubmitAt = Date.now();
+      window.__aiStudioMultiCapturedSinceSubmit = 0;
       if (window.__aiStudioMultiRetryTimer) {
         clearTimeout(window.__aiStudioMultiRetryTimer);
         window.__aiStudioMultiRetryTimer = null;
@@ -705,7 +706,7 @@ return JSON.stringify(report);
     return '''
 (function() {
   window.__aiStudioMultiConfig = $configJson;
-${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (!window.__aiStudioMultiCaptured) {
+${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n  window.__aiStudioMultiCapturedSinceSubmit = 0;\n' : ''}  if (!window.__aiStudioMultiCaptured) {
     window.__aiStudioMultiCaptured = new Set();
   }
   if (!window.__aiStudioMultiInFlight) {
@@ -714,8 +715,20 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
   if (!window.__aiStudioMultiPendingLoads) {
     window.__aiStudioMultiPendingLoads = new WeakSet();
   }
+  if (!window.__aiStudioMultiPendingLoadSet) {
+    window.__aiStudioMultiPendingLoadSet = new Set();
+  }
   if (!window.__aiStudioMultiBaselineSrcs) {
     window.__aiStudioMultiBaselineSrcs = new Set();
+  }
+  if (typeof window.__aiStudioMultiScanInProgress !== 'number') {
+    window.__aiStudioMultiScanInProgress = 0;
+  }
+  if (typeof window.__aiStudioMultiCapturedSinceSubmit !== 'number') {
+    window.__aiStudioMultiCapturedSinceSubmit = 0;
+  }
+  if (typeof window.__aiStudioMultiDebouncePending !== 'boolean') {
+    window.__aiStudioMultiDebouncePending = false;
   }
 
   const NON_OUTPUT_SELECTOR = [
@@ -764,6 +777,8 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
   const STOP_BUTTON_SELECTOR = [
     'button[aria-label*="Stop" i]',
     'button[aria-label*="停止"]',
+    'button[aria-label*="Cancel" i]',
+    'button[aria-label*="キャンセル"]',
     'ms-stop-button',
     'button.stop-button'
   ].join(',');
@@ -771,7 +786,11 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
   const BUSY_SELECTOR = [
     'ms-progress-spinner',
     'mat-progress-spinner',
-    '[role="progressbar"]'
+    'mat-progress-bar',
+    '[role="progressbar"]',
+    '[aria-busy="true"]',
+    '.loading-indicator',
+    'ms-loading-indicator'
   ].join(',');
 
   function isVisible(el) {
@@ -827,25 +846,29 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
         img.addEventListener('error', finish, { once: true });
         tid = setTimeout(finish, 350);
       });
-      if (!img.complete && !window.__aiStudioMultiPendingLoads.has(img)) {
-        window.__aiStudioMultiPendingLoads.add(img);
-        const cleanupPending = () => {
-          img.removeEventListener('load', onPendingLoad);
-          img.removeEventListener('error', onPendingError);
-          window.__aiStudioMultiPendingLoads.delete(img);
-        };
-        const onPendingLoad = () => {
-          cleanupPending();
-          const currentCfg = window.__aiStudioMultiConfig;
-          if (currentCfg && currentCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
-            window.__aiStudioMultiAutoScan();
-          }
-        };
-        const onPendingError = () => {
-          cleanupPending();
-        };
-        img.addEventListener('load', onPendingLoad, { once: true });
-        img.addEventListener('error', onPendingError, { once: true });
+      if (!img.complete) {
+        if (!window.__aiStudioMultiPendingLoads.has(img)) {
+          window.__aiStudioMultiPendingLoads.add(img);
+          window.__aiStudioMultiPendingLoadSet.add(img);
+          const cleanupPending = () => {
+            img.removeEventListener('load', onPendingLoad);
+            img.removeEventListener('error', onPendingError);
+            window.__aiStudioMultiPendingLoads.delete(img);
+            window.__aiStudioMultiPendingLoadSet.delete(img);
+          };
+          const onPendingLoad = () => {
+            cleanupPending();
+            const currentCfg = window.__aiStudioMultiConfig;
+            if (currentCfg && currentCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
+              window.__aiStudioMultiAutoScan();
+            }
+          };
+          const onPendingError = () => {
+            cleanupPending();
+          };
+          img.addEventListener('load', onPendingLoad, { once: true });
+          img.addEventListener('error', onPendingError, { once: true });
+        }
         return null;
       }
     }
@@ -989,15 +1012,35 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
       for (const node of stops) {
         if (isVisible(node)) return true;
       }
-    } catch (_) {}
-    const scope = findTargetTurn();
-    if (!scope) return false;
-    try {
-      const busy = scope.querySelectorAll(BUSY_SELECTOR);
-      for (const node of busy) {
-        if (isVisible(node)) return true;
+      const runButtons = document.querySelectorAll('ms-run-button button, run-button button');
+      for (const btn of runButtons) {
+        if (!isVisible(btn)) continue;
+        const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+        const txt = (btn.innerText || btn.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (aria.includes('stop') || aria.includes('cancel') || aria.includes('停止') || aria.includes('キャンセル')) {
+          return true;
+        }
+        if (txt === 'stop' || txt === 'cancel' || txt === '停止' || txt === 'キャンセル' || txt === 'stop_circle') {
+          return true;
+        }
       }
     } catch (_) {}
+    const busyContainers = [];
+    const scope = findTargetTurn();
+    if (scope) busyContainers.push(scope);
+    try {
+      document.querySelectorAll('ms-run-button, run-button, ms-prompt-input-wrapper, ms-prompt-box').forEach((el) => {
+        if (el) busyContainers.push(el);
+      });
+    } catch (_) {}
+    for (const container of busyContainers) {
+      try {
+        const busy = container.querySelectorAll(BUSY_SELECTOR);
+        for (const node of busy) {
+          if (isVisible(node)) return true;
+        }
+      } catch (_) {}
+    }
     return false;
   }
 
@@ -1114,6 +1157,7 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
 
   async function captureImages(images, sourceLabel) {
     let sent = 0;
+    let retryNeeded = false;
     const cfg = window.__aiStudioMultiConfig || {};
     const candidates = [];
     const candidateKeys = new Set();
@@ -1135,7 +1179,12 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
       window.__aiStudioMultiInFlight.add(srcKey);
       try {
         const data = await extractImageAsBase64(img, cfg.minDim);
-        if (!data) continue;
+        if (!data) {
+          if (!img.complete || (img.naturalWidth || 0) === 0) {
+            retryNeeded = true;
+          }
+          continue;
+        }
         const finalKey = srcKey + '|' + data.width + 'x' + data.height;
         if (window.__aiStudioMultiCaptured.has(finalKey)) continue;
         if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
@@ -1150,12 +1199,21 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
           });
           if (res && res.ok === true) {
             rememberCapturedKey(finalKey);
+            if (sourceLabel === 'auto') {
+              window.__aiStudioMultiCapturedSinceSubmit =
+                (window.__aiStudioMultiCapturedSinceSubmit || 0) + 1;
+            }
             sent++;
+          } else if (sourceLabel === 'auto') {
+            retryNeeded = true;
           }
         }
       } finally {
         window.__aiStudioMultiInFlight.delete(srcKey);
       }
+    }
+    if (sourceLabel === 'auto' && retryNeeded) {
+      scheduleAutoScanRetry();
     }
     return sent;
   }
@@ -1189,7 +1247,7 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
       return 0;
     }
     if (finals.length === 0) {
-      if (isGeneratingNow()) {
+      if (isGeneratingNow() || collectAutoCandidates().some((img) => !isAlreadyCaptured(img))) {
         scheduleAutoScanRetry();
       }
       return 0;
@@ -1198,11 +1256,18 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
   }
 
   function enqueueScan(forceAll) {
+    window.__aiStudioMultiScanInProgress = (window.__aiStudioMultiScanInProgress || 0) + 1;
     const prev = window.__aiStudioMultiScanQueue || Promise.resolve(0);
     const next = prev
       .catch(() => 0)
       .then(() => scanAndReportInternal(forceAll))
-      .catch(() => 0);
+      .catch(() => 0)
+      .finally(() => {
+        window.__aiStudioMultiScanInProgress = Math.max(
+          0,
+          (window.__aiStudioMultiScanInProgress || 1) - 1
+        );
+      });
     window.__aiStudioMultiScanQueue = next;
     return next;
   }
@@ -1223,6 +1288,49 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
 
   window.__aiStudioMultiManualScan = () => enqueueScan(true);
   window.__aiStudioMultiAutoScan = () => enqueueScan(false);
+  window.__aiStudioMultiGetCaptureStatus = () => {
+    const pendingLoads = window.__aiStudioMultiPendingLoadSet;
+    if (pendingLoads) {
+      for (const img of Array.from(pendingLoads)) {
+        if (!img || !img.isConnected || img.complete) {
+          pendingLoads.delete(img);
+        }
+      }
+    }
+    const cfg = window.__aiStudioMultiConfig || {};
+    const postSubmitReady = !cfg.requirePostSubmit || Boolean(window.__aiStudioMultiLastSubmitAt);
+    const candidates = postSubmitReady ? collectAutoCandidates() : [];
+    const uncaptured = candidates.filter((img) => {
+      if (!img || !img.src) return false;
+      if (isAlreadyCaptured(img)) return false;
+      if (img.complete) {
+        const w = img.naturalWidth || 0;
+        const h = img.naturalHeight || 0;
+        if (w < (cfg.minDim || 0) || h < (cfg.minDim || 0)) return false;
+      }
+      return true;
+    });
+    const loadingCandidates = uncaptured.filter((img) => !img.complete);
+    const inFlightCount = window.__aiStudioMultiInFlight ? window.__aiStudioMultiInFlight.size : 0;
+    const scanActive = (window.__aiStudioMultiScanInProgress || 0) > 0;
+    const debouncePending = Boolean(window.__aiStudioMultiDebouncePending);
+    const retryPending = Boolean(window.__aiStudioMultiRetryTimer);
+    const pendingLoadSize = pendingLoads ? pendingLoads.size : 0;
+    const isCapturing =
+      scanActive ||
+      inFlightCount > 0 ||
+      debouncePending ||
+      retryPending ||
+      pendingLoadSize > 0 ||
+      loadingCandidates.length > 0;
+    return {
+      isGenerating: isGeneratingNow(),
+      isCapturing,
+      uncapturedCount: uncaptured.length,
+      inFlightCount,
+      capturedSinceSubmit: window.__aiStudioMultiCapturedSinceSubmit || 0
+    };
+  };
 
   if (!window.__aiStudioMultiObserverInstalled && document.body) {
     window.__aiStudioMultiObserverInstalled = true;
@@ -1268,6 +1376,7 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
           clearTimeout(timer);
           timer = null;
         }
+        window.__aiStudioMultiDebouncePending = false;
         if (window.__aiStudioMultiRetryTimer) {
           clearTimeout(window.__aiStudioMultiRetryTimer);
           window.__aiStudioMultiRetryTimer = null;
@@ -1276,8 +1385,10 @@ ${resetPostSubmit ? '  window.__aiStudioMultiLastSubmitAt = null;\n' : ''}  if (
       }
       if (!isImageRelevantMutation(mutations)) return;
       if (timer) clearTimeout(timer);
+      window.__aiStudioMultiDebouncePending = true;
       timer = setTimeout(() => {
         timer = null;
+        window.__aiStudioMultiDebouncePending = false;
         const latestCfg = window.__aiStudioMultiConfig;
         if (latestCfg && latestCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
           window.__aiStudioMultiAutoScan();
@@ -1903,13 +2014,19 @@ function isVisible(el) {
 const stopSelectors = [
   'button[aria-label*="Stop" i]',
   'button[aria-label*="停止"]',
+  'button[aria-label*="Cancel" i]',
+  'button[aria-label*="キャンセル"]',
   'ms-stop-button',
   'button.stop-button'
 ];
 const busySelector = [
   'ms-progress-spinner',
   'mat-progress-spinner',
-  '[role="progressbar"]'
+  'mat-progress-bar',
+  '[role="progressbar"]',
+  '[aria-busy="true"]',
+  '.loading-indicator',
+  'ms-loading-indicator'
 ].join(',');
 function isUserTurn(turn) {
   if (!turn) return false;
@@ -1955,10 +2072,35 @@ for (const s of stopSelectors) {
   if (isGenerating) break;
 }
 if (!isGenerating) {
+  try {
+    const runButtons = document.querySelectorAll('ms-run-button button, run-button button');
+    for (const btn of runButtons) {
+      if (!isVisible(btn)) continue;
+      const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+      const txt = (btn.innerText || btn.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (aria.includes('stop') || aria.includes('cancel') || aria.includes('停止') || aria.includes('キャンセル')) {
+        isGenerating = true;
+        break;
+      }
+      if (txt === 'stop' || txt === 'cancel' || txt === '停止' || txt === 'キャンセル' || txt === 'stop_circle') {
+        isGenerating = true;
+        break;
+      }
+    }
+  } catch (_) {}
+}
+if (!isGenerating) {
+  const busyContainers = [];
   const scope = findTargetTurn();
-  if (scope) {
+  if (scope) busyContainers.push(scope);
+  try {
+    document.querySelectorAll('ms-run-button, run-button, ms-prompt-input-wrapper, ms-prompt-box').forEach((el) => {
+      if (el) busyContainers.push(el);
+    });
+  } catch (_) {}
+  for (const container of busyContainers) {
     try {
-      const busy = scope.querySelectorAll(busySelector);
+      const busy = container.querySelectorAll(busySelector);
       for (const node of busy) {
         if (isVisible(node)) {
           isGenerating = true;
@@ -1966,6 +2108,7 @@ if (!isGenerating) {
         }
       }
     } catch (_) {}
+    if (isGenerating) break;
   }
 }
 
@@ -2043,8 +2186,29 @@ for (const s of (cfg.generatedImageSelectors || [])) {
   } catch (_) {}
 }
 
+let isCapturing = false;
+let uncapturedCount = 0;
+let inFlightCount = 0;
+let capturedSinceSubmit = 0;
+try {
+  if (typeof window.__aiStudioMultiGetCaptureStatus === 'function') {
+    const cap = window.__aiStudioMultiGetCaptureStatus();
+    if (cap) {
+      if (cap.isGenerating) isGenerating = true;
+      isCapturing = Boolean(cap.isCapturing);
+      uncapturedCount = Number(cap.uncapturedCount) || 0;
+      inFlightCount = Number(cap.inFlightCount) || 0;
+      capturedSinceSubmit = Number(cap.capturedSinceSubmit) || 0;
+    }
+  }
+} catch (_) {}
+
 return JSON.stringify({
   isGenerating,
+  isCapturing,
+  uncapturedCount,
+  inFlightCount,
+  capturedSinceSubmit,
   rateLimited,
   errorText,
   imageCount: imgs.size

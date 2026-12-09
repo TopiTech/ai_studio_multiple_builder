@@ -266,8 +266,15 @@ class WorkspaceController extends ChangeNotifier {
   int _headlessAutoBatchRunSeq = 0;
   final Set<int> _headlessRoundCapturedPanes = {};
   final Set<int> _headlessRoundActivePanes = {};
+  final Map<int, int> _headlessInFlightSaveCounts = {};
   Completer<void>? _headlessCaptureWakeup;
   final Set<void Function()> _headlessBatchCancelWaiters = {};
+
+  bool _hasInFlightHeadlessSaveForPane(int paneIndex) =>
+      (_headlessInFlightSaveCounts[paneIndex] ?? 0) > 0;
+
+  bool get _hasAnyInFlightHeadlessSave =>
+      _headlessInFlightSaveCounts.values.any((count) => count > 0);
 
   bool _isSyncingWebviewSettings = false;
   bool get isSyncingWebviewSettings => _isSyncingWebviewSettings;
@@ -360,6 +367,7 @@ class WorkspaceController extends ChangeNotifier {
     _headlessAutoBatchStopRequested = true;
     _isHeadlessAutoBatchRunning = false;
     _headlessRoundActivePanes.clear();
+    _headlessInFlightSaveCounts.clear();
     _wakeHeadlessBatchWaiters();
     for (final timer in _activeTimers.toList()) {
       timer.cancel();
@@ -1768,6 +1776,8 @@ class WorkspaceController extends ChangeNotifier {
     final captureEpoch = _webviewSessionEpoch;
     final captureBatchRunSeq =
         _isHeadlessAutoBatchRunning ? _headlessAutoBatchRunSeq : null;
+    final captureBatchRound =
+        captureBatchRunSeq != null ? _headlessAutoBatchRound : null;
 
     const maxRawLength = ((_maxCapturedImageBytes * 4) ~/ 3) + 1024 * 1024;
     if (base64Data.length > maxRawLength) {
@@ -1786,6 +1796,15 @@ class WorkspaceController extends ChangeNotifier {
       );
       _safeNotifyListeners();
       return false;
+    }
+
+    final trackInFlightHeadlessSave =
+        captureBatchRunSeq != null &&
+        captureBatchRound != null &&
+        captureBatchRound > 0;
+    if (trackInFlightHeadlessSave) {
+      _headlessInFlightSaveCounts[paneIndex] =
+          (_headlessInFlightSaveCounts[paneIndex] ?? 0) + 1;
     }
 
     try {
@@ -1843,9 +1862,11 @@ class WorkspaceController extends ChangeNotifier {
           captureBatchRunSeq == _headlessAutoBatchRunSeq) {
         _headlessAutoBatchGeneratedCount++;
         // A single response can contain several final images. Only mark the
-        // pane complete after the last capture so the round does not reset the
-        // page (and lose the remaining captures) between them.
+        // pane complete after the last capture in the same round so the round
+        // does not reset the page (and lose remaining captures) between them
+        // or let a late save mark a later round's pane as done.
         if (remainingInBatch <= 0 &&
+            captureBatchRound == _headlessAutoBatchRound &&
             _headlessRoundActivePanes.contains(paneIndex)) {
           _headlessRoundCapturedPanes.add(paneIndex);
         }
@@ -1872,6 +1893,21 @@ class WorkspaceController extends ChangeNotifier {
       );
       _safeNotifyListeners();
       return false;
+    } finally {
+      if (trackInFlightHeadlessSave &&
+          captureBatchRunSeq == _headlessAutoBatchRunSeq &&
+          captureBatchRound == _headlessAutoBatchRound) {
+        final nextCount = (_headlessInFlightSaveCounts[paneIndex] ?? 1) - 1;
+        if (nextCount <= 0) {
+          _headlessInFlightSaveCounts.remove(paneIndex);
+        } else {
+          _headlessInFlightSaveCounts[paneIndex] = nextCount;
+        }
+        final wakeup = _headlessCaptureWakeup;
+        if (wakeup != null && !wakeup.isCompleted) {
+          wakeup.complete();
+        }
+      }
     }
   }
 
@@ -2180,14 +2216,19 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> _triggerPaneManualScanQuietly(int paneIndex) async {
+  Future<void> _triggerPaneAutoScanQuietly(
+    int paneIndex, {
+    bool installObserver = false,
+  }) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
     final controller = _webControllers[paneIndex];
     if (controller == null) return;
     try {
-      await installObserverOnPane(paneIndex, forceConfigUpdate: true);
-      if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
-        return;
+      if (installObserver) {
+        await installObserverOnPane(paneIndex, forceConfigUpdate: true);
+        if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
+          return;
+        }
       }
       // ヘッドレス自動生成では最終画像のみを対象にした自動スキャンを使う
       await controller
@@ -2227,7 +2268,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!ok) return;
 
     // Wait briefly if any pane is still loading, then re-apply run settings.
-    final waitDeadline = DateTime.now().add(const Duration(seconds: 15));
+    final waitDeadline = DateTime.now().add(const Duration(seconds: 30));
     while (!_isDisposed &&
         !_headlessAutoBatchStopRequested &&
         runSeq == _headlessAutoBatchRunSeq &&
@@ -2319,6 +2360,7 @@ class WorkspaceController extends ChangeNotifier {
     _headlessAutoBatchRound = 0;
     _headlessRoundCapturedPanes.clear();
     _headlessRoundActivePanes.clear();
+    _headlessInFlightSaveCounts.clear();
     _lastGlobalNotice =
         'ヘッドレス自動生成を準備しています（目標: $resolvedTarget 枚）...';
     _safeNotifyListeners();
@@ -2494,6 +2536,7 @@ class WorkspaceController extends ChangeNotifier {
         final countBeforeRound = _headlessAutoBatchGeneratedCount;
         _headlessRoundCapturedPanes.clear();
         _headlessRoundActivePanes.clear();
+        _headlessInFlightSaveCounts.clear();
         final submittedPanes = <int>[];
         var roundRateLimited = false;
         // Pane-independent and potentially large (embedded reference images).
@@ -2632,17 +2675,21 @@ class WorkspaceController extends ChangeNotifier {
         final roundDeadline = DateTime.now().add(
           Duration(milliseconds: safeRoundTimeoutMs),
         );
+        final sawActivity = <int>{};
+        final idleSince = <int, DateTime>{};
         final idleChecks = <int, int>{};
-        final manualScanTriggered = <int>{};
+        final observerTriggeredInRound = <int>{};
+        final lastAutoScanAt = <int, DateTime>{};
 
         while (!_isDisposed &&
             !_headlessAutoBatchStopRequested &&
             runSeq == _headlessAutoBatchRunSeq &&
-            _headlessAutoBatchGeneratedCount < resolvedTarget &&
+            (_headlessAutoBatchGeneratedCount < resolvedTarget ||
+                _hasAnyInFlightHeadlessSave) &&
             DateTime.now().isBefore(roundDeadline)) {
-          final allCaptured = submittedPanes.every(
-            _headlessRoundCapturedPanes.contains,
-          );
+          final allCaptured =
+              !_hasAnyInFlightHeadlessSave &&
+              submittedPanes.every(_headlessRoundCapturedPanes.contains);
           if (allCaptured) break;
 
           await _waitForHeadlessCaptureOrPoll(
@@ -2653,49 +2700,146 @@ class WorkspaceController extends ChangeNotifier {
           if (_isDisposed ||
               _headlessAutoBatchStopRequested ||
               runSeq != _headlessAutoBatchRunSeq ||
-              _headlessAutoBatchGeneratedCount >= resolvedTarget) {
+              (_headlessAutoBatchGeneratedCount >= resolvedTarget &&
+                  !_hasAnyInFlightHeadlessSave)) {
             break;
           }
 
           final pendingPanes = submittedPanes
-              .where((p) => !_headlessRoundCapturedPanes.contains(p))
+              .where(
+                (p) =>
+                    !_headlessRoundCapturedPanes.contains(p) ||
+                    _hasInFlightHeadlessSaveForPane(p),
+              )
               .toList();
-          if (pendingPanes.isEmpty) break;
+          if (pendingPanes.isEmpty && !_hasAnyInFlightHeadlessSave) break;
+          if (pendingPanes.isEmpty) continue;
 
-          var allPendingIdle = true;
-          for (final paneIndex in pendingPanes) {
-            final status = await _inspectPaneGenerationStatus(paneIndex);
-            if (_isDisposed ||
-                _headlessAutoBatchStopRequested ||
-                runSeq != _headlessAutoBatchRunSeq) {
-              break;
-            }
-            if (status == null) {
-              allPendingIdle = false;
+          final statuses = await Future.wait(
+            pendingPanes.map(_inspectPaneGenerationStatus),
+          );
+          if (_isDisposed ||
+              _headlessAutoBatchStopRequested ||
+              runSeq != _headlessAutoBatchRunSeq) {
+            break;
+          }
+
+          var allPendingDone = !_hasAnyInFlightHeadlessSave;
+          for (var i = 0; i < pendingPanes.length; i++) {
+            final paneIndex = pendingPanes[i];
+            if (_headlessRoundCapturedPanes.contains(paneIndex) &&
+                !_hasInFlightHeadlessSaveForPane(paneIndex)) {
               continue;
             }
-            if (status['rateLimited'] == true) {
+            if (_hasInFlightHeadlessSaveForPane(paneIndex)) {
+              sawActivity.add(paneIndex);
+              idleSince.remove(paneIndex);
+              idleChecks[paneIndex] = 0;
+              allPendingDone = false;
+              continue;
+            }
+
+            final status = statuses[i];
+            if (status == null) {
+              idleSince.remove(paneIndex);
+              allPendingDone = false;
+              continue;
+            }
+
+            final rateLimited = status['rateLimited'] == true;
+            final rawErrorText = status['errorText']?.toString().trim() ?? '';
+            final hasError = rawErrorText.isNotEmpty;
+            if (rateLimited) {
               roundRateLimited = true;
               _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
                 lastStatusMessage: 'レート制限検知',
               );
-              _safeNotifyListeners();
+            }
+
+            final isGenerating = status['isGenerating'] == true;
+            final isCapturing = status['isCapturing'] == true;
+            final inFlightCount =
+                (status['inFlightCount'] as num?)?.toInt() ?? 0;
+            final uncapturedCount =
+                (status['uncapturedCount'] as num?)?.toInt() ?? 0;
+
+            if (isGenerating ||
+                isCapturing ||
+                inFlightCount > 0 ||
+                uncapturedCount > 0) {
+              sawActivity.add(paneIndex);
+              idleSince.remove(paneIndex);
+              idleChecks[paneIndex] = 0;
+              allPendingDone = false;
+              if (!isGenerating &&
+                  !isCapturing &&
+                  inFlightCount == 0 &&
+                  uncapturedCount > 0) {
+                final now = DateTime.now();
+                final prevTrigger = lastAutoScanAt[paneIndex];
+                if (prevTrigger == null ||
+                    now.difference(prevTrigger).inMilliseconds >=
+                        max(safePollIntervalMs, 1000)) {
+                  lastAutoScanAt[paneIndex] = now;
+                  final needInstall = !observerTriggeredInRound.contains(
+                    paneIndex,
+                  );
+                  observerTriggeredInRound.add(paneIndex);
+                  await _triggerPaneAutoScanQuietly(
+                    paneIndex,
+                    installObserver: needInstall,
+                  );
+                }
+              }
               continue;
             }
-            final isGenerating = status['isGenerating'] == true;
-            if (isGenerating) {
-              idleChecks[paneIndex] = 0;
-              allPendingIdle = false;
-            } else {
+
+            if (rateLimited || hasError) {
+              final now = DateTime.now();
+              final firstIdleAt = idleSince.putIfAbsent(paneIndex, () => now);
               final nextIdle = (idleChecks[paneIndex] ?? 0) + 1;
               idleChecks[paneIndex] = nextIdle;
-              if (nextIdle == 1 && !manualScanTriggered.contains(paneIndex)) {
-                manualScanTriggered.add(paneIndex);
-                await _triggerPaneManualScanQuietly(paneIndex);
-                allPendingIdle = false;
-              } else if (nextIdle < 2) {
-                allPendingIdle = false;
+              if (!rateLimited && hasError) {
+                _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+                  lastStatusMessage: 'エラー検知: $rawErrorText',
+                );
               }
+              final requiredErrorIdleMs = min(safePollIntervalMs * 2, 3000);
+              if (nextIdle < 2 ||
+                  now.difference(firstIdleAt).inMilliseconds <
+                      requiredErrorIdleMs) {
+                allPendingDone = false;
+              }
+              continue;
+            }
+
+            // Neither generating nor capturing, and no uncaptured output yet.
+            // Use wall-clock idle duration so capture wakeups from other panes
+            // cannot exhaust idleChecks in milliseconds.
+            final now = DateTime.now();
+            final firstIdleAt = idleSince.putIfAbsent(paneIndex, () => now);
+            final nextIdle = (idleChecks[paneIndex] ?? 0) + 1;
+            idleChecks[paneIndex] = nextIdle;
+
+            final prevTrigger = lastAutoScanAt[paneIndex];
+            if (nextIdle == 1 ||
+                prevTrigger == null ||
+                now.difference(prevTrigger).inMilliseconds >=
+                    max(safePollIntervalMs, 1500)) {
+              lastAutoScanAt[paneIndex] = now;
+              final needInstall = !observerTriggeredInRound.contains(paneIndex);
+              observerTriggeredInRound.add(paneIndex);
+              await _triggerPaneAutoScanQuietly(
+                paneIndex,
+                installObserver: needInstall,
+              );
+            }
+
+            final requiredIdleCount = sawActivity.contains(paneIndex) ? 4 : 6;
+            final requiredIdleMs = safePollIntervalMs * requiredIdleCount;
+            if (nextIdle < requiredIdleCount ||
+                now.difference(firstIdleAt).inMilliseconds < requiredIdleMs) {
+              allPendingDone = false;
             }
           }
 
@@ -2703,22 +2847,24 @@ class WorkspaceController extends ChangeNotifier {
               'ヘッドレス自動生成 実行中: $_headlessAutoBatchGeneratedCount / $resolvedTarget 枚（周回 $roundNumber）';
           _safeNotifyListeners();
 
-          if (allPendingIdle) {
-            // 生成終了直後の最終画像回収が完了するまで少し待ってから周回を終える
-            final captureGraceDeadline = DateTime.now().add(
-              const Duration(seconds: 8),
-            );
-            while (!_isDisposed &&
-                !_headlessAutoBatchStopRequested &&
-                runSeq == _headlessAutoBatchRunSeq &&
-                _headlessAutoBatchGeneratedCount < resolvedTarget &&
-                DateTime.now().isBefore(captureGraceDeadline)) {
-              if (submittedPanes.every(_headlessRoundCapturedPanes.contains)) {
-                break;
-              }
-              await _waitForHeadlessCaptureOrPoll(400, runSeq: runSeq);
-            }
+          if (allPendingDone && !_hasAnyInFlightHeadlessSave) {
             break;
+          }
+        }
+
+        if (_hasAnyInFlightHeadlessSave &&
+            !_isDisposed &&
+            !_headlessAutoBatchStopRequested &&
+            runSeq == _headlessAutoBatchRunSeq) {
+          final saveFlushDeadline = DateTime.now().add(
+            const Duration(seconds: 15),
+          );
+          while (!_isDisposed &&
+              !_headlessAutoBatchStopRequested &&
+              runSeq == _headlessAutoBatchRunSeq &&
+              _hasAnyInFlightHeadlessSave &&
+              DateTime.now().isBefore(saveFlushDeadline)) {
+            await _waitForHeadlessCaptureOrPoll(200, runSeq: runSeq);
           }
         }
 
@@ -2754,6 +2900,7 @@ class WorkspaceController extends ChangeNotifier {
         _headlessAutoBatchStopRequested = false;
         _headlessRoundCapturedPanes.clear();
         _headlessRoundActivePanes.clear();
+        _headlessInFlightSaveCounts.clear();
         _wakeHeadlessBatchWaiters();
         if (!_isDisposed) {
           if (!preserveCustomNotice) {
