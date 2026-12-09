@@ -11,7 +11,10 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
+  # 6.2.0 安定版が未公開であり、現行安定版 (6.1.5) は AGP 9 / Flutter 3.47+ 以降の Android ビルドおよび
+  # Windows WebView2 マルチプロファイル (CookieManager の WebViewEnvironment 分離) に未対応のため beta.3 を維持。
   flutter_inappwebview: ^6.2.0-beta.3
+  flutter_secure_storage: ^11.2.0
   http: ^1.2.2
   file_picker: ^13.4.1
   path_provider: ^2.1.5

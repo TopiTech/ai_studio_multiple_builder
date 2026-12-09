@@ -1,0 +1,108 @@
+import 'package:ai_studio_multiple_builder/models/app_settings.dart';
+import 'package:ai_studio_multiple_builder/services/settings_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FailingWriteSecureStorage implements SecureStorage {
+  @override
+  Future<String?> read({required String key}) async => null;
+
+  @override
+  Future<void> write({required String key, required String? value}) async {
+    throw StateError('Simulated secure storage write failure');
+  }
+
+  @override
+  Future<void> delete({required String key}) async {}
+}
+
+void main() {
+  group('Phase 1: SecureStorage API key persistence & migration', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    test('saves and clears geminiApiKey in SecureStorage without plaintext SharedPreferences', () async {
+      final secure = InMemorySecureStorage();
+      final service = SettingsService(secureStorage: secure);
+
+      await service.save(
+        const AppSettings(geminiApiKey: 'AIzaSecureKey123'),
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.get('gemini_api_key'), isNull);
+      expect(secure.values['gemini_api_key'], 'AIzaSecureKey123');
+
+      final loaded = await service.load();
+      expect(loaded.geminiApiKey, 'AIzaSecureKey123');
+
+      await service.save(const AppSettings(geminiApiKey: ''));
+      expect(secure.values.containsKey('gemini_api_key'), isFalse);
+      final cleared = await service.load();
+      expect(cleared.geminiApiKey, isEmpty);
+    });
+
+    test('automatically migrates legacy SharedPreferences gemini_api_key to SecureStorage', () async {
+      SharedPreferences.setMockInitialValues({
+        'gemini_api_key': 'AIzaLegacyPlaintextKey',
+      });
+      final secure = InMemorySecureStorage();
+      final service = SettingsService(secureStorage: secure);
+
+      final loaded = await service.load();
+      expect(loaded.geminiApiKey, 'AIzaLegacyPlaintextKey');
+      expect(secure.values['gemini_api_key'], 'AIzaLegacyPlaintextKey');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey('gemini_api_key'), isFalse);
+
+      // Subsequent load continues reading from SecureStorage.
+      final reloaded = await SettingsService(secureStorage: secure).load();
+      expect(reloaded.geminiApiKey, 'AIzaLegacyPlaintextKey');
+    });
+
+    test('prefers existing SecureStorage key and purges residual plaintext key', () async {
+      SharedPreferences.setMockInitialValues({
+        'gemini_api_key': 'AIzaStalePlaintextKey',
+      });
+      final secure = InMemorySecureStorage({
+        'gemini_api_key': 'AIzaCurrentSecureKey',
+      });
+      final service = SettingsService(secureStorage: secure);
+
+      final loaded = await service.load();
+      expect(loaded.geminiApiKey, 'AIzaCurrentSecureKey');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey('gemini_api_key'), isFalse);
+    });
+
+    test('preserves legacy key in SharedPreferences when migration write fails', () async {
+      SharedPreferences.setMockInitialValues({
+        'gemini_api_key': 'AIzaKeepSafeOnError',
+      });
+      final service = SettingsService(
+        secureStorage: _FailingWriteSecureStorage(),
+      );
+
+      final loaded = await service.load();
+      expect(loaded.geminiApiKey, 'AIzaKeepSafeOnError');
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('gemini_api_key'), 'AIzaKeepSafeOnError');
+    });
+
+    test('UserAgentPreset exposes shared chromeSpoofVersion constant', () {
+      expect(UserAgentPreset.chromeSpoofVersion, isNotEmpty);
+      expect(
+        UserAgentPreset.desktopChrome.resolve(''),
+        contains('Chrome/${UserAgentPreset.chromeSpoofVersion}'),
+      );
+      expect(
+        UserAgentPreset.androidChrome.resolve(''),
+        contains('Chrome/${UserAgentPreset.chromeSpoofVersion}'),
+      );
+    });
+  });
+}

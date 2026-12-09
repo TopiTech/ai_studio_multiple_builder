@@ -1,11 +1,69 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_settings.dart';
 
+abstract interface class SecureStorage {
+  Future<String?> read({required String key});
+  Future<void> write({required String key, required String? value});
+  Future<void> delete({required String key});
+}
+
+class FlutterSecureStorageAdapter implements SecureStorage {
+  const FlutterSecureStorageAdapter({
+    this.storage = const FlutterSecureStorage(),
+  });
+
+  final FlutterSecureStorage storage;
+
+  @override
+  Future<String?> read({required String key}) => storage.read(key: key);
+
+  @override
+  Future<void> write({required String key, required String? value}) =>
+      storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete({required String key}) => storage.delete(key: key);
+}
+
+class InMemorySecureStorage implements SecureStorage {
+  InMemorySecureStorage([Map<String, String>? initialValues])
+    : _store = Map<String, String>.from(initialValues ?? const {});
+
+  final Map<String, String> _store;
+
+  Map<String, String> get values => Map<String, String>.unmodifiable(_store);
+
+  @override
+  Future<String?> read({required String key}) async => _store[key];
+
+  @override
+  Future<void> write({required String key, required String? value}) async {
+    if (value == null) {
+      _store.remove(key);
+    } else {
+      _store[key] = value;
+    }
+  }
+
+  @override
+  Future<void> delete({required String key}) async {
+    _store.remove(key);
+  }
+}
+
 class SettingsService {
+  SettingsService({SecureStorage? secureStorage})
+    : _secureStorage =
+          secureStorage ??
+          ((!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST'))
+              ? InMemorySecureStorage()
+              : const FlutterSecureStorageAdapter());
+
   static const _kDefaultMode = 'default_mode';
   static const _kDefaultWebViewContentMode = 'default_webview_content_mode';
   static const _kDefaultLayout = 'default_layout';
@@ -29,6 +87,8 @@ class SettingsService {
   static const _kImageResolution = 'image_resolution';
   static const _kThinkingLevel = 'thinking_level';
   static const _kHeadlessMode = 'headless_mode';
+
+  final SecureStorage _secureStorage;
 
   List<int> _parsePaneAssignments(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
@@ -56,8 +116,37 @@ class SettingsService {
     return value is int ? value : null;
   }
 
+  Future<String> _loadAndMigrateApiKey(SharedPreferences prefs) async {
+    String? secureApiKey;
+    try {
+      secureApiKey = await _secureStorage.read(key: _kGeminiApiKey);
+    } catch (e) {
+      debugPrint('SettingsService: failed to read secure API key: $e');
+    }
+
+    final legacyApiKey = _safeGetString(prefs, _kGeminiApiKey);
+    if ((secureApiKey == null || secureApiKey.isEmpty) &&
+        legacyApiKey != null &&
+        legacyApiKey.isNotEmpty) {
+      try {
+        await _secureStorage.write(key: _kGeminiApiKey, value: legacyApiKey);
+        await prefs.remove(_kGeminiApiKey);
+      } catch (e) {
+        debugPrint('SettingsService: failed to migrate API key: $e');
+      }
+      return legacyApiKey;
+    }
+
+    if (prefs.containsKey(_kGeminiApiKey)) {
+      await prefs.remove(_kGeminiApiKey);
+    }
+    return secureApiKey ?? '';
+  }
+
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
+    final geminiApiKey = await _loadAndMigrateApiKey(prefs);
+
     SelectorConfig selectorConfig = SelectorConfig.defaults;
     final rawJson = _safeGetString(prefs, _kSelectorJson);
     if (rawJson != null && rawJson.trim().isNotEmpty) {
@@ -105,7 +194,7 @@ class SettingsService {
       aiStudioImageUrl: AppSettings.normalizeAiStudioImageUrl(
         _safeGetString(prefs, _kAiStudioImageUrl),
       ),
-      geminiApiKey: _safeGetString(prefs, _kGeminiApiKey) ?? '',
+      geminiApiKey: geminiApiKey,
       apiModelId: safeModelId,
       customApiModelId: safeCustomModelId,
       aspectRatio: AppSettings.normalizeAspectRatio(
@@ -157,6 +246,22 @@ class SettingsService {
         AppSettings.isValidModelId(normalizedCustomModelId)
         ? normalizedCustomModelId
         : '';
+
+    if (settings.geminiApiKey.isEmpty) {
+      await _secureStorage.delete(key: _kGeminiApiKey);
+    } else {
+      await _secureStorage.write(
+        key: _kGeminiApiKey,
+        value: settings.geminiApiKey,
+      );
+    }
+    if (prefs.containsKey(_kGeminiApiKey)) {
+      final removed = await prefs.remove(_kGeminiApiKey);
+      if (!removed) {
+        throw StateError('旧平文 API キーの削除に失敗しました。');
+      }
+    }
+
     final writeResults = await Future.wait([
       prefs.setString(_kDefaultMode, settings.defaultMode.name),
       prefs.setString(
@@ -172,7 +277,6 @@ class SettingsService {
         _kAiStudioImageUrl,
         AppSettings.normalizeAiStudioImageUrl(settings.aiStudioImageUrl),
       ),
-      prefs.setString(_kGeminiApiKey, settings.geminiApiKey),
       prefs.setString(_kApiModelId, safeModelId),
       prefs.setString(_kCustomApiModelId, safeCustomModelId),
       prefs.setString(

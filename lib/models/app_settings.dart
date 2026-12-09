@@ -86,15 +86,17 @@ enum UserAgentPreset {
   const UserAgentPreset(this.label);
   final String label;
 
+  static const String chromeSpoofVersion = '143.0.0.0';
+
   String? resolve(String customUserAgent) {
     return switch (this) {
       UserAgentPreset.systemDefault => null,
       UserAgentPreset.desktopChrome =>
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+            '(KHTML, like Gecko) Chrome/$chromeSpoofVersion Safari/537.36',
       UserAgentPreset.androidChrome =>
         'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36',
+            '(KHTML, like Gecko) Chrome/$chromeSpoofVersion Mobile Safari/537.36',
       UserAgentPreset.custom => AppSettings.isValidCustomUserAgent(
         customUserAgent,
       )
