@@ -867,10 +867,14 @@ void main() {
       await refFile.writeAsBytes(valid1x1Png);
 
       final apiGate = Completer<void>();
+      final firstHttpStarted = Completer<void>();
       var httpCalls = 0;
       final pngB64 = base64Encode(valid1x1Png);
       final gatedClient = MockClient((request) async {
         httpCalls++;
+        if (!firstHttpStarted.isCompleted) {
+          firstHttpStarted.complete();
+        }
         await apiGate.future;
         return http.Response(
           jsonEncode({
@@ -920,11 +924,12 @@ void main() {
         paneIndex: 0,
         prompt: 'Single pane duplicate',
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await firstHttpStarted.future.timeout(const Duration(seconds: 5));
       expect(httpCalls, 1);
 
       apiGate.complete();
       await Future.wait([first, second]);
+      expect(httpCalls, 1);
       expect(controller.sessions.length, 1);
 
       // Missing reference file clears isApiGenerating and does not leave a 0-image latestSession.
