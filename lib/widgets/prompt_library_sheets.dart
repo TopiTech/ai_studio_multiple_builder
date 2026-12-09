@@ -209,6 +209,10 @@ Future<void> showPromptTemplatesModal(
                   .toSet()
                   .toList()
                 ..sort();
+              if (selectedCategory.isNotEmpty &&
+                  !categories.contains(selectedCategory)) {
+                selectedCategory = '';
+              }
               final q = searchQuery.trim().toLowerCase();
               final filtered = templates.where((t) {
                 if (selectedCategory.isNotEmpty &&

@@ -1498,5 +1498,121 @@ void main() {
       expect(controllerB.headlessAutoBatchGeneratedCount, 0);
       expect(controllerB.lastGlobalNotice, contains('画面をリセットせず'));
     });
+
+    test('HeadlessBatchController blocks concurrent restart while cleanup restores observers and notifies promptly', () async {
+      final batch = HeadlessBatchController();
+      addTearDown(batch.dispose);
+
+      final observerRestoreGate = Completer<void>();
+      var installObserverCalls = 0;
+      var runCount = 0;
+      var runningStatesObserved = <bool>[];
+      batch.addListener(() {
+        runningStatesObserved.add(batch.isRunning);
+      });
+
+      final fakeCtrl = InAppWebViewController.fromPlatform(
+        platform: RecordingPlatformInAppWebViewController(
+          onLoadUrl: (_) {},
+          onEvaluateJavascript: (_) {},
+          onCallAsyncJavaScript: (body) async {
+            runCount++;
+            // Simulate capture callback succeeding right during broadcast.
+            final token = batch.snapshotCaptureBatchToken();
+            batch.recordCapturedImage(
+              paneIndex: 0,
+              captureRunSeq: token.$1,
+              captureRound: token.$2,
+              remainingInBatch: 0,
+            );
+            return CallAsyncJavaScriptResult(
+              value: jsonEncode({
+                'filesInjected': 0,
+                'promptInjected': true,
+                'submitted': true,
+                'submitMethod': 'button.click',
+                'rateLimited': false,
+                'error': null,
+              }),
+            );
+          },
+        ),
+      );
+
+      final adapter = HeadlessBatchWebViewAdapter(
+        controllerForPane: (paneIndex) => paneIndex == 0 ? fakeCtrl : null,
+        isPaneWebLoading: (_) => false,
+        setPaneStatusMessage: (_, __, {notify = true}) {},
+        checkPaneOriginRejection: (_, __) async => null,
+        installObserverOnPane: (
+          paneIndex, {
+          bool forceConfigUpdate = false,
+          bool resetPostSubmit = false,
+        }) async {
+          installObserverCalls++;
+          // Trigger waiting restore gate on final observer restore (installObserverCalls == 2).
+          if (installObserverCalls == 2) {
+            await observerRestoreGate.future;
+          }
+        },
+        applyRunSettingsForBatch: (_) async => true,
+        inspectPaneGenerationStatus: (_) async => null,
+        triggerPaneAutoScanQuietly: (_, {bool installObserver = true}) async {},
+        parseJsReport: (raw) =>
+            raw is String ? jsonDecode(raw) as Map<String, dynamic> : null,
+        prepareBatchSession: ({
+          required prompt,
+          required referenceImagePaths,
+          required aspectRatio,
+        }) {},
+        computeBroadcastDelays: ({
+          required targets,
+          required staggerEnabled,
+          required intervalMs,
+        }) => {for (final t in targets) t: 0},
+        computeWebviewExtraSubmitDelays: ({
+          required targets,
+          required accountForPane,
+        }) => {for (final t in targets) t: 0},
+        accountIndexForPane: (_) => 0,
+      );
+
+      Future<void> launchBatch() => batch.startAutoBatch(
+            prompt: 'cleanup race check',
+            targetCount: 1,
+            pollIntervalMs: 10,
+            roundTimeoutMs: 1000,
+            postResetDelayMs: 10,
+            isBroadcasting: () => false,
+            isHeadlessActive: () => true,
+            isWebViewImageMode: () => true,
+            activeAiStudioUrl: () => AppSettings.defaultAiStudioImageUrl,
+            currentSettings: () => const AppSettings(headlessMode: true),
+            currentReferenceImages: () => const [],
+            selectedVisiblePaneIndices: () => const [0],
+            pendingSettingsMutation: () => null,
+            setGlobalNotice: (_, {notify = true}) {},
+            refreshLibrary: () async {},
+            webAdapter: adapter,
+          );
+
+      final firstRun = launchBatch();
+      for (var i = 0; i < 40 && installObserverCalls < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(installObserverCalls, 2);
+      // Prompt listener update has already observed isRunning -> false before observerRestoreGate completes.
+      expect(batch.isRunning, isFalse);
+      expect(batch.isCleaningUp, isTrue);
+      expect(runningStatesObserved, containsAllInOrder([true, false]));
+
+      // Re-entering startAutoBatch while isCleaningUp is true must be blocked.
+      await launchBatch();
+      expect(runCount, 1);
+
+      observerRestoreGate.complete();
+      await firstRun;
+      expect(batch.isCleaningUp, isFalse);
+    });
   });
 }

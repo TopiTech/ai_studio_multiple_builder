@@ -130,6 +130,7 @@ class AiStudioJsBridge {
     final resetLines = resetPostSubmit
         ? '  window.__aiStudioMultiLastSubmitAt = null;\n'
               '  window.__aiStudioMultiCapturedSinceSubmit = 0;\n'
+              '  window.__aiStudioMultiRetryCounts = new Map();\n'
         : '';
     return '(function() {\n'
         '$template\n'

@@ -60,8 +60,9 @@ class _ApiAdvancedParamsDialogState extends State<_ApiAdvancedParamsDialog> {
         ),
       );
       if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop();
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      messenger?.showSnackBar(
         const SnackBar(content: Text('Gemini API 詳細パラメータを更新しました。')),
       );
     } catch (e) {

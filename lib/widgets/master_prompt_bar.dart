@@ -62,7 +62,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         !HardwareKeyboard.instance.isAltPressed &&
         !HardwareKeyboard.instance.isShiftPressed &&
         !HardwareKeyboard.instance.isMetaPressed) {
-      safeUnawaited(_pasteClipboardImages());
+      if (!widget.controller.isAnyBatchOrBroadcastRunning) {
+        safeUnawaited(_pasteClipboardImages());
+      }
       return KeyEventResult.ignored;
     }
     final isEnter =
@@ -175,10 +177,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final isApi = ctrl.mode == WorkspaceMode.api;
     final isAdvanced = ctrl.isAdvancedMode;
     final isCompact = MediaQuery.sizeOf(context).width < 600;
-    final isBusy =
-        ctrl.isBroadcasting ||
-        ctrl.isHeadlessAutoBatchRunning ||
-        ctrl.isApiAutoBatchRunning;
+    final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
     final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
     final costEstimate = isApi ? ctrl.estimatePendingApiCost() : null;
     final hasCustomApiParams =
@@ -211,6 +210,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
 
     return DropTarget(
       onDragEntered: (_) {
+        if (isBusy) return;
         if (!_isDraggingFiles && mounted) {
           setState(() => _isDraggingFiles = true);
         }
@@ -224,6 +224,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         if (_isDraggingFiles && mounted) {
           setState(() => _isDraggingFiles = false);
         }
+        if (isBusy) return;
         _handleAttachPaths(
           details.files.map((f) => f.path),
           sourceLabel: 'ドロップされた',
@@ -370,7 +371,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       if (index == ctrl.referenceImages.length) {
                         return Center(
                           child: TextButton.icon(
-                            onPressed: ctrl.clearReferenceImages,
+                            onPressed: isBusy ? null : ctrl.clearReferenceImages,
                             icon: const Icon(Icons.delete_sweep, size: 18),
                             label: const Text('全解除'),
                           ),
@@ -408,10 +409,14 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                               top: -6,
                               right: -6,
                               child: InkWell(
-                                onTap: () => ctrl.removeReferenceImageAt(index),
+                                onTap: isBusy
+                                    ? null
+                                    : () => ctrl.removeReferenceImageAt(index),
                                 child: CircleAvatar(
                                   radius: 10,
-                                  backgroundColor: theme.colorScheme.error,
+                                  backgroundColor: isBusy
+                                      ? theme.colorScheme.outline
+                                      : theme.colorScheme.error,
                                   child: Icon(
                                     Icons.close,
                                     size: 12,
@@ -727,7 +732,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         ? const BoxConstraints.tightFor(width: 34, height: 34)
                         : null,
                     padding: isCompact ? EdgeInsets.zero : null,
-                    onPressed: _isPickingImages ? null : _pickReferenceImages,
+                    onPressed: (_isPickingImages || isBusy)
+                        ? null
+                        : _pickReferenceImages,
                     icon: Badge(
                       isLabelVisible: ctrl.referenceImages.isNotEmpty,
                       label: Text('${ctrl.referenceImages.length}'),

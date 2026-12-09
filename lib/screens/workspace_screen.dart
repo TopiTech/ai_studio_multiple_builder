@@ -135,6 +135,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             !HardwareKeyboard.instance.isShiftPressed &&
             !HardwareKeyboard.instance.isMetaPressed &&
             event.logicalKey == LogicalKeyboardKey.keyV &&
+            !ctrl.isAnyBatchOrBroadcastRunning &&
             (ModalRoute.of(context)?.isCurrent ?? true) &&
             FocusManager.instance.primaryFocus?.debugLabel !=
                 'master_prompt_input') {

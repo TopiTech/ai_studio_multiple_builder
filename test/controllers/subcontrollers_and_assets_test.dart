@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
@@ -134,6 +135,51 @@ void main() {
       expect(libraryTicks, greaterThanOrEqualTo(1));
       expect(headlessTicks, 1);
       expect(webViewTicks, 1);
+    });
+
+    test('LibraryController.loadSessionById retries past stale cache when a concurrent mutation commits during DB read', () async {
+      final spyRepo = Unit2AuditRepository(
+        databasePathOverride: p.join(tempDir.path, 'lib_retry.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'lib_retry_imgs')),
+      );
+      addTearDown(spyRepo.close);
+
+      final library = LibraryController(repository: spyRepo);
+      addTearDown(library.dispose);
+
+      // Seed session with 0 images into both DB and LibraryController's in-memory cache.
+      final session = await library.createSession(
+        prompt: 'stale cache race',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+      );
+      expect(library.findSessionById(session.id)?.images, isEmpty);
+
+      // Intercept first getSessionById so a concurrent persistImageBytes bumps _libraryMutationSeq mid-flight.
+      final gate = Completer<void>();
+      spyRepo.getSessionByIdGate = gate;
+
+      final loadFuture = library.loadSessionById(session.id);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      // Commit an image while loadSessionById is waiting inside attempt 0, bumping _libraryMutationSeq.
+      await library.persistImageBytes(
+        sessionId: session.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+      spyRepo.getSessionByIdGate = null;
+      gate.complete();
+
+      final loaded = await loadFuture;
+      expect(loaded, isNotNull);
+      expect(loaded!.images, hasLength(1));
+      expect(library.findSessionById(session.id)?.images, hasLength(1));
     });
   });
 }

@@ -491,6 +491,9 @@ async function aiStudioBroadcast(payload) {
         window.__aiStudioMultiBaselineSrcs = srcs;
         window.__aiStudioMultiLastSubmitAt = Date.now();
         window.__aiStudioMultiCapturedSinceSubmit = 0;
+        if (window.__aiStudioMultiRetryCounts instanceof Map) {
+          window.__aiStudioMultiRetryCounts.clear();
+        }
         if (window.__aiStudioMultiRetryTimer) {
           clearTimeout(window.__aiStudioMultiRetryTimer);
           window.__aiStudioMultiRetryTimer = null;

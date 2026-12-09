@@ -821,5 +821,67 @@ void main() {
       });
       expect(hist.usedAt.millisecondsSinceEpoch, 1700000000003);
     });
+
+    test('AppSettings validates model query params in aiStudioImageUrlForModel and imageModelIdFromUrl', () {
+      const base = 'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-2.1';
+      expect(
+        AppSettings.aiStudioImageUrlForModel(base, 'models/gemini-3-pro-image'),
+        'https://aistudio.google.com/prompts/new_chat?model=gemini-3-pro-image',
+      );
+      expect(
+        AppSettings.aiStudioImageUrlForModel(base, '../evil'),
+        base,
+      );
+      expect(
+        AppSettings.aiStudioImageUrlForModel(base, 'bad model'),
+        base,
+      );
+      expect(
+        AppSettings.aiStudioImageUrlForModel('https://aistudio.google.com/prompts/new_chat', '..'),
+        'https://aistudio.google.com/prompts/new_chat',
+      );
+
+      expect(
+        AppSettings.imageModelIdFromUrl('https://aistudio.google.com/prompts/new_chat?model=models/gemini-3-pro-image'),
+        'gemini-3-pro-image',
+      );
+      expect(
+        AppSettings.imageModelIdFromUrl('https://aistudio.google.com/prompts/new_chat?model=..'),
+        isNull,
+      );
+      expect(
+        AppSettings.imageModelIdFromUrl('https://aistudio.google.com/prompts/new_chat?model=bad/path'),
+        isNull,
+      );
+    });
+
+    test('JS observer enforces strict turn scope, bounded auto-retries, and reset hooks', () async {
+      AiStudioJsBridge.clearAssetCacheForTesting();
+      await AiStudioJsBridge.preloadAssets();
+
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+        requirePostSubmit: true,
+        resetPostSubmit: true,
+      );
+      expect(observer, contains('const MAX_AUTO_RETRIES = 4;'));
+      expect(observer, contains('const scopes = turn ? [turn] : [document];'));
+      expect(observer, isNot(contains('[turn, document]')));
+      expect(observer, contains("if (sourceLabel === 'auto' && isRetryExhausted(img)) continue;"));
+      expect(observer, contains('if (isRetryExhausted(img)) return false;'));
+      expect(observer, contains('window.__aiStudioMultiRetryCounts = new Map();'));
+
+      final broadcast = AiStudioJsBridge.buildBroadcastFunctionBody(
+        prompt: 'retry reset check',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: true,
+      );
+      expect(
+        broadcast,
+        contains('if (window.__aiStudioMultiRetryCounts instanceof Map) {\n          window.__aiStudioMultiRetryCounts.clear();\n        }'),
+      );
+    });
   });
 }

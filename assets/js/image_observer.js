@@ -15,9 +15,13 @@ function aiStudioInstallImageObserver(config) {
   if (!window.__aiStudioMultiBaselineSrcs) {
     window.__aiStudioMultiBaselineSrcs = new Set();
   }
+  if (!(window.__aiStudioMultiRetryCounts instanceof Map)) {
+    window.__aiStudioMultiRetryCounts = new Map();
+  }
   if (typeof window.__aiStudioMultiScanInProgress !== 'number') {
     window.__aiStudioMultiScanInProgress = 0;
   }
+  const MAX_AUTO_RETRIES = 4;
   if (typeof window.__aiStudioMultiCapturedSinceSubmit !== 'number') {
     window.__aiStudioMultiCapturedSinceSubmit = 0;
   }
@@ -128,6 +132,57 @@ function aiStudioInstallImageObserver(config) {
     }
   }
 
+  function retryKeyForImage(img) {
+    if (!img || !img.src) return null;
+    return hashKey(img.src);
+  }
+
+  function trimRetryCountsIfNeeded() {
+    const map = window.__aiStudioMultiRetryCounts;
+    if (!(map instanceof Map)) return;
+    while (map.size > 200) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
+  function isRetryExhausted(img) {
+    const key = retryKeyForImage(img);
+    const map = window.__aiStudioMultiRetryCounts;
+    if (!key || !(map instanceof Map)) return false;
+    return (map.get(key) || 0) >= MAX_AUTO_RETRIES;
+  }
+
+  function recordAutoRetry(img) {
+    const key = retryKeyForImage(img);
+    if (!key) return false;
+    if (!(window.__aiStudioMultiRetryCounts instanceof Map)) {
+      window.__aiStudioMultiRetryCounts = new Map();
+    }
+    const next = (window.__aiStudioMultiRetryCounts.get(key) || 0) + 1;
+    window.__aiStudioMultiRetryCounts.set(key, next);
+    trimRetryCountsIfNeeded();
+    return next < MAX_AUTO_RETRIES;
+  }
+
+  function markAutoRetryExhausted(img) {
+    const key = retryKeyForImage(img);
+    if (!key) return;
+    if (!(window.__aiStudioMultiRetryCounts instanceof Map)) {
+      window.__aiStudioMultiRetryCounts = new Map();
+    }
+    window.__aiStudioMultiRetryCounts.set(key, MAX_AUTO_RETRIES);
+    trimRetryCountsIfNeeded();
+  }
+
+  function clearAutoRetry(img) {
+    const key = retryKeyForImage(img);
+    const map = window.__aiStudioMultiRetryCounts;
+    if (!key || !(map instanceof Map)) return;
+    map.delete(key);
+  }
+
   function hashKey(str) {
     if (!str || str.length <= 256) return str;
     let h = 2166136261;
@@ -168,6 +223,7 @@ function aiStudioInstallImageObserver(config) {
           };
           const onPendingLoad = () => {
             cleanupPending();
+            clearAutoRetry(img);
             const currentCfg = window.__aiStudioMultiConfig;
             if (currentCfg && currentCfg.autoCaptureEnabled && window.__aiStudioMultiAutoScan) {
               window.__aiStudioMultiAutoScan();
@@ -426,7 +482,7 @@ function aiStudioInstallImageObserver(config) {
     if (!cfg || !Array.isArray(cfg.selectors)) return [];
     const baseline = window.__aiStudioMultiBaselineSrcs;
     const turn = findTargetTurn();
-    const scopes = turn ? [turn, document] : [document];
+    const scopes = turn ? [turn] : [document];
     for (const scope of scopes) {
       const images = collectImages(scope, true).filter(
         (img) => !(baseline && baseline.has(img.src))
@@ -482,6 +538,7 @@ function aiStudioInstallImageObserver(config) {
       candidateKeys.add(candidateKey);
       if (window.__aiStudioMultiInFlight.has(hashKey(img.src))) continue;
       if (isAlreadyCaptured(img)) continue;
+      if (sourceLabel === 'auto' && isRetryExhausted(img)) continue;
       candidates.push(img);
     }
     for (let i = 0; i < candidates.length; i++) {
@@ -492,8 +549,19 @@ function aiStudioInstallImageObserver(config) {
       try {
         const data = await extractImageAsBase64(img, cfg.minDim);
         if (!data) {
-          if (!img.complete || (img.naturalWidth || 0) === 0) {
-            retryNeeded = true;
+          if (sourceLabel === 'auto') {
+            if (!img.complete) {
+              if (recordAutoRetry(img)) {
+                retryNeeded = true;
+              }
+            } else if ((img.naturalWidth || 0) >= (cfg.minDim || 0) &&
+                (img.naturalHeight || 0) >= (cfg.minDim || 0)) {
+              if (recordAutoRetry(img)) {
+                retryNeeded = true;
+              }
+            } else {
+              markAutoRetryExhausted(img);
+            }
           }
           continue;
         }
@@ -510,6 +578,7 @@ function aiStudioInstallImageObserver(config) {
             remaining: remainingInBatch
           });
           if (res && res.ok === true) {
+            clearAutoRetry(img);
             rememberCapturedKey(finalKey);
             if (sourceLabel === 'auto') {
               window.__aiStudioMultiCapturedSinceSubmit =
@@ -517,7 +586,9 @@ function aiStudioInstallImageObserver(config) {
             }
             sent++;
           } else if (sourceLabel === 'auto') {
-            retryNeeded = true;
+            if (recordAutoRetry(img)) {
+              retryNeeded = true;
+            }
           }
         }
       } finally {
@@ -563,7 +634,7 @@ function aiStudioInstallImageObserver(config) {
 
     const pending = collectAutoCandidates();
     if (pending.length === 0) return 0;
-    if (pending.every(isAlreadyCaptured)) return 0;
+    if (pending.every((img) => isAlreadyCaptured(img) || isRetryExhausted(img))) return 0;
 
     const finals = await waitForStableFinalOutput();
     const latestCfg = window.__aiStudioMultiConfig;
@@ -571,7 +642,15 @@ function aiStudioInstallImageObserver(config) {
       return 0;
     }
     if (finals.length === 0) {
-      if (isGeneratingNow() || collectAutoCandidates().some((img) => !isAlreadyCaptured(img))) {
+      if (
+        isGeneratingNow() ||
+        collectAutoCandidates().some(
+          (img) =>
+            !isAlreadyCaptured(img) &&
+            !isRetryExhausted(img) &&
+            !(img.complete && (img.naturalWidth || 0) === 0)
+        )
+      ) {
         scheduleAutoScanRetry();
       }
       return 0;
@@ -620,6 +699,7 @@ function aiStudioInstallImageObserver(config) {
     const uncaptured = candidates.filter((img) => {
       if (!img || !img.src) return false;
       if (isAlreadyCaptured(img)) return false;
+      if (isRetryExhausted(img)) return false;
       if (img.complete) {
         const w = img.naturalWidth || 0;
         const h = img.naturalHeight || 0;

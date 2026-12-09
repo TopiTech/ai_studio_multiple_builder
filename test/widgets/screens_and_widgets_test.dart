@@ -21,6 +21,7 @@ import 'package:ai_studio_multiple_builder/widgets/master_prompt_bar.dart';
 import 'package:ai_studio_multiple_builder/widgets/safe_file_image.dart';
 import 'package:ai_studio_multiple_builder/widgets/synchronized_compare_view.dart';
 import 'package:ai_studio_multiple_builder/widgets/ui_helpers.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -3470,5 +3471,444 @@ void main() {
       expect(find.text('採用ステータスの画像がありません。'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+  });
+
+  group('Comprehensive code review: UI guards & state fixes', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      InAppWebViewPlatform.instance = FakeInAppWebViewPlatform();
+      SharedPreferences.setMockInitialValues({});
+      LibraryRepository.ensureInitialized();
+      tempDir = await Directory.systemTemp.createTemp('aistudio_ui_fixes_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'ui_fixes.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await deleteTempDirWithRetry(tempDir);
+    });
+
+    testWidgets(
+      'MasterPromptBar disables reference remove, clear, add, drop, and Ctrl+V paste while busy',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final reqGate = Completer<void>();
+        var clipboardReadCalls = 0;
+        late File refFile;
+        late File extraDropFile;
+        late WorkspaceController controller;
+
+        await tester.runAsync(() async {
+          refFile = File(p.join(tempDir.path, 'ref_one.png'));
+          await refFile.writeAsBytes(valid1x1Png);
+          extraDropFile = File(p.join(tempDir.path, 'ref_drop.png'));
+          await extraDropFile.writeAsBytes(valid1x1Png);
+
+          final settingsService = SettingsService();
+          await settingsService.save(
+            const AppSettings(
+              defaultMode: WorkspaceMode.api,
+              defaultLayout: PaneLayout.single,
+              geminiApiKey: 'AIzaUiBusyKey',
+            ),
+          );
+          controller = WorkspaceController(
+            settingsService: settingsService,
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(
+              maxRetries: 0,
+              transientClientFactory: () => MockClient((_) async {
+                await reqGate.future;
+                return http.Response(
+                  jsonEncode({
+                    'candidates': [
+                      {
+                        'content': {
+                          'parts': [
+                            {
+                              'inlineData': {
+                                'mimeType': 'image/png',
+                                'data': base64Encode(valid1x1Png),
+                              },
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  }),
+                  200,
+                );
+              }),
+            ),
+            imagePlatformActions: ImagePlatformActions(
+              clipboardFilesReader: () async => const [],
+              clipboardImageReader: () async {
+                clipboardReadCalls++;
+                return valid1x1Png;
+              },
+            ),
+            tempDirectoryProvider: () => Directory(p.join(tempDir.path, 'clip')),
+          );
+          await controller.initialize();
+          controller.attachReferencePaths([refFile.path]);
+        });
+        addTearDown(() async {
+          if (!reqGate.isCompleted) reqGate.complete();
+          controller.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceScreen(
+                controller: controller,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start in-flight generation so controller.isAnyBatchOrBroadcastRunning becomes true.
+        await tester.enterText(find.byType(TextField).first, 'busy ref guard');
+        await tester.pump();
+        await tester.tap(find.text('並列生成'));
+        await tester.pump();
+        expect(controller.isBroadcasting, isTrue);
+
+        // 1) "全解除" button is disabled.
+        await tester.tap(find.text('全解除'), warnIfMissed: false);
+        await tester.pump();
+        expect(controller.referenceImages, hasLength(1));
+
+        // 2) Single-chip close icon InkWell is disabled.
+        await tester.tap(find.byIcon(Icons.close).first, warnIfMissed: false);
+        await tester.pump();
+        expect(controller.referenceImages, hasLength(1));
+
+        // 3) Add reference photo button is disabled.
+        final addBtn = tester.widget<IconButton>(
+          find.widgetWithIcon(IconButton, Icons.add_photo_alternate_outlined),
+        );
+        expect(addBtn.onPressed, isNull);
+
+        // 4) Ctrl+V paste in prompt field (and outside prompt field) is ignored while busy.
+        await tester.tap(find.byType(TextField).first);
+        await tester.pump();
+        await tester.runAsync(() async {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        });
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pump();
+        await tester.runAsync(() async {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.keyV);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        });
+        await tester.pump();
+        expect(clipboardReadCalls, 0);
+        expect(controller.referenceImages, hasLength(1));
+
+        // 5) DropTarget ignores file drop while busy.
+        final dropTarget = tester.widget<DropTarget>(find.byType(DropTarget));
+        dropTarget.onDragDone?.call(
+          DropDoneDetails(
+            files: [DropItemFile(extraDropFile.path)],
+            localPosition: Offset.zero,
+            globalPosition: Offset.zero,
+          ),
+        );
+        await tester.pump();
+        expect(controller.referenceImages, hasLength(1));
+
+        // Finish generation -> reference remove/clear/add re-enable.
+        reqGate.complete();
+        for (var i = 0; i < 40 && controller.isBroadcasting; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(controller.isBroadcasting, isFalse);
+        await tester.tap(find.text('全解除'));
+        await tester.pump();
+        expect(controller.referenceImages, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'SynchronizedCompareView releases flicker Space hold on focus loss and KeyUpEvent under a modal route',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        late GenerationSession session;
+        late WorkspaceController controller;
+
+        await tester.runAsync(() async {
+          session = await repo.createSession(
+            prompt: 'Flicker safety session',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-nano-banana-3',
+            aspectRatio: '1:1',
+          );
+          for (var i = 0; i < 2; i++) {
+            await repo.saveImageBytes(
+              sessionId: session.id,
+              paneIndex: i,
+              bytes: Uint8List.fromList(valid1x1Png),
+              mimeType: 'image/png',
+              sourceMode: WorkspaceMode.api,
+              modelId: 'gemini-nano-banana-3',
+            );
+          }
+          controller = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await controller.initialize();
+          await controller.refreshLibrary();
+        });
+        addTearDown(controller.dispose);
+
+        final externalFocus = FocusNode();
+        addTearDown(externalFocus.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  TextField(
+                    key: const ValueKey('external_focus_field'),
+                    focusNode: externalFocus,
+                  ),
+                  Expanded(
+                    child: SynchronizedCompareView(
+                      sessionId: session.id,
+                      controller: controller,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to A/B comparison -> Flicker sub-mode.
+        await tester.tap(find.text('A/B'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('フリッカー'));
+        await tester.pumpAndSettle();
+        expect(find.text('表示中: A (画面 1)'), findsOneWidget);
+
+        // Hold Space -> shows B, then steal focus -> resets to A cleanly.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(find.text('表示中: B (画面 2)'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('external_focus_field')));
+        await tester.pump();
+        expect(find.text('表示中: A (画面 1)'), findsOneWidget);
+
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+
+        // Return focus to SynchronizedCompareView's KeyboardListener node.
+        Focus.of(
+          tester.element(find.byKey(const ValueKey('flicker_tap_surface'))),
+        ).requestFocus();
+        await tester.pump();
+        expect(find.text('表示中: A (画面 1)'), findsOneWidget);
+
+        // Hold Space -> open modal route (e.g. export or restore dialog) -> release Space -> close modal -> must stay on A.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(find.text('表示中: B (画面 2)'), findsOneWidget);
+
+        unawaited(
+          showDialog<void>(
+            context: tester.element(find.byType(SynchronizedCompareView)),
+            builder: (ctx) => const AlertDialog(title: Text('Blocking modal')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Blocking modal'), findsOneWidget);
+
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+
+        Navigator.of(
+          tester.element(find.text('Blocking modal')),
+        ).pop();
+        await tester.pumpAndSettle();
+
+        expect(find.text('表示中: A (画面 1)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Prompt library sheet resets selectedCategory when deleting the last template in that category',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        late WorkspaceController controller;
+        await tester.runAsync(() async {
+          controller = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await controller.initialize();
+          await controller.savePromptTemplate(
+            title: 'Anime Tpl',
+            content: 'anime prompt body',
+            category: 'Anime',
+          );
+          await controller.savePromptTemplate(
+            title: 'Photo Tpl',
+            content: 'photo prompt body',
+            category: 'Photo',
+          );
+        });
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceScreen(
+                controller: controller,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('prompt_templates_button')));
+        await tester.pumpAndSettle();
+
+        // Filter by category 'Anime' (both chip and tile badge might contain 'Anime', tap the ChoiceChip).
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Anime'));
+        await tester.pumpAndSettle();
+        expect(find.text('Anime Tpl'), findsOneWidget);
+        expect(find.text('Photo Tpl'), findsNothing);
+
+        // Delete the only 'Anime' template via its delete icon inside the sheet.
+        await tester.tap(find.byTooltip('削除').first);
+        for (var i = 0; i < 40 && controller.promptTemplates.length > 1; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        // Category 'Anime' vanished; selectedCategory must auto-reset to '' so 'Photo Tpl' is shown instead of an empty locked state.
+        expect(find.widgetWithText(ChoiceChip, 'Anime'), findsNothing);
+        expect(find.text('Photo Tpl'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'ApiAdvancedParamsDialog shows confirmation SnackBar after pop without deactivated-ancestor error',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        late WorkspaceController controller;
+        await tester.runAsync(() async {
+          final settingsService = SettingsService();
+          await settingsService.save(
+            const AppSettings(
+              defaultMode: WorkspaceMode.api,
+              defaultLayout: PaneLayout.single,
+              geminiApiKey: 'AIzaDialogKey',
+              advancedMode: true,
+            ),
+          );
+          controller = WorkspaceController(
+            settingsService: settingsService,
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await controller.initialize();
+        });
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceScreen(
+                controller: controller,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey('api_advanced_params_button')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('api_system_instruction_field')),
+          'Keep crisp lines',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('api_advanced_params_save_button')),
+        );
+        for (var i = 0;
+            i < 40 && controller.settings.apiSystemInstruction != 'Keep crisp lines';
+            i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(find.text('Gemini API 詳細パラメータを更新しました。'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

@@ -86,7 +86,14 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         _propagateTransformFrom(sourceIndex);
       });
     }
+    _focusNode.addListener(_onFocusChanged);
     _loadSessionIfNeeded();
+  }
+
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus && _flickerSpaceHeld && mounted) {
+      setState(() => _flickerSpaceHeld = false);
+    }
   }
 
   @override
@@ -168,6 +175,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
   @override
   void dispose() {
+    _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
     for (final c in _transformControllers) {
       c.dispose();
@@ -366,16 +374,20 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       _flickerSpaceHeld ? !_flickerToggledB : _flickerToggledB;
 
   void _handleKeyEvent(KeyEvent event, List<GeneratedImageRecord> images) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space &&
+        event is KeyUpEvent &&
+        _flickerSpaceHeld) {
+      setState(() => _flickerSpaceHeld = false);
+      return;
+    }
     if (ModalRoute.of(context)?.isCurrent != true) return;
 
-    final key = event.logicalKey;
     if (_viewMode == CompareViewMode.sideBySide &&
         _abSubMode == AbCompareSubMode.flicker &&
         key == LogicalKeyboardKey.space) {
       if (event is KeyDownEvent && !_flickerSpaceHeld) {
         setState(() => _flickerSpaceHeld = true);
-      } else if (event is KeyUpEvent && _flickerSpaceHeld) {
-        setState(() => _flickerSpaceHeld = false);
       }
       return;
     }

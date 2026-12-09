@@ -949,6 +949,108 @@ void main() {
         expect(controller.apiAutoBatchGeneratedCount, 2);
       },
     );
+
+    test(
+      'ApiBatchController emits listener updates across transitions, serializes prepareBeforeStart, and validates maxCostUsdOverride',
+      () async {
+        final batch = ApiBatchController();
+        addTearDown(batch.dispose);
+
+        final transitions = <({bool running, int round, int generated})>[];
+        batch.addListener(() {
+          transitions.add((
+            running: batch.isRunning,
+            round: batch.round,
+            generated: batch.generatedCount,
+          ));
+        });
+
+        final prepGate = Completer<void>();
+        var prepCalls = 0;
+        var runCalls = 0;
+        var modeIsApi = true;
+
+        final f1 = batch.startAutoBatch(
+          targetCountOverride: 1,
+          maxCostUsdOverride: 0.25,
+          prepareBeforeStart: () async {
+            prepCalls++;
+            await prepGate.future;
+          },
+          isBroadcasting: () => false,
+          isApiMode: () => modeIsApi,
+          selectedTargets: () => [0],
+          validateBeforeStart: () => null,
+          estimateRoundCostUsd: (_) => 0.04,
+          setGlobalNotice: (_, {notify = true}) {},
+          runRound: (targets) async {
+            runCalls++;
+            return (successCount: 1, estimatedCostUsd: 0.04, cancelled: false);
+          },
+        );
+        // Concurrent second call while prepareBeforeStart is still awaiting must be ignored.
+        final f2 = batch.startAutoBatch(
+          targetCountOverride: 5,
+          maxCostUsdOverride: 9.0,
+          isBroadcasting: () => false,
+          isApiMode: () => true,
+          selectedTargets: () => [0],
+          validateBeforeStart: () => null,
+          estimateRoundCostUsd: (_) => 0.04,
+          setGlobalNotice: (_, {notify = true}) {},
+          runRound: (targets) async {
+            runCalls++;
+            return (successCount: 1, estimatedCostUsd: 0.04, cancelled: false);
+          },
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(prepCalls, 1);
+
+        prepGate.complete();
+        await Future.wait([f1, f2]);
+
+        expect(runCalls, 1);
+        expect(batch.maxCostUsd, 0.25);
+        expect(batch.targetCount, 1);
+        expect(
+          transitions.any((t) => t.running && t.round == 0 && t.generated == 0),
+          isTrue,
+        );
+        expect(
+          transitions.any((t) => t.running && t.round == 1 && t.generated == 0),
+          isTrue,
+        );
+        expect(transitions.last.running, isFalse);
+        expect(transitions.last.generated, 1);
+
+        // Switching away from API mode during prepareBeforeStart must not overwrite target/maxCost.
+        modeIsApi = true;
+        final prepSwitchGate = Completer<void>();
+        final fSwitch = batch.startAutoBatch(
+          targetCountOverride: 12,
+          maxCostUsdOverride: 4.5,
+          prepareBeforeStart: () async {
+            modeIsApi = false;
+            prepSwitchGate.complete();
+            await prepSwitchGate.future;
+          },
+          isBroadcasting: () => false,
+          isApiMode: () => modeIsApi,
+          selectedTargets: () => [0],
+          validateBeforeStart: () => null,
+          estimateRoundCostUsd: (_) => 0.04,
+          setGlobalNotice: (_, {notify = true}) {},
+          runRound: (_) async => (
+            successCount: 1,
+            estimatedCostUsd: 0.04,
+            cancelled: false,
+          ),
+        );
+        await fSwitch;
+        expect(batch.targetCount, 1);
+        expect(batch.maxCostUsd, 0.25);
+      },
+    );
   });
 }
 

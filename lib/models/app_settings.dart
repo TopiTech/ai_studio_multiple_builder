@@ -872,13 +872,15 @@ class AppSettings {
     final model = uri?.queryParameters['model']?.trim() ?? '';
     if (model.isEmpty) return null;
     final normalized = normalizeModelId(model);
-    return normalized.isEmpty ? null : normalized;
+    return isValidModelId(normalized) ? normalized : null;
   }
 
   static String aiStudioImageUrlForModel(String? rawUrl, String modelId) {
     final normalizedModelId = normalizeModelId(modelId);
     final base = normalizeAiStudioImageUrl(rawUrl);
-    if (normalizedModelId.isEmpty) return base;
+    if (normalizedModelId.isEmpty || !isValidModelId(normalizedModelId)) {
+      return base;
+    }
     final uri = Uri.tryParse(base);
     if (uri == null) return base;
     final params = Map<String, String>.from(uri.queryParameters);

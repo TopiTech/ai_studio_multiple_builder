@@ -38,6 +38,7 @@ class ApiBatchController extends ChangeNotifier {
   int _round = 0;
   int get round => _round;
 
+  bool _isStarting = false;
   bool _isDisposed = false;
 
   void _safeNotifyListeners() {
@@ -53,7 +54,7 @@ class ApiBatchController extends ChangeNotifier {
   }
 
   void setTargetCount(int count) {
-    if (_isRunning) return;
+    if (_isRunning || _isStarting) return;
     final normalized = count.clamp(minTargetCount, maxTargetCount);
     if (_targetCount == normalized) return;
     _targetCount = normalized;
@@ -61,7 +62,7 @@ class ApiBatchController extends ChangeNotifier {
   }
 
   void setMaxCostUsd(double? limitUsd) {
-    if (_isRunning) return;
+    if (_isRunning || _isStarting) return;
     final normalized = (limitUsd != null && limitUsd > 0 && limitUsd.isFinite)
         ? limitUsd
         : null;
@@ -79,6 +80,8 @@ class ApiBatchController extends ChangeNotifier {
 
   Future<void> startAutoBatch({
     required int? targetCountOverride,
+    double? maxCostUsdOverride,
+    Future<void> Function()? prepareBeforeStart,
     required bool Function() isBroadcasting,
     required bool Function() isApiMode,
     required List<int> Function() selectedTargets,
@@ -89,33 +92,55 @@ class ApiBatchController extends ChangeNotifier {
     runRound,
     required void Function(String? notice, {bool notify}) setGlobalNotice,
   }) async {
-    if (_isDisposed || _isRunning || isBroadcasting()) return;
+    if (_isDisposed || _isStarting || _isRunning || isBroadcasting()) return;
     if (!isApiMode()) {
       setGlobalNotice('API 連続生成は Gemini API モードで利用できます。', notify: true);
       return;
     }
 
-    if (targetCountOverride != null) {
-      _targetCount = targetCountOverride.clamp(minTargetCount, maxTargetCount);
+    _isStarting = true;
+    try {
+      if (prepareBeforeStart != null) {
+        await prepareBeforeStart();
+        if (_isDisposed) return;
+      }
+      if (_isRunning || isBroadcasting()) return;
+      if (!isApiMode()) {
+        setGlobalNotice('API 連続生成は Gemini API モードで利用できます。', notify: true);
+        return;
+      }
+
+      if (targetCountOverride != null) {
+        _targetCount = targetCountOverride.clamp(minTargetCount, maxTargetCount);
+      }
+      if (maxCostUsdOverride != null) {
+        _maxCostUsd = (maxCostUsdOverride > 0 && maxCostUsdOverride.isFinite)
+            ? maxCostUsdOverride
+            : null;
+      }
+
+      final validationError = validateBeforeStart();
+      if (validationError != null) {
+        setGlobalNotice(validationError, notify: true);
+        return;
+      }
+
+      final initialTargets = selectedTargets();
+      if (initialTargets.isEmpty) {
+        setGlobalNotice('送信対象の画面を1つ以上選択してください。', notify: true);
+        return;
+      }
+
+      _isRunning = true;
+      _stopRequested = false;
+      _generatedCount = 0;
+      _spentUsd = 0.0;
+      _round = 0;
+    } finally {
+      _isStarting = false;
     }
 
-    final validationError = validateBeforeStart();
-    if (validationError != null) {
-      setGlobalNotice(validationError, notify: true);
-      return;
-    }
-
-    final initialTargets = selectedTargets();
-    if (initialTargets.isEmpty) {
-      setGlobalNotice('送信対象の画面を1つ以上選択してください。', notify: true);
-      return;
-    }
-
-    _isRunning = true;
-    _stopRequested = false;
-    _generatedCount = 0;
-    _spentUsd = 0.0;
-    _round = 0;
+    _safeNotifyListeners();
     setGlobalNotice(
       'API 連続生成を開始しました（目標 $_targetCount 枚）。',
       notify: true,
@@ -159,6 +184,7 @@ class ApiBatchController extends ChangeNotifier {
         }
 
         _round++;
+        _safeNotifyListeners();
         setGlobalNotice(
           'API 連続生成中 (ラウンド $_round: $_generatedCount / $_targetCount 枚)...',
           notify: true,
@@ -205,6 +231,7 @@ class ApiBatchController extends ChangeNotifier {
             notify: true,
           );
         }
+        _safeNotifyListeners();
       }
     }
   }

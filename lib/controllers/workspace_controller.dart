@@ -138,14 +138,18 @@ class WorkspaceController extends ChangeNotifier {
   final Directory Function()? _tempDirectoryProvider;
   static const Uuid _clipboardUuid = Uuid();
   final Set<String> _managedTempRefPaths = {};
+  final Map<String, int> _inUseTempRefCounts = {};
+  final Set<String> _activeApiSessionIds = {};
 
   ImagePlatformActions get imagePlatformActions => _imagePlatformActions;
 
   List<PromptTemplate> _promptTemplates = const [];
+  int _promptTemplatesReadSeq = 0;
   List<PromptTemplate> get promptTemplates =>
       List.unmodifiable(_promptTemplates);
 
   List<PromptHistoryEntry> _promptHistory = const [];
+  int _promptHistorySeq = 0;
   List<PromptHistoryEntry> get promptHistory =>
       List.unmodifiable(_promptHistory);
 
@@ -307,8 +311,11 @@ class WorkspaceController extends ChangeNotifier {
   GeminiCancelToken? _activeApiBatchCancelToken;
   final Map<int, GeminiCancelToken> _activePaneCancelTokens = {};
 
+  bool get _isHeadlessBusy =>
+      _headlessBatch.isRunning || _headlessBatch.isCleaningUp;
+
   bool get isAnyBatchOrBroadcastRunning =>
-      _isBroadcasting || _headlessBatch.isRunning || _apiBatch.isRunning;
+      _isBroadcasting || _isHeadlessBusy || _apiBatch.isRunning;
 
   bool get hasActiveApiGeneration =>
       _apiBatch.isRunning ||
@@ -418,6 +425,8 @@ class WorkspaceController extends ChangeNotifier {
     _webView.dispose();
     _library.dispose();
     _geminiApiService.dispose();
+    _activeApiSessionIds.clear();
+    _inUseTempRefCounts.clear();
     final tempPathsToDelete = _managedTempRefPaths.toList();
     _referenceImages.clear();
     _cleanupUnreferencedTempFiles(tempPathsToDelete);
@@ -729,10 +738,10 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   bool _rejectIfBroadcasting(String actionLabel) {
-    if (!_isBroadcasting && !_headlessBatch.isRunning && !_apiBatch.isRunning) {
+    if (!_isBroadcasting && !_isHeadlessBusy && !_apiBatch.isRunning) {
       return false;
     }
-    _lastGlobalNotice = _headlessBatch.isRunning
+    _lastGlobalNotice = _isHeadlessBusy
         ? 'ヘッドレス自動生成中は$actionLabelはできません。停止後にもう一度お試しください。'
         : (_apiBatch.isRunning
               ? 'API 連続生成中は$actionLabelはできません。停止後にもう一度お試しください。'
@@ -974,7 +983,7 @@ class WorkspaceController extends ChangeNotifier {
   void setMode(WorkspaceMode mode) {
     if (_mode == mode) return;
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
-      _lastGlobalNotice = _headlessBatch.isRunning
+      _lastGlobalNotice = _isHeadlessBusy
           ? 'ヘッドレス自動生成中は WebView / API モードを切り替えられません。'
           : (_apiBatch.isRunning
                 ? 'API 連続生成中は WebView / API モードを切り替えられません。'
@@ -1001,7 +1010,7 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed) return;
     if (_webViewContentMode == nextMode) return;
     if (isAnyBatchOrBroadcastRunning) {
-      _lastGlobalNotice = _headlessBatch.isRunning
+      _lastGlobalNotice = _isHeadlessBusy
           ? 'ヘッドレス自動生成中はテキスト/画像モードを切り替えられません。'
           : (_apiBatch.isRunning
                 ? 'API 連続生成中はテキスト/画像モードを切り替えられません。'
@@ -1020,8 +1029,8 @@ class WorkspaceController extends ChangeNotifier {
 
   void setLayout(PaneLayout layout) {
     if (_layout == layout) return;
-    if (_isBroadcasting || _headlessBatch.isRunning || _apiBatch.isRunning) {
-      _lastGlobalNotice = _headlessBatch.isRunning
+    if (_isBroadcasting || _isHeadlessBusy || _apiBatch.isRunning) {
+      _lastGlobalNotice = _isHeadlessBusy
           ? 'ヘッドレス自動生成中は画面レイアウトを変更できません。'
           : (_apiBatch.isRunning
                 ? 'API 連続生成中は画面レイアウトを変更できません。'
@@ -1091,20 +1100,50 @@ class WorkspaceController extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  Set<String> _acquireTempRefHolds(Iterable<String> paths) {
+    final heldKeys = <String>{};
+    for (final rawPath in paths) {
+      final key = _normalizePathForCompare(rawPath);
+      if (key.isEmpty || !heldKeys.add(key)) continue;
+      _inUseTempRefCounts[key] = (_inUseTempRefCounts[key] ?? 0) + 1;
+    }
+    return heldKeys;
+  }
+
+  void _releaseTempRefHolds(Set<String> heldKeys) {
+    if (heldKeys.isEmpty) return;
+    final orphanedManagedPaths = <String>[];
+    for (final key in heldKeys) {
+      final remaining = (_inUseTempRefCounts[key] ?? 0) - 1;
+      if (remaining <= 0) {
+        _inUseTempRefCounts.remove(key);
+        for (final managedPath in _managedTempRefPaths) {
+          if (_normalizePathForCompare(managedPath) == key) {
+            orphanedManagedPaths.add(managedPath);
+          }
+        }
+      } else {
+        _inUseTempRefCounts[key] = remaining;
+      }
+    }
+    if (orphanedManagedPaths.isNotEmpty) {
+      _cleanupUnreferencedTempFiles(orphanedManagedPaths);
+    }
+  }
+
   void _cleanupUnreferencedTempFiles(Iterable<String> candidatePaths) {
     final activeKeys = _referenceImages
         .map((r) => _normalizePathForCompare(r.filePath))
         .toSet();
     for (final rawPath in candidatePaths) {
+      final key = _normalizePathForCompare(rawPath);
       final managedMatch = _managedTempRefPaths
-          .where(
-            (m) =>
-                _normalizePathForCompare(m) ==
-                _normalizePathForCompare(rawPath),
-          )
+          .where((m) => _normalizePathForCompare(m) == key)
           .toList();
       if (managedMatch.isEmpty) continue;
-      if (activeKeys.contains(_normalizePathForCompare(rawPath))) continue;
+      if (activeKeys.contains(key) || (_inUseTempRefCounts[key] ?? 0) > 0) {
+        continue;
+      }
       for (final m in managedMatch) {
         _managedTempRefPaths.remove(m);
       }
@@ -1134,7 +1173,9 @@ class WorkspaceController extends ChangeNotifier {
       await for (final entity in dir.list(followLinks: false)) {
         if (entity is! File) continue;
         final key = _normalizePathForCompare(entity.path);
-        if (activeKeys.contains(key)) continue;
+        if (activeKeys.contains(key) || (_inUseTempRefCounts[key] ?? 0) > 0) {
+          continue;
+        }
         try {
           final stat = await entity.stat();
           if (stat.modified.isBefore(cutoff)) {
@@ -1376,8 +1417,9 @@ class WorkspaceController extends ChangeNotifier {
     required String prompt,
     bool autoSubmitWebview = true,
   }) async {
-    if (_isBroadcasting ||
-        _headlessBatch.isRunning ||
+    if (_isDisposed ||
+        _isBroadcasting ||
+        _isHeadlessBusy ||
         _apiBatch.isRunning) {
       return;
     }
@@ -1407,6 +1449,9 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
 
+    final refHolds = _acquireTempRefHolds(
+      _referenceImages.map((e) => e.filePath),
+    );
     final pendingSettings = _settingsMutationQueue;
     _isBroadcasting = true;
     final broadcastDone = Completer<void>();
@@ -1467,6 +1512,7 @@ class WorkspaceController extends ChangeNotifier {
     } catch (e) {
       _lastGlobalNotice = '実行中にエラーが発生しました: $e';
     } finally {
+      _releaseTempRefHolds(refHolds);
       _isBroadcasting = false;
       _broadcastCompletion = null;
       if (!broadcastDone.isCompleted) {
@@ -1518,31 +1564,38 @@ class WorkspaceController extends ChangeNotifier {
     int pollIntervalMs = 2500,
     int roundTimeoutMs = 120000,
     int postResetDelayMs = 1200,
-  }) {
-    return _headlessBatch.startAutoBatch(
-      prompt: prompt,
-      targetCount: targetCount,
-      pollIntervalMs: pollIntervalMs,
-      roundTimeoutMs: roundTimeoutMs,
-      postResetDelayMs: postResetDelayMs,
-      isBroadcasting: () => _isBroadcasting,
-      isHeadlessActive: () => isHeadlessActive,
-      isWebViewImageMode: () => isWebViewImageMode,
-      activeAiStudioUrl: () => activeAiStudioUrl,
-      currentSettings: () => _settings,
-      currentReferenceImages: () => _referenceImages,
-      selectedVisiblePaneIndices: _selectedVisiblePaneIndices,
-      pendingSettingsMutation: () => _settingsMutationQueue,
-      setGlobalNotice: _setGlobalNotice,
-      refreshLibrary: _library.refreshLibrary,
-      webAdapter: _webView.createHeadlessBatchAdapter(),
+  }) async {
+    final refHolds = _acquireTempRefHolds(
+      _referenceImages.map((e) => e.filePath),
     );
+    try {
+      await _headlessBatch.startAutoBatch(
+        prompt: prompt,
+        targetCount: targetCount,
+        pollIntervalMs: pollIntervalMs,
+        roundTimeoutMs: roundTimeoutMs,
+        postResetDelayMs: postResetDelayMs,
+        isBroadcasting: () => _isBroadcasting,
+        isHeadlessActive: () => isHeadlessActive,
+        isWebViewImageMode: () => isWebViewImageMode,
+        activeAiStudioUrl: () => activeAiStudioUrl,
+        currentSettings: () => _settings,
+        currentReferenceImages: () => _referenceImages,
+        selectedVisiblePaneIndices: _selectedVisiblePaneIndices,
+        pendingSettingsMutation: () => _settingsMutationQueue,
+        setGlobalNotice: _setGlobalNotice,
+        refreshLibrary: _library.refreshLibrary,
+        webAdapter: _webView.createHeadlessBatchAdapter(),
+      );
+    } finally {
+      _releaseTempRefHolds(refHolds);
+    }
   }
 
   Future<void> setImageModelPreset(String modelId) async {
     final preset = GeminiImageModelPreset.findByModelId(modelId);
     if (_isDisposed || preset == null) return;
-    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning) {
       _rejectIfBroadcasting('画像モデルの変更');
       return;
     }
@@ -1566,7 +1619,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setImageResolution(ImageResolution resolution) async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning) {
       _rejectIfBroadcasting('解像度の変更');
       return;
     }
@@ -1587,7 +1640,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setThinkingLevel(ThinkingLevel level) async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning) {
       _rejectIfBroadcasting('思考強度の変更');
       return;
     }
@@ -1608,7 +1661,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setAspectRatio(String aspectRatio) async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning) {
       _rejectIfBroadcasting('アスペクト比の変更');
       return;
     }
@@ -1654,12 +1707,23 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> refreshPromptLibrary() async {
+    final tSeq = ++_promptTemplatesReadSeq;
+    final hSeq = ++_promptHistorySeq;
     final templates = await _libraryRepository.listPromptTemplates();
     final history = await _libraryRepository.listPromptHistory();
     if (_isDisposed) return;
-    _promptTemplates = templates;
-    _promptHistory = history;
-    _safeNotifyListeners();
+    var changed = false;
+    if (tSeq == _promptTemplatesReadSeq) {
+      _promptTemplates = templates;
+      changed = true;
+    }
+    if (hSeq == _promptHistorySeq) {
+      _promptHistory = history;
+      changed = true;
+    }
+    if (changed) {
+      _safeNotifyListeners();
+    }
   }
 
   Future<PromptTemplate> savePromptTemplate({
@@ -1668,25 +1732,37 @@ class WorkspaceController extends ChangeNotifier {
     required String content,
     String category = '',
   }) async {
+    final seq = ++_promptTemplatesReadSeq;
     final saved = await _libraryRepository.savePromptTemplate(
       id: id,
       title: title,
       content: content,
       category: category,
     );
-    await refreshPromptLibrary();
+    if (_isDisposed || seq != _promptTemplatesReadSeq) return saved;
+    final templates = await _libraryRepository.listPromptTemplates();
+    if (_isDisposed || seq != _promptTemplatesReadSeq) return saved;
+    _promptTemplates = templates;
+    _safeNotifyListeners();
     return saved;
   }
 
   Future<void> deletePromptTemplate(String id) async {
+    final seq = ++_promptTemplatesReadSeq;
     await _libraryRepository.deletePromptTemplate(id);
-    await refreshPromptLibrary();
+    if (_isDisposed || seq != _promptTemplatesReadSeq) return;
+    final templates = await _libraryRepository.listPromptTemplates();
+    if (_isDisposed || seq != _promptTemplatesReadSeq) return;
+    _promptTemplates = templates;
+    _safeNotifyListeners();
   }
 
   Future<void> recordPromptHistory(String prompt) async {
+    final seq = ++_promptHistorySeq;
     await _libraryRepository.recordPromptHistory(prompt);
+    if (_isDisposed || seq != _promptHistorySeq) return;
     final history = await _libraryRepository.listPromptHistory();
-    if (_isDisposed) return;
+    if (_isDisposed || seq != _promptHistorySeq) return;
     _promptHistory = history;
     _safeNotifyListeners();
   }
@@ -1698,16 +1774,19 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> deletePromptHistoryEntry(String id) async {
+    final seq = ++_promptHistorySeq;
     await _libraryRepository.deletePromptHistoryEntry(id);
+    if (_isDisposed || seq != _promptHistorySeq) return;
     final history = await _libraryRepository.listPromptHistory();
-    if (_isDisposed) return;
+    if (_isDisposed || seq != _promptHistorySeq) return;
     _promptHistory = history;
     _safeNotifyListeners();
   }
 
   Future<void> clearPromptHistory() async {
+    final seq = ++_promptHistorySeq;
     await _libraryRepository.clearPromptHistory();
-    if (_isDisposed) return;
+    if (_isDisposed || seq != _promptHistorySeq) return;
     _promptHistory = const [];
     _safeNotifyListeners();
   }
@@ -1738,7 +1817,7 @@ class WorkspaceController extends ChangeNotifier {
     PaneGenerationOverride? override,
   ) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
-    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning) {
       _rejectIfBroadcasting('ペイン個別設定の変更');
       return;
     }
@@ -1771,7 +1850,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> clearAllPaneGenerationOverrides() async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning) {
       _rejectIfBroadcasting('ペイン個別設定のリセット');
       return;
     }
@@ -1908,81 +1987,100 @@ class WorkspaceController extends ChangeNotifier {
     double? maxCostUsd,
   }) async {
     if (_isDisposed || isAnyBatchOrBroadcastRunning) return;
-    if (maxCostUsd != null || targetCount != null) {
-      if (targetCount != null) _apiBatch.setTargetCount(targetCount);
-      if (maxCostUsd != null) _apiBatch.setMaxCostUsd(maxCostUsd);
-    }
     final trimmedPrompt = prompt.trim();
-    await _apiBatch.startAutoBatch(
-      targetCountOverride: targetCount,
-      isBroadcasting: () => _isBroadcasting || _headlessBatch.isRunning,
-      isApiMode: () => _mode == WorkspaceMode.api,
-      selectedTargets: _selectedVisiblePaneIndices,
-      validateBeforeStart: () {
-        if (trimmedPrompt.isEmpty && _referenceImages.isEmpty) {
-          return 'プロンプトまたは参照画像を入力してください。';
-        }
-        final apiKey = _settings.geminiApiKey;
-        if (apiKey.trim().isEmpty) {
-          return 'Gemini API キーが未設定です。設定画面から入力してください。';
-        }
-        if (!AppSettings.isValidApiKey(apiKey)) {
-          return 'Gemini API キーに無効な制御文字が含まれているか、長すぎます。';
-        }
-        final targets = _selectedVisiblePaneIndices();
-        if (targets.any(
-          (i) =>
-              paneStates[i].isApiGenerating ||
-              _pendingSingleRegeneratePanes.contains(i),
-        )) {
-          return '選択された画面の中に現在生成中の画面があります。完了をお待ちください。';
-        }
-        return null;
-      },
-      estimateRoundCostUsd: (roundTargets) =>
-          _settings.estimateBatchCost(roundTargets).totalUsd,
-      runRound: (roundTargets) async {
-        final expanded = PromptVariationUtils.assignPromptsToPanes(
-          template: trimmedPrompt,
-          targets: roundTargets,
-          enabled: _promptVariationMode,
-        );
-        final perPanePrompts = PromptVariationUtils.hasDistinctPanePrompts(
-          expanded,
-        )
-            ? expanded
-            : null;
-        if (trimmedPrompt.isNotEmpty) {
-          safeUnawaited(_recordPromptHistorySafe(trimmedPrompt));
-        }
-        final pendingSettings = _settingsMutationQueue;
-        _isBroadcasting = true;
-        final broadcastDone = Completer<void>();
-        _broadcastCompletion = broadcastDone.future;
-        _safeNotifyListeners();
-        try {
-          if (pendingSettings != null) {
-            await pendingSettings;
-          }
-          if (_isDisposed) {
-            return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
-          }
-          return await _broadcastToGeminiApi(
-            prompt: trimmedPrompt,
-            targets: roundTargets,
-            perPanePrompts: perPanePrompts,
-          );
-        } finally {
-          _isBroadcasting = false;
-          _broadcastCompletion = null;
-          if (!broadcastDone.isCompleted) {
-            broadcastDone.complete();
-          }
-          _safeNotifyListeners();
-        }
-      },
-      setGlobalNotice: _setGlobalNotice,
+    var recordedPromptHistory = false;
+    final batchRefsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
+    final refHolds = _acquireTempRefHolds(
+      batchRefsSnapshot.map((e) => e.filePath),
     );
+    try {
+      await _apiBatch.startAutoBatch(
+        targetCountOverride: targetCount,
+        maxCostUsdOverride: maxCostUsd,
+        prepareBeforeStart: () async {
+          final pendingSettings = _settingsMutationQueue;
+          if (pendingSettings != null) {
+            try {
+              await pendingSettings;
+            } catch (_) {}
+          }
+        },
+        isBroadcasting: () =>
+            _isBroadcasting ||
+            _headlessBatch.isRunning ||
+            _headlessBatch.isCleaningUp,
+        isApiMode: () => _mode == WorkspaceMode.api,
+        selectedTargets: _selectedVisiblePaneIndices,
+        validateBeforeStart: () {
+          if (trimmedPrompt.isEmpty && _referenceImages.isEmpty) {
+            return 'プロンプトまたは参照画像を入力してください。';
+          }
+          final apiKey = _settings.geminiApiKey;
+          if (apiKey.trim().isEmpty) {
+            return 'Gemini API キーが未設定です。設定画面から入力してください。';
+          }
+          if (!AppSettings.isValidApiKey(apiKey)) {
+            return 'Gemini API キーに無効な制御文字が含まれているか、長すぎます。';
+          }
+          final targets = _selectedVisiblePaneIndices();
+          if (targets.any(
+            (i) =>
+                paneStates[i].isApiGenerating ||
+                _pendingSingleRegeneratePanes.contains(i),
+          )) {
+            return '選択された画面の中に現在生成中の画面があります。完了をお待ちください。';
+          }
+          return null;
+        },
+        estimateRoundCostUsd: (roundTargets) =>
+            _settings.estimateBatchCost(roundTargets).totalUsd,
+        runRound: (roundTargets) async {
+          final expanded = PromptVariationUtils.assignPromptsToPanes(
+            template: trimmedPrompt,
+            targets: roundTargets,
+            enabled: _promptVariationMode,
+          );
+          final perPanePrompts = PromptVariationUtils.hasDistinctPanePrompts(
+            expanded,
+          )
+              ? expanded
+              : null;
+          if (!recordedPromptHistory && trimmedPrompt.isNotEmpty) {
+            recordedPromptHistory = true;
+            safeUnawaited(_recordPromptHistorySafe(trimmedPrompt));
+          }
+          final pendingSettings = _settingsMutationQueue;
+          _isBroadcasting = true;
+          final broadcastDone = Completer<void>();
+          _broadcastCompletion = broadcastDone.future;
+          _safeNotifyListeners();
+          try {
+            if (pendingSettings != null) {
+              await pendingSettings;
+            }
+            if (_isDisposed) {
+              return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
+            }
+            return await _broadcastToGeminiApi(
+              prompt: trimmedPrompt,
+              targets: roundTargets,
+              perPanePrompts: perPanePrompts,
+              referenceImagesOverride: batchRefsSnapshot,
+            );
+          } finally {
+            _isBroadcasting = false;
+            _broadcastCompletion = null;
+            if (!broadcastDone.isCompleted) {
+              broadcastDone.complete();
+            }
+            _safeNotifyListeners();
+          }
+        },
+        setGlobalNotice: _setGlobalNotice,
+      );
+    } finally {
+      _releaseTempRefHolds(refHolds);
+    }
   }
 
   Future<({int successCount, double estimatedCostUsd, bool cancelled})>
@@ -1990,7 +2088,11 @@ class WorkspaceController extends ChangeNotifier {
     required String prompt,
     required List<int> targets,
     Map<int, String>? perPanePrompts,
+    List<ReferenceImageItem>? referenceImagesOverride,
   }) async {
+    final refsSnapshot = List<ReferenceImageItem>.of(
+      referenceImagesOverride ?? _referenceImages,
+    );
     final apiKey = _settings.geminiApiKey;
     final modelId = _settings.effectiveApiModelId;
     final perPaneModelIds = <int, String>{
@@ -2015,7 +2117,7 @@ class WorkspaceController extends ChangeNotifier {
     } else if (!AppSettings.isValidModelId(modelId) ||
         perPaneModelIds.values.any((m) => !AppSettings.isValidModelId(m))) {
       preflightError = 'モデル ID に無効な文字が含まれています。';
-    } else if (_referenceImages.length >
+    } else if (refsSnapshot.length >
         GeminiApiService.maxReferenceImageCount) {
       preflightError =
           '参照画像は最大${GeminiApiService.maxReferenceImageCount}枚までです。';
@@ -2039,7 +2141,6 @@ class WorkspaceController extends ChangeNotifier {
       return (successCount: 0, estimatedCostUsd: 0.0, cancelled: false);
     }
 
-    final refsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
     final referencePaths = refsSnapshot.map((e) => e.filePath).toList();
     final aspectRatio = _settings.aspectRatio;
     final imageSize = _settings.effectiveImageSizeApiValue;
@@ -2084,6 +2185,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     _safeNotifyListeners();
 
+    final refHolds = _acquireTempRefHolds(referencePaths);
     GenerationSession? createdSession;
     Future<GenerationSession>? creatingSession;
 
@@ -2101,6 +2203,9 @@ class WorkspaceController extends ChangeNotifier {
             modelId: modelId,
             aspectRatio: aspectRatio,
           );
+          if (!_isDisposed) {
+            _activeApiSessionIds.add(session.id);
+          }
           createdSession = session;
           return session;
         } catch (_) {
@@ -2320,6 +2425,11 @@ class WorkspaceController extends ChangeNotifier {
         },
       );
     } finally {
+      final sessionIdToRelease = createdSession?.id;
+      if (sessionIdToRelease != null) {
+        _activeApiSessionIds.remove(sessionIdToRelease);
+      }
+      _releaseTempRefHolds(refHolds);
       if (identical(_activeApiBatchCancelToken, batchCancelToken)) {
         _activeApiBatchCancelToken = null;
       }
@@ -2388,6 +2498,9 @@ class WorkspaceController extends ChangeNotifier {
       return;
     }
 
+    final refHolds = _acquireTempRefHolds(
+      _referenceImages.map((e) => e.filePath),
+    );
     _pendingSingleRegeneratePanes.add(paneIndex);
     _safeNotifyListeners();
     try {
@@ -2423,6 +2536,7 @@ class WorkspaceController extends ChangeNotifier {
         _safeNotifyListeners();
       }
     } finally {
+      _releaseTempRefHolds(refHolds);
       _pendingSingleRegeneratePanes.remove(paneIndex);
       _safeNotifyListeners();
     }
@@ -2540,7 +2654,10 @@ class WorkspaceController extends ChangeNotifier {
 
   Set<String> _protectedSessionIds() {
     final activeWeb = activeWebviewSessionId;
-    return activeWeb != null ? {activeWeb} : const {};
+    return {
+      if (activeWeb != null) activeWeb,
+      ..._activeApiSessionIds,
+    };
   }
 
   Future<LibraryStorageStats> getLibraryStorageStats() {
@@ -2603,6 +2720,12 @@ class WorkspaceController extends ChangeNotifier {
   ) async {
     if (_isDisposed) return null;
     if (_rejectIfBroadcasting('過去セッションの復元')) return null;
+    if (hasActiveApiGeneration) {
+      _lastGlobalNotice =
+          'Gemini API 生成中は過去セッションの復元はできません。完了後にもう一度お試しください。';
+      _safeNotifyListeners();
+      return null;
+    }
 
     final restoredRefs = <ReferenceImageItem>[];
     final seenKeys = <String>{};
@@ -2645,58 +2768,107 @@ class WorkspaceController extends ChangeNotifier {
         normalizedSessionModel.isEmpty ||
         normalizedSessionModel == 'ai-studio-web';
 
-    await mutateSettings((current) {
-      var next = current.copyWith(aspectRatio: normalizedRatio);
-      if (preset != null) {
-        next = next.copyWith(
-          apiModelId: preset.id,
-          customApiModelId: '',
-          aiStudioImageUrl: AppSettings.aiStudioImageUrlForModel(
-            current.aiStudioImageUrl,
-            preset.id,
-          ),
-          imageResolution: preset.normalizeResolution(current.imageResolution),
-          thinkingLevel: preset.normalizeThinkingLevel(current.thinkingLevel),
-        );
-      } else if (!isWebSentinel &&
-          AppSettings.isValidModelId(normalizedSessionModel)) {
-        next = next.copyWith(customApiModelId: normalizedSessionModel);
-      }
-      return next;
-    });
-    if (_isDisposed) return null;
-
-    if (_mode != session.sourceMode) {
-      setMode(session.sourceMode);
-    }
-    if (session.sourceMode == WorkspaceMode.webview &&
-        _webViewContentMode != WebViewContentMode.image) {
-      await setWebViewContentMode(WebViewContentMode.image);
+    return _enqueueSettingsMutation(() async {
       if (_isDisposed) return null;
-    }
+      if (_rejectIfBroadcasting('過去セッションの復元')) return null;
+      if (hasActiveApiGeneration) {
+        _lastGlobalNotice =
+            'Gemini API 生成中は過去セッションの復元はできません。完了後にもう一度お試しください。';
+        _safeNotifyListeners();
+        return null;
+      }
 
-    final previousRefPaths = _referenceImages
-        .map((e) => e.filePath)
-        .toList(growable: false);
-    _referenceImages
-      ..clear()
-      ..addAll(restoredRefs);
-    _cleanupUnreferencedTempFiles(previousRefPaths);
-    _lastRestoredPrompt = session.prompt;
-    _promptRestoreSeq++;
-    _workspaceNavigationSeq++;
+      final previousMode = _mode;
+      final previousWebContentMode = _webViewContentMode;
+      final previousActiveCount = activePaneCount;
+      final needsWebContentSwitchToImage =
+          session.sourceMode == WorkspaceMode.webview &&
+          previousWebContentMode != WebViewContentMode.image;
+      final preUpdateImageUrl = _settings.aiStudioImageUrl;
 
-    final message = skippedMissing > 0
-        ? 'セッションをワークスペースへ復元しました（移動・削除済みの参照画像 $skippedMissing 枚をスキップしました）。'
-        : 'セッションをワークスペースへ復元しました。';
-    _lastGlobalNotice = message;
-    _safeNotifyListeners();
+      _mode = session.sourceMode;
+      if (needsWebContentSwitchToImage) {
+        _webViewContentMode = WebViewContentMode.image;
+        ++_webViewContentModeSeq;
+      } else if (_mode != WorkspaceMode.webview) {
+        _webView.cancelPendingSettingsSync();
+      }
+      final contentModeSeqSnapshot = _webViewContentModeSeq;
 
-    return SessionRestoreResult(
-      restoredReferenceCount: restoredRefs.length,
-      skippedMissingReferenceCount: skippedMissing,
-      message: message,
-    );
+      try {
+        final current = _settings;
+        var next = current.copyWith(aspectRatio: normalizedRatio);
+        if (preset != null) {
+          next = next.copyWith(
+            apiModelId: preset.id,
+            customApiModelId: '',
+            aiStudioImageUrl: AppSettings.aiStudioImageUrlForModel(
+              current.aiStudioImageUrl,
+              preset.id,
+            ),
+            imageResolution: preset.normalizeResolution(current.imageResolution),
+            thinkingLevel: preset.normalizeThinkingLevel(current.thinkingLevel),
+          );
+        } else if (!isWebSentinel &&
+            AppSettings.isValidModelId(normalizedSessionModel)) {
+          next = next.copyWith(customApiModelId: normalizedSessionModel);
+        }
+        await _applySettingsUpdate(next);
+      } catch (_) {
+        _mode = previousMode;
+        _webViewContentMode = previousWebContentMode;
+        if (needsWebContentSwitchToImage) {
+          ++_webViewContentModeSeq;
+        }
+        if (activePaneCount < previousActiveCount || activePaneCount == 1) {
+          _ensureVisibleTargetPaneSelected();
+        } else {
+          _clampFocusedPaneToActiveCount();
+        }
+        _safeNotifyListeners();
+        rethrow;
+      }
+      if (_isDisposed) return null;
+
+      if (needsWebContentSwitchToImage &&
+          _settings.aiStudioImageUrl == preUpdateImageUrl) {
+        await _webView.navigateForContentModeSwitch(
+          nextMode: WebViewContentMode.image,
+          contentModeSeq: contentModeSeqSnapshot,
+          currentContentModeSeq: () => _webViewContentModeSeq,
+        );
+        if (_isDisposed) return null;
+      }
+
+      if (activePaneCount < previousActiveCount || activePaneCount == 1) {
+        _ensureVisibleTargetPaneSelected();
+      } else {
+        _clampFocusedPaneToActiveCount();
+      }
+
+      final previousRefPaths = _referenceImages
+          .map((e) => e.filePath)
+          .toList(growable: false);
+      _referenceImages
+        ..clear()
+        ..addAll(restoredRefs);
+      _cleanupUnreferencedTempFiles(previousRefPaths);
+      _lastRestoredPrompt = session.prompt;
+      _promptRestoreSeq++;
+      _workspaceNavigationSeq++;
+
+      final message = skippedMissing > 0
+          ? 'セッションをワークスペースへ復元しました（移動・削除済みの参照画像 $skippedMissing 枚をスキップしました）。'
+          : 'セッションをワークスペースへ復元しました。';
+      _lastGlobalNotice = message;
+      _safeNotifyListeners();
+
+      return SessionRestoreResult(
+        restoredReferenceCount: restoredRefs.length,
+        skippedMissingReferenceCount: skippedMissing,
+        message: message,
+      );
+    });
   }
 
   Future<void> copyGeneratedImageToClipboard(GeneratedImageRecord record) {

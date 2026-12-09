@@ -3600,4 +3600,561 @@ void main() {
       },
     );
   });
+
+  group('Comprehensive code review: WorkspaceController race & lifetime fixes', () {
+    test(
+      'WorkspaceController retains clipboard temp refs while in-flight API round/broadcast runs and deletes once released, while protecting active API sessions',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ws_hold_ref_');
+        final repo = LibraryRepository(
+          databasePathOverride: p.join(tempDir.path, 'hold.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        addTearDown(() async {
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+
+        final round1Pane0Gate = Completer<void>();
+        final round2Gate = Completer<void>();
+        var requestNum = 0;
+        final observedRefPayloadLengths = <int>[];
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => _CapturingMockClient((req) async {
+            requestNum++;
+            if (requestNum == 1) {
+              await round1Pane0Gate.future;
+            } else if (requestNum == 2) {
+              await round2Gate.future;
+            }
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            final contents = body['contents'] as List<dynamic>;
+            final parts = (contents.first as Map<String, dynamic>)['parts'] as List<dynamic>;
+            observedRefPayloadLengths.add(parts.length);
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(service.dispose);
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+          imagePlatformActions: ImagePlatformActions(
+            clipboardFilesReader: () async => const [],
+            clipboardImageReader: () async => valid1x1Png,
+          ),
+          tempDirectoryProvider: () => tempDir,
+        );
+        addTearDown(() async {
+          if (!round1Pane0Gate.isCompleted) round1Pane0Gate.complete();
+          if (!round2Gate.isCompleted) round2Gate.complete();
+          controller.dispose();
+        });
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+        controller.setLayout(PaneLayout.single);
+        await controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'AIzaHoldTestKey'),
+        );
+
+        final pasted = await controller.pasteReferenceImagesFromClipboard();
+        expect(pasted.addedCount, 1);
+        final tempRefPath = controller.referenceImages.single.filePath;
+        expect(File(tempRefPath).existsSync(), isTrue);
+
+        // Start a 2-round API auto-batch (1 pane per round, target 2 images).
+        final batchFuture = controller.startApiAutoBatch(
+          prompt: 'hold temp ref across rounds',
+          targetCount: 2,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        // Remove temp ref from UI while round 1 is still in flight.
+        controller.removeReferenceImageAt(0);
+        expect(controller.referenceImages, isEmpty);
+        // Must STILL exist on disk because round 1 & round 2 hold the snapshot.
+        expect(File(tempRefPath).existsSync(), isTrue);
+
+        round1Pane0Gate.complete();
+        // Wait for round 1 to finish and round 2 to block on round2Gate.
+        for (var i = 0; i < 40 && requestNum < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(requestNum, 2);
+        expect(File(tempRefPath).existsSync(), isTrue);
+
+        // While round 2 session is still active, check active API session protection by rejecting round 1's session?
+        // Actually round 1 already completed its session, so test active API session protection inside a single 2-pane batch:
+        round2Gate.complete();
+        await batchFuture;
+        // Once all rounds finish and holds release, orphaned temp file is deleted.
+        expect(File(tempRefPath).existsSync(), isFalse);
+        // Both rounds received text + reference image part (2 parts).
+        expect(observedRefPayloadLengths, [2, 2]);
+      },
+    );
+
+    test(
+      'WorkspaceController protects active API generation session from purgeRejectedLibraryImages',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ws_protect_api_');
+        final repo = LibraryRepository(
+          databasePathOverride: p.join(tempDir.path, 'protect.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        addTearDown(() async {
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+
+        final pane1Gate = Completer<void>();
+        var calls = 0;
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => MockClient((_) async {
+            calls++;
+            if (calls == 2) {
+              await pane1Gate.future;
+            }
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(service.dispose);
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(() async {
+          if (!pane1Gate.isCompleted) pane1Gate.complete();
+          controller.dispose();
+        });
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+        controller.setLayout(PaneLayout.dual);
+        await controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'AIzaProtectKey'),
+        );
+
+        final broadcastFuture = controller.broadcastPromptAndImages(
+          prompt: 'protect active session',
+        );
+        // Wait for pane 0 image to be saved while pane 1 is still waiting on pane1Gate.
+        for (var i = 0; i < 60 && controller.latestSession == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        final activeSession = controller.latestSession;
+        expect(activeSession, isNotNull);
+        expect(activeSession!.images, hasLength(1));
+
+        // Mark pane 0 image rejected while pane 1 is still running for the same session.
+        await controller.updateImageReview(
+          imageId: activeSession.images.first.id,
+          status: ReviewStatus.rejected,
+        );
+        // Active API session must be protected from empty-session deletion while pane 1 is still running.
+        final purgeWhileActive = await controller.purgeRejectedLibraryImages();
+        expect(purgeWhileActive.deletedImages, 1);
+        expect(purgeWhileActive.deletedSessions, 0);
+        expect(await controller.loadSessionById(activeSession.id), isNotNull);
+
+        pane1Gate.complete();
+        await broadcastFuture;
+
+        // Pane 1 succeeded saving into the protected active session; after completion, purging removes the empty session.
+        final finalSession = await controller.loadSessionById(activeSession.id);
+        expect(finalSession, isNotNull);
+        expect(finalSession!.images, hasLength(1));
+        await controller.updateImageReview(
+          imageId: finalSession.images.single.id,
+          status: ReviewStatus.rejected,
+        );
+        final purgeAfterDone = await controller.purgeRejectedLibraryImages();
+        expect(purgeAfterDone.deletedImages, 1);
+        expect(purgeAfterDone.deletedSessions, 1);
+      },
+    );
+
+    test(
+      'WorkspaceController prompt history & templates discard stale async responses',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ws_prompt_seq_');
+        final repo = _SlowPromptSeqRepository(
+          databasePathOverride: p.join(tempDir.path, 'seq.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        addTearDown(() async {
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+
+        await controller.recordPromptHistory('initial prompt');
+        expect(controller.promptHistory.map((e) => e.prompt), ['initial prompt']);
+
+        // Stall recordPromptHistory on listPromptHistory while clearPromptHistory runs.
+        final historyListGate = Completer<void>();
+        repo.listHistoryGate = historyListGate;
+        final slowRecord = controller.recordPromptHistory('stale prompt');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        await controller.clearPromptHistory();
+        expect(controller.promptHistory, isEmpty);
+
+        repo.listHistoryGate = null;
+        historyListGate.complete();
+        await slowRecord;
+        // Must remain empty — stale slowRecord must NOT overwrite clearPromptHistory.
+        expect(controller.promptHistory, isEmpty);
+
+        // Same check for templates: stale refreshPromptLibrary must not overwrite newer savePromptTemplate.
+        final tplListGate = Completer<void>();
+        repo.listTemplatesGate = tplListGate;
+        final slowRefresh = controller.refreshPromptLibrary();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        repo.listTemplatesGate = null;
+        await controller.savePromptTemplate(title: 'New Tpl', content: 'Body');
+        expect(controller.promptTemplates.map((t) => t.title), ['New Tpl']);
+
+        tplListGate.complete();
+        await slowRefresh;
+        expect(controller.promptTemplates.map((t) => t.title), ['New Tpl']);
+      },
+    );
+
+    test(
+      'startApiAutoBatch ignores WebView mode mutations, awaits pending settings before validation/cost check, and records prompt history once',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ws_api_prep_');
+        final repo = _CountingPromptRepo(
+          databasePathOverride: p.join(tempDir.path, 'prep.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        addTearDown(() async {
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(
+            maxRetries: 0,
+            transientClientFactory: () => MockClient((_) async {
+              return http.Response(
+                jsonEncode({
+                  'candidates': [
+                    {
+                      'content': {
+                        'parts': [
+                          {
+                            'inlineData': {
+                              'mimeType': 'image/png',
+                              'data': base64Encode(valid1x1Png),
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }),
+                200,
+              );
+            }),
+          ),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+
+        // 1) In WebView mode, startApiAutoBatch must NOT mutate targetCount/maxCostUsd.
+        controller.setApiAutoBatchTargetCount(6);
+        controller.setApiAutoBatchMaxCostUsd(1.50);
+        await controller.startApiAutoBatch(
+          prompt: 'should not mutate',
+          targetCount: 40,
+          maxCostUsd: 9.99,
+        );
+        expect(controller.apiAutoBatchTargetCount, 6);
+        expect(controller.apiAutoBatchMaxCostUsd, 1.50);
+
+        // 2) Pending settings mutation completing right as startApiAutoBatch begins must be seen by validation & Round 1 cost check.
+        controller.setMode(WorkspaceMode.api);
+        controller.setLayout(PaneLayout.single);
+        // Queue settings mutation setting API key AND 8K resolution ($0.134/img > $0.10 vs 1K $0.0336/img < $0.10).
+        final settingsFuture = controller.mutateSettings(
+          (s) => s.copyWith(
+            geminiApiKey: 'AIzaQueuedKey',
+            apiModelId: 'gemini-nano-banana-3',
+            imageResolution: ImageResolution.eightK,
+          ),
+        );
+        // Estimated 8K cost for gemini-nano-banana-3 exceeds $0.10, while 1K ($0.0336) would not.
+        await controller.startApiAutoBatch(
+          prompt: 'queued settings batch',
+          targetCount: 2,
+          maxCostUsd: 0.10,
+        );
+        await settingsFuture;
+        // Must have awaited queued API key & seen 8K cost cap exceed $0.10 rather than failing "API key missing" or starting at 1K cost.
+        expect(controller.lastGlobalNotice, contains('1回の推定コスト (\$0.134) が上限'));
+        expect(controller.lastGlobalNotice, isNot(contains('未設定')));
+
+        // 3) Multi-round batch records prompt history only once.
+        repo.recordHistoryCalls = 0;
+        await controller.startApiAutoBatch(
+          prompt: 'multi round once',
+          targetCount: 2,
+          maxCostUsd: 5.00,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.apiAutoBatchGeneratedCount, 2);
+        expect(repo.recordHistoryCalls, 1);
+      },
+    );
+
+    test(
+      'restoreSessionToWorkspace blocks during active single-pane API regen and switches mode atomically before settings apply',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ws_restore_');
+        final repo = LibraryRepository(
+          databasePathOverride: p.join(tempDir.path, 'restore.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        addTearDown(() async {
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+
+        final paneGate = Completer<void>();
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => MockClient((_) async {
+            await paneGate.future;
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(service.dispose);
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(() async {
+          if (!paneGate.isCompleted) paneGate.complete();
+          controller.dispose();
+        });
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+        controller.setLayout(PaneLayout.single);
+        await controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'AIzaRestoreKey'),
+        );
+
+        final loadedUrls = <String>[];
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: loadedUrls.add,
+            onEvaluateJavascript: (_) {},
+          ),
+        );
+        controller.registerWebController(0, fakeCtrl);
+
+        final regenFuture = controller.regenerateSingleApiPane(
+          paneIndex: 0,
+          prompt: 'in flight single',
+        );
+        for (var i = 0; i < 40 && !controller.hasActiveApiGeneration; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(controller.hasActiveApiGeneration, isTrue);
+
+        final webSession = GenerationSession(
+          id: 'web_s1',
+          prompt: 'restored web prompt',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.webview,
+          modelId: 'gemini-nano-banana-2.1',
+          aspectRatio: '16:9',
+          createdAt: DateTime.now(),
+        );
+        // Must be rejected while single-pane API generation is active.
+        final blockedResult = await controller.restoreSessionToWorkspace(webSession);
+        expect(blockedResult, isNull);
+        expect(controller.mode, WorkspaceMode.api);
+        expect(controller.lastGlobalNotice, contains('復元はできません'));
+
+        paneGate.complete();
+        await regenFuture;
+
+        // Now switch to WebView text mode first, then restore the WebView image session.
+        controller.setMode(WorkspaceMode.webview);
+        await controller.setWebViewContentMode(WebViewContentMode.text);
+        loadedUrls.clear();
+
+        final restoredResult = await controller.restoreSessionToWorkspace(webSession);
+        expect(restoredResult, isNotNull);
+        expect(controller.mode, WorkspaceMode.webview);
+        expect(controller.webViewContentMode, WebViewContentMode.image);
+        expect(controller.lastRestoredPrompt, 'restored web prompt');
+        expect(controller.settings.aspectRatio, '16:9');
+        expect(loadedUrls, isNotEmpty);
+        expect(loadedUrls.last, contains('gemini-nano-banana-2.1'));
+      },
+    );
+  });
+}
+
+class _CapturingMockClient extends http.BaseClient {
+  _CapturingMockClient(this._handler);
+  final Future<http.Response> Function(http.Request req) _handler;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final bodyBytes = await request.finalize().toBytes();
+    final copy = http.Request(request.method, request.url)
+      ..headers.addAll(request.headers)
+      ..bodyBytes = bodyBytes;
+    final resp = await _handler(copy);
+    return http.StreamedResponse(
+      Stream<List<int>>.value(resp.bodyBytes),
+      resp.statusCode,
+      headers: resp.headers,
+      request: request,
+    );
+  }
+}
+
+class _SlowPromptSeqRepository extends LibraryRepository {
+  _SlowPromptSeqRepository({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  Completer<void>? listHistoryGate;
+  Completer<void>? listTemplatesGate;
+
+  @override
+  Future<List<PromptHistoryEntry>> listPromptHistory({int limit = 100}) async {
+    final gate = listHistoryGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    return super.listPromptHistory(limit: limit);
+  }
+
+  @override
+  Future<List<PromptTemplate>> listPromptTemplates({
+    String? category,
+    String? query,
+  }) async {
+    final gate = listTemplatesGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    return super.listPromptTemplates(category: category, query: query);
+  }
+}
+
+class _CountingPromptRepo extends LibraryRepository {
+  _CountingPromptRepo({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  int recordHistoryCalls = 0;
+
+  @override
+  Future<void> recordPromptHistory(
+    String prompt, {
+    int maxEntries = LibraryRepository.defaultMaxPromptHistory,
+    DateTime? usedAt,
+  }) {
+    recordHistoryCalls++;
+    return super.recordPromptHistory(
+      prompt,
+      maxEntries: maxEntries,
+      usedAt: usedAt,
+    );
+  }
 }

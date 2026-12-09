@@ -100,6 +100,9 @@ class HeadlessBatchController extends ChangeNotifier {
   Completer<void>? _captureWakeup;
   final Set<void Function()> _cancelWaiters = {};
   final Set<Timer> _activeTimers = {};
+  bool _isCleaningUp = false;
+  bool get isCleaningUp => _isCleaningUp;
+
   bool _isDisposed = false;
 
   bool hasInFlightSaveForPane(int paneIndex) =>
@@ -349,7 +352,7 @@ class HeadlessBatchController extends ChangeNotifier {
     required HeadlessBatchWebViewAdapter webAdapter,
   }) async {
     if (_isDisposed) return;
-    if (isBroadcasting() || _isRunning) return;
+    if (isBroadcasting() || _isRunning || _isCleaningUp) return;
 
     if (!isHeadlessActive()) {
       setGlobalNotice('指定枚数の自動連続生成はヘッドレスモード専用機能です。', notify: true);
@@ -954,45 +957,51 @@ class HeadlessBatchController extends ChangeNotifier {
       stopReason = 'エラーが発生しました: $e';
     } finally {
       if (currentRunSeq == _runSeq) {
-        _isRunning = false;
-        final wasStopped = _stopRequested;
-        _stopRequested = false;
-        _roundCapturedPanes.clear();
-        _roundActivePanes.clear();
-        _inFlightSaveCounts.clear();
-        wakeWaiters();
-        if (!_isDisposed) {
-          if (!preserveCustomNotice) {
-            if (_generatedCount >= resolvedTarget) {
-              setGlobalNotice(
-                'ヘッドレス自動生成が完了しました（$_generatedCount / $resolvedTarget 枚をライブラリに保存）。',
-                notify: false,
-              );
-            } else if (wasStopped) {
-              setGlobalNotice(
-                'ヘッドレス自動生成を停止しました（$_generatedCount / $resolvedTarget 枚保存済み）。',
-                notify: false,
-              );
-            } else if (stopReason != null) {
-              setGlobalNotice(
-                'ヘッドレス自動生成を終了しました（$_generatedCount / $resolvedTarget 枚）: $stopReason',
-                notify: false,
-              );
+        _isCleaningUp = true;
+        try {
+          _isRunning = false;
+          final wasStopped = _stopRequested;
+          _stopRequested = false;
+          _roundCapturedPanes.clear();
+          _roundActivePanes.clear();
+          _inFlightSaveCounts.clear();
+          wakeWaiters();
+          if (!_isDisposed) {
+            if (!preserveCustomNotice) {
+              if (_generatedCount >= resolvedTarget) {
+                setGlobalNotice(
+                  'ヘッドレス自動生成が完了しました（$_generatedCount / $resolvedTarget 枚をライブラリに保存）。',
+                  notify: false,
+                );
+              } else if (wasStopped) {
+                setGlobalNotice(
+                  'ヘッドレス自動生成を停止しました（$_generatedCount / $resolvedTarget 枚保存済み）。',
+                  notify: false,
+                );
+              } else if (stopReason != null) {
+                setGlobalNotice(
+                  'ヘッドレス自動生成を終了しました（$_generatedCount / $resolvedTarget 枚）: $stopReason',
+                  notify: false,
+                );
+              }
             }
-          }
-          try {
-            await Future.wait([
-              for (var i = 0; i < 4; i++)
-                if (webAdapter.controllerForPane(i) != null)
-                  webAdapter.installObserverOnPane(i, forceConfigUpdate: true),
-            ]);
-          } catch (_) {}
-          if (!_isDisposed && currentRunSeq == _runSeq) {
             _safeNotifyListeners();
             try {
-              await refreshLibrary();
+              await Future.wait([
+                for (var i = 0; i < 4; i++)
+                  if (webAdapter.controllerForPane(i) != null)
+                    webAdapter.installObserverOnPane(i, forceConfigUpdate: true),
+              ]);
             } catch (_) {}
           }
+        } finally {
+          _isCleaningUp = false;
+        }
+        if (!_isDisposed && currentRunSeq == _runSeq) {
+          _safeNotifyListeners();
+          try {
+            await refreshLibrary();
+          } catch (_) {}
         }
       }
     }

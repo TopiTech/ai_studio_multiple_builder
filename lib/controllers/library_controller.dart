@@ -168,8 +168,6 @@ class LibraryController extends ChangeNotifier {
         _safeNotifyListeners();
         return session;
       }
-      final cached = findSessionById(sessionId);
-      if (cached != null) return cached;
     }
     final fallback = findSessionById(sessionId) ?? lastFetched;
     if (fallback != null && !_deletedSessionIds.contains(sessionId)) {
