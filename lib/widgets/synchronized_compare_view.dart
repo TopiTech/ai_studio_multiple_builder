@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +13,32 @@ import 'safe_file_image.dart';
 import 'ui_helpers.dart';
 
 enum CompareViewMode { quad, sideBySide, single }
+
+enum AbCompareSubMode {
+  sideBySide('並列', Icons.view_column),
+  wipe('ワイプ', Icons.compare),
+  flicker('フリッカー', Icons.flaky);
+
+  const AbCompareSubMode(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+class _WipeRightClipper extends CustomClipper<Rect> {
+  const _WipeRightClipper(this.fraction);
+
+  final double fraction;
+
+  @override
+  Rect getClip(Size size) {
+    final left = (size.width * fraction).clamp(0.0, size.width);
+    return Rect.fromLTRB(left, 0, size.width, size.height);
+  }
+
+  @override
+  bool shouldReclip(covariant _WipeRightClipper oldClipper) =>
+      oldClipper.fraction != fraction;
+}
 
 class SynchronizedCompareView extends StatefulWidget {
   const SynchronizedCompareView({
@@ -32,6 +59,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   final FocusNode _focusNode = FocusNode();
   bool _syncZoom = true;
   CompareViewMode _viewMode = CompareViewMode.quad;
+  AbCompareSubMode _abSubMode = AbCompareSubMode.sideBySide;
+  double _wipeFraction = 0.5;
+  bool _flickerToggledB = false;
+  bool _flickerSpaceHeld = false;
+  int _quadPageIndex = 0;
   int _selectedSingleIndex = 0;
   int _compareIndexA = 0;
   int _compareIndexB = 1;
@@ -65,9 +97,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         !identical(oldWidget.controller, widget.controller)) {
       if (oldWidget.sessionId != widget.sessionId) {
         _resetZoom();
+        _quadPageIndex = 0;
         _selectedSingleIndex = 0;
         _compareIndexA = 0;
         _compareIndexB = 1;
+        _wipeFraction = 0.5;
+        _flickerToggledB = false;
+        _flickerSpaceHeld = false;
       }
       _loadSessionIfNeeded();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -336,16 +372,41 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     );
   }
 
+  int _quadPageCount(int totalImages) =>
+      totalImages <= 0 ? 1 : ((totalImages + 3) ~/ 4);
+
+  void _setQuadPage(int nextPage, int pageCount) {
+    final clamped = nextPage.clamp(0, pageCount - 1);
+    if (clamped == _quadPageIndex) return;
+    setState(() => _quadPageIndex = clamped);
+  }
+
+  bool get _isFlickerShowingB =>
+      _flickerSpaceHeld ? !_flickerToggledB : _flickerToggledB;
+
   void _handleKeyEvent(KeyEvent event, List<GeneratedImageRecord> images) {
-    if (event is! KeyDownEvent) return;
     if (ModalRoute.of(context)?.isCurrent != true) return;
+
+    final key = event.logicalKey;
+    if (_viewMode == CompareViewMode.sideBySide &&
+        _abSubMode == AbCompareSubMode.flicker &&
+        key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent && !_flickerSpaceHeld) {
+        setState(() => _flickerSpaceHeld = true);
+      } else if (event is KeyUpEvent && _flickerSpaceHeld) {
+        setState(() => _flickerSpaceHeld = false);
+      }
+      return;
+    }
+
+    if (event is! KeyDownEvent) return;
     final hardware = HardwareKeyboard.instance;
     if (hardware.isControlPressed ||
         hardware.isAltPressed ||
         hardware.isMetaPressed) {
       return;
     }
-    final key = event.logicalKey;
+
     if (key == LogicalKeyboardKey.keyZ) {
       _resetZoom();
       return;
@@ -354,6 +415,19 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       _toggleSyncZoom();
       return;
     }
+
+    final pageCount = _quadPageCount(images.length);
+    if (_viewMode == CompareViewMode.quad && pageCount > 1) {
+      if (key == LogicalKeyboardKey.bracketLeft || event.character == '[') {
+        _setQuadPage(_quadPageIndex - 1, pageCount);
+        return;
+      }
+      if (key == LogicalKeyboardKey.bracketRight || event.character == ']') {
+        _setQuadPage(_quadPageIndex + 1, pageCount);
+        return;
+      }
+    }
+
     final digitIndex = switch (key) {
       LogicalKeyboardKey.digit1 || LogicalKeyboardKey.numpad1 => 0,
       LogicalKeyboardKey.digit2 || LogicalKeyboardKey.numpad2 => 1,
@@ -361,13 +435,36 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       LogicalKeyboardKey.digit4 || LogicalKeyboardKey.numpad4 => 3,
       _ => -1,
     };
-    if (digitIndex >= 0 && digitIndex < images.length) {
-      final target = images[digitIndex];
+    if (digitIndex < 0 || images.isEmpty) return;
+
+    GeneratedImageRecord? target;
+    switch (_viewMode) {
+      case CompareViewMode.quad:
+        final safePage = _quadPageIndex.clamp(0, pageCount - 1);
+        final pageStart = safePage * 4;
+        final targetIndex = pageStart + digitIndex;
+        if (targetIndex < images.length) {
+          target = images[targetIndex];
+        }
+      case CompareViewMode.sideBySide:
+        if (digitIndex == 0) {
+          target = images[_compareIndexA.clamp(0, images.length - 1)];
+        } else if (digitIndex == 1) {
+          target = images[_compareIndexB.clamp(0, images.length - 1)];
+        }
+      case CompareViewMode.single:
+        if (digitIndex == 0) {
+          target = images[_selectedSingleIndex.clamp(0, images.length - 1)];
+        }
+    }
+
+    if (target != null) {
+      final resolved = target;
       runGuardedUiAction(
         context,
         () => widget.controller.updateImageReview(
-          imageId: target.id,
-          status: target.status == ReviewStatus.picked
+          imageId: resolved.id,
+          status: resolved.status == ReviewStatus.picked
               ? ReviewStatus.unreviewed
               : ReviewStatus.picked,
         ),
@@ -395,6 +492,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
         final images = session.images;
         final theme = Theme.of(context);
+        final shortcutHint =
+            _viewMode == CompareViewMode.sideBySide &&
+                _abSubMode == AbCompareSubMode.flicker
+            ? 'ショートカット: [Space長押し/タップ] A/B切替 / [Z] ズーム解除 / [1-2] 採用切替'
+            : (images.length > 4 && _viewMode == CompareViewMode.quad
+                  ? 'ショートカット: [1-4] 表示ページ採用切替 / [[] 前へ / []] 次へ / [Z] ズーム解除 / [S] 同期切替'
+                  : 'ショートカット: [1-4] 採用切替 / [Z] ズーム解除 / [S] 同期切替');
 
         return KeyboardListener(
           focusNode: _focusNode,
@@ -481,8 +585,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                           ),
                         ],
                         selected: {_viewMode},
-                        onSelectionChanged: (s) =>
-                            setState(() => _viewMode = s.first),
+                        onSelectionChanged: (s) => setState(() {
+                          _viewMode = s.first;
+                          _flickerSpaceHeld = false;
+                        }),
                       ),
                       FilterChip(
                         label: const Text('同期ズーム'),
@@ -505,7 +611,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                       ),
                       Text(
-                        'ショートカット: [1-4] 採用切替 / [Z] ズーム解除 / [S] 同期切替',
+                        shortcutHint,
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.outline,
                         ),
@@ -529,20 +635,44 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   Widget _buildComparisonBody(List<GeneratedImageRecord> images) {
     switch (_viewMode) {
       case CompareViewMode.quad:
-        final displayList = images.take(4).toList();
+        final pageCount = _quadPageCount(images.length);
+        final safePage = _quadPageIndex.clamp(0, pageCount - 1);
+        final startIdx = safePage * 4;
+        final endIdx = min(startIdx + 4, images.length);
+        final displayList = images.sublist(startIdx, endIdx);
         return Column(
           children: [
             if (images.length > 4)
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    '先頭4枚を表示中（全${images.length}枚:「A/B」「単体」タブですべて確認できます）',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Theme.of(context).colorScheme.outline,
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    IconButton.outlined(
+                      tooltip: '前のページ ([)',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.chevron_left),
+                      onPressed: safePage > 0
+                          ? () => _setQuadPage(safePage - 1, pageCount)
+                          : null,
                     ),
-                  ),
+                    Text(
+                      'ページ ${safePage + 1} / $pageCount（全${images.length}枚・${startIdx + 1}〜$endIdx枚目を表示中）',
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    IconButton.outlined(
+                      tooltip: '次のページ (])',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.chevron_right),
+                      onPressed: safePage < pageCount - 1
+                          ? () => _setQuadPage(safePage + 1, pageCount)
+                          : null,
+                    ),
+                  ],
                 ),
               ),
             Expanded(
@@ -568,6 +698,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       itemBuilder: (context, idx) => _buildInspectTile(
                         record: displayList[idx],
                         transformController: _transformControllers[idx],
+                        badgePrefix: '[${idx + 1}] ',
                       ),
                     );
                   },
@@ -580,19 +711,41 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       case CompareViewMode.sideBySide:
         final idxA = _compareIndexA.clamp(0, images.length - 1);
         final idxB = _compareIndexB.clamp(0, images.length - 1);
+        final recordA = images[idxA];
+        final recordB = images[idxB];
         return Column(
           children: [
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               child: Wrap(
-                spacing: 16,
-                runSpacing: 4,
+                spacing: 12,
+                runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  SegmentedButton<AbCompareSubMode>(
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: [
+                      for (final mode in AbCompareSubMode.values)
+                        ButtonSegment(
+                          value: mode,
+                          icon: Icon(mode.icon, size: 15),
+                          label: Text(mode.label),
+                        ),
+                    ],
+                    selected: {_abSubMode},
+                    onSelectionChanged: (s) => setState(() {
+                      _abSubMode = s.first;
+                      _flickerSpaceHeld = false;
+                    }),
+                  ),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('左 (A): '),
+                      const Text('A: '),
                       DropdownButton<int>(
                         value: idxA,
                         items: List.generate(
@@ -613,7 +766,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('右 (B): '),
+                      const Text('B: '),
                       DropdownButton<int>(
                         value: idxB,
                         items: List.generate(
@@ -635,26 +788,38 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               ),
             ),
             Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _buildInspectTile(
-                        record: images[idxA],
-                        transformController: _transformControllers[0],
+              child: switch (_abSubMode) {
+                AbCompareSubMode.sideBySide => Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _buildInspectTile(
+                          record: recordA,
+                          transformController: _transformControllers[0],
+                          badgePrefix: 'A: ',
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _buildInspectTile(
-                        record: images[idxB],
-                        transformController: _transformControllers[1],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _buildInspectTile(
+                          record: recordB,
+                          transformController: _transformControllers[1],
+                          badgePrefix: 'B: ',
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
+                AbCompareSubMode.wipe => _buildWipeComparison(
+                  recordA: recordA,
+                  recordB: recordB,
+                ),
+                AbCompareSubMode.flicker => _buildFlickerComparison(
+                  recordA: recordA,
+                  recordB: recordB,
+                ),
+              },
             ),
           ],
         );
@@ -696,9 +861,316 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     }
   }
 
+  Widget _buildWipeComparison({
+    required GeneratedImageRecord recordA,
+    required GeneratedImageRecord recordB,
+  }) {
+    final theme = Theme.of(context);
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final splitX = (width * _wipeFraction).clamp(0.0, width);
+                return Container(
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerLowest,
+                    border: Border.all(color: theme.dividerColor, width: 1.5),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      InteractiveViewer(
+                        key: ValueKey('wipe_viewer_a_${recordA.id}'),
+                        transformationController: _transformControllers[0],
+                        minScale: 1.0,
+                        maxScale: 8.0,
+                        child: SizedBox.expand(
+                          child: Center(
+                            child: Image(
+                              image: SafeFileImage(File(recordA.filePath)),
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) =>
+                                  const Icon(Icons.broken_image, size: 40),
+                            ),
+                          ),
+                        ),
+                      ),
+                      ClipRect(
+                        clipper: _WipeRightClipper(_wipeFraction),
+                        child: IgnorePointer(
+                          child: InteractiveViewer(
+                            key: ValueKey('wipe_viewer_b_${recordB.id}'),
+                            transformationController: _transformControllers[0],
+                            minScale: 1.0,
+                            maxScale: 8.0,
+                            child: SizedBox.expand(
+                              child: Center(
+                                child: Image(
+                                  image: SafeFileImage(File(recordB.filePath)),
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (_, _, _) =>
+                                      const Icon(Icons.broken_image, size: 40),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        left: (splitX - 1).clamp(0.0, max(0.0, width - 2)),
+                        top: 0,
+                        bottom: 0,
+                        width: 2,
+                        child: const IgnorePointer(
+                          child: ColoredBox(color: Colors.white),
+                        ),
+                      ),
+                      Positioned(
+                        left: (splitX - 20).clamp(0.0, max(0.0, width - 40)),
+                        top: 0,
+                        bottom: 0,
+                        width: 40,
+                        child: GestureDetector(
+                          key: const ValueKey('wipe_divider_handle'),
+                          behavior: HitTestBehavior.translucent,
+                          onHorizontalDragUpdate: (details) {
+                            if (width <= 0) return;
+                            setState(() {
+                              _wipeFraction =
+                                  ((_wipeFraction * width + details.delta.dx) /
+                                          width)
+                                      .clamp(0.0, 1.0);
+                            });
+                          },
+                          child: Center(
+                            child: Container(
+                              width: 28,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primary,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: Colors.white,
+                                  width: 2,
+                                ),
+                              ),
+                              child: Icon(
+                                Icons.compare_arrows,
+                                size: 16,
+                                color: theme.colorScheme.onPrimary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 8,
+                        left: 8,
+                        child: _OverlayBadge(
+                          text: 'A: 画面 ${recordA.paneIndex + 1}',
+                        ),
+                      ),
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: _OverlayBadge(
+                          text: 'B: 画面 ${recordB.paneIndex + 1}',
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: Row(
+            children: [
+              Text('A', style: theme.textTheme.labelMedium),
+              Expanded(
+                child: Slider(
+                  value: _wipeFraction,
+                  onChanged: (v) => setState(() => _wipeFraction = v),
+                ),
+              ),
+              Text('B', style: theme.textTheme.labelMedium),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFlickerComparison({
+    required GeneratedImageRecord recordA,
+    required GeneratedImageRecord recordB,
+  }) {
+    final theme = Theme.of(context);
+    final showingB = _isFlickerShowingB;
+    final activeRecord = showingB ? recordB : recordA;
+    final activeLabel = showingB ? 'B' : 'A';
+
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerLowest,
+          border: Border.all(
+            color: showingB
+                ? theme.colorScheme.secondary
+                : theme.colorScheme.primary,
+            width: 2,
+          ),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          children: [
+            Container(
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              color: theme.colorScheme.surfaceContainerHighest,
+              child: Row(
+                children: [
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    backgroundColor: showingB
+                        ? theme.colorScheme.secondaryContainer
+                        : theme.colorScheme.primaryContainer,
+                    label: Text(
+                      '表示中: $activeLabel (画面 ${activeRecord.paneIndex + 1})',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: () {
+                      setState(() => _flickerToggledB = !_flickerToggledB);
+                      _focusNode.requestFocus();
+                    },
+                    icon: const Icon(Icons.swap_horiz, size: 16),
+                    label: const Text('A/B 切替'),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                  const Spacer(),
+                  ReviewActionButtons(
+                    record: activeRecord,
+                    compact: false,
+                    foldUtilityActions: true,
+                    usesShareSheet:
+                        widget.controller.imagePlatformActions.usesShareSheet,
+                    onTogglePicked: () => runGuardedUiAction(
+                      context,
+                      () => widget.controller.updateImageReview(
+                        imageId: activeRecord.id,
+                        status: activeRecord.status == ReviewStatus.picked
+                            ? ReviewStatus.unreviewed
+                            : ReviewStatus.picked,
+                      ),
+                      errorPrefix: '採用状態の更新に失敗しました',
+                    ),
+                    onToggleRejected: () => runGuardedUiAction(
+                      context,
+                      () => widget.controller.updateImageReview(
+                        imageId: activeRecord.id,
+                        status: activeRecord.status == ReviewStatus.rejected
+                            ? ReviewStatus.unreviewed
+                            : ReviewStatus.rejected,
+                      ),
+                      errorPrefix: '却下状態の更新に失敗しました',
+                    ),
+                    onToggleFavorite: () => runGuardedUiAction(
+                      context,
+                      () => widget.controller.updateImageReview(
+                        imageId: activeRecord.id,
+                        isFavorite: !activeRecord.isFavorite,
+                      ),
+                      errorPrefix: 'お気に入り更新に失敗しました',
+                    ),
+                    onEditNote: () => _editNote(activeRecord),
+                    onAddToReference: () =>
+                        _handleAddToReference(activeRecord),
+                    onCopyOrShare: () => _handleCopyOrShare(activeRecord),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: GestureDetector(
+                key: const ValueKey('flicker_tap_surface'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() => _flickerToggledB = !_flickerToggledB);
+                  _focusNode.requestFocus();
+                },
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    InteractiveViewer(
+                      key: ValueKey(
+                        'flicker_viewer_${recordA.id}_${recordB.id}',
+                      ),
+                      transformationController: _transformControllers[0],
+                      minScale: 1.0,
+                      maxScale: 8.0,
+                      child: SizedBox.expand(
+                        child: IndexedStack(
+                          index: showingB ? 1 : 0,
+                          sizing: StackFit.expand,
+                          children: [
+                            Center(
+                              child: Image(
+                                image: SafeFileImage(File(recordA.filePath)),
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) =>
+                                    const Icon(Icons.broken_image, size: 40),
+                              ),
+                            ),
+                            Center(
+                              child: Image(
+                                image: SafeFileImage(File(recordB.filePath)),
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) =>
+                                    const Icon(Icons.broken_image, size: 40),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      bottom: 10,
+                      left: 10,
+                      child: _OverlayBadge(
+                        text: '画像タップ または スペースキー長押しで A/B 切替（現在: $activeLabel）',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildInspectTile({
     required GeneratedImageRecord record,
     required TransformationController transformController,
+    String badgePrefix = '',
   }) {
     final theme = Theme.of(context);
     Color borderColor = theme.dividerColor;
@@ -733,7 +1205,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   children: [
                     Expanded(
                       child: Text(
-                        '画面 ${record.paneIndex + 1}$durationSuffix',
+                        '$badgePrefix画面 ${record.paneIndex + 1}$durationSuffix',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.labelMedium?.copyWith(
@@ -814,6 +1286,33 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _OverlayBadge extends StatelessWidget {
+  const _OverlayBadge({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          text,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ),
     );
   }
