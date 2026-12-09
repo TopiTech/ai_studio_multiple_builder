@@ -1028,5 +1028,475 @@ void main() {
       expect(submitCalls, 6);
       expect(loadedUrls.length, 3);
     });
+
+    test('waits for capture without resetting panes even after >10 idle status polls', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+      await controller.setHeadlessMode(true);
+      controller.toggleTargetPane(2);
+      controller.toggleTargetPane(3);
+
+      final largeBytes = Uint8List(2048)
+        ..setRange(0, valid1x1Png.length, valid1x1Png);
+      final largeB64 = base64Encode(largeBytes);
+      final loadedUrls = <String>[];
+      var pane1StatusChecksInRound1 = 0;
+      var pane1CapturedInRound1 = false;
+      var reloadedBeforePane1Captured = false;
+
+      for (var paneIndex = 0; paneIndex < 2; paneIndex++) {
+        final idx = paneIndex;
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (url) {
+              if (!pane1CapturedInRound1) {
+                reloadedBeforePane1Captured = true;
+              }
+              loadedUrls.add('$idx:$url');
+            },
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              if (body.contains('filesInjected')) {
+                final round = controller.headlessAutoBatchRound;
+                if (idx == 0 || round > 1) {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 10)).then(
+                      (_) => controller.handleWebviewCapturedImage(
+                        paneIndex: idx,
+                        base64Data: largeB64,
+                        mimeType: 'image/png',
+                        isAutoCapture: true,
+                      ),
+                    ),
+                  );
+                } else {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 350)).then(
+                      (_) async {
+                        pane1CapturedInRound1 = true;
+                        await controller.handleWebviewCapturedImage(
+                          paneIndex: 1,
+                          base64Data: largeB64,
+                          mimeType: 'image/png',
+                          isAutoCapture: true,
+                        );
+                      },
+                    ),
+                  );
+                }
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'filesInjected': 0,
+                    'promptInjected': true,
+                    'submitted': true,
+                    'submitMethod': 'button.click',
+                    'rateLimited': false,
+                    'error': null,
+                  }),
+                );
+              }
+              if (idx == 1 && controller.headlessAutoBatchRound == 1 && !pane1CapturedInRound1) {
+                pane1StatusChecksInRound1++;
+              }
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'isGenerating': false,
+                  'isCapturing': false,
+                  'uncapturedCount': 0,
+                  'inFlightCount': 0,
+                  'rateLimited': false,
+                  'errorText': null,
+                  'imageCount': 0,
+                }),
+              );
+            },
+          ),
+        );
+        controller.registerWebController(idx, fakeCtrl);
+        controller.updateWebPaneVisitedUrl(idx, controller.activeAiStudioUrl);
+      }
+
+      await controller.startHeadlessAutoBatch(
+        prompt: 'wait beyond 10 idle polls',
+        targetCount: 4,
+        pollIntervalMs: 25,
+        roundTimeoutMs: 2000,
+        postResetDelayMs: 10,
+      );
+
+      expect(reloadedBeforePane1Captured, isFalse);
+      expect(pane1CapturedInRound1, isTrue);
+      expect(pane1StatusChecksInRound1, greaterThanOrEqualTo(10));
+      expect(controller.headlessAutoBatchGeneratedCount, 4);
+      expect(controller.headlessAutoBatchRound, 2);
+      expect(loadedUrls.length, 2);
+    });
+
+    test('does not reset panes or advance round when round times out with uncaptured panes', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+      await controller.setHeadlessMode(true);
+      controller.toggleTargetPane(2);
+      controller.toggleTargetPane(3);
+
+      final largeBytes = Uint8List(2048)
+        ..setRange(0, valid1x1Png.length, valid1x1Png);
+      final largeB64 = base64Encode(largeBytes);
+      final loadedUrls = <String>[];
+
+      for (var paneIndex = 0; paneIndex < 2; paneIndex++) {
+        final idx = paneIndex;
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (url) => loadedUrls.add('$idx:$url'),
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              if (body.contains('filesInjected')) {
+                if (idx == 0) {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 10)).then(
+                      (_) => controller.handleWebviewCapturedImage(
+                        paneIndex: 0,
+                        base64Data: largeB64,
+                        mimeType: 'image/png',
+                        isAutoCapture: true,
+                      ),
+                    ),
+                  );
+                }
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'filesInjected': 0,
+                    'promptInjected': true,
+                    'submitted': true,
+                    'submitMethod': 'button.click',
+                    'rateLimited': false,
+                    'error': null,
+                  }),
+                );
+              }
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'isGenerating': false,
+                  'isCapturing': false,
+                  'uncapturedCount': 0,
+                  'inFlightCount': 0,
+                  'rateLimited': false,
+                  'errorText': null,
+                  'imageCount': 0,
+                }),
+              );
+            },
+          ),
+        );
+        controller.registerWebController(idx, fakeCtrl);
+        controller.updateWebPaneVisitedUrl(idx, controller.activeAiStudioUrl);
+      }
+
+      await controller.startHeadlessAutoBatch(
+        prompt: 'timeout without reset',
+        targetCount: 4,
+        pollIntervalMs: 25,
+        roundTimeoutMs: 250,
+        postResetDelayMs: 10,
+      );
+
+      expect(loadedUrls, isEmpty);
+      expect(controller.headlessAutoBatchRound, 1);
+      expect(controller.headlessAutoBatchGeneratedCount, 1);
+      expect(controller.lastGlobalNotice, contains('画面をリセットせず'));
+    });
+
+    test('extends round deadline while pane is actively generating or capturing', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+      await controller.setHeadlessMode(true);
+      controller.toggleTargetPane(2);
+      controller.toggleTargetPane(3);
+
+      final largeBytes = Uint8List(2048)
+        ..setRange(0, valid1x1Png.length, valid1x1Png);
+      final largeB64 = base64Encode(largeBytes);
+      final loadedUrls = <String>[];
+      var pane1CapturedInRound1 = false;
+      var reloadedBeforePane1Captured = false;
+
+      for (var paneIndex = 0; paneIndex < 2; paneIndex++) {
+        final idx = paneIndex;
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (url) {
+              if (!pane1CapturedInRound1) {
+                reloadedBeforePane1Captured = true;
+              }
+              loadedUrls.add('$idx:$url');
+            },
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              if (body.contains('filesInjected')) {
+                final round = controller.headlessAutoBatchRound;
+                if (idx == 0 || round > 1) {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 10)).then(
+                      (_) => controller.handleWebviewCapturedImage(
+                        paneIndex: idx,
+                        base64Data: largeB64,
+                        mimeType: 'image/png',
+                        isAutoCapture: true,
+                      ),
+                    ),
+                  );
+                } else {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 350)).then(
+                      (_) async {
+                        pane1CapturedInRound1 = true;
+                        await controller.handleWebviewCapturedImage(
+                          paneIndex: 1,
+                          base64Data: largeB64,
+                          mimeType: 'image/png',
+                          isAutoCapture: true,
+                        );
+                      },
+                    ),
+                  );
+                }
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'filesInjected': 0,
+                    'promptInjected': true,
+                    'submitted': true,
+                    'submitMethod': 'button.click',
+                    'rateLimited': false,
+                    'error': null,
+                  }),
+                );
+              }
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'isGenerating': idx == 1 && controller.headlessAutoBatchRound == 1 && !pane1CapturedInRound1,
+                  'isCapturing': false,
+                  'uncapturedCount': 0,
+                  'inFlightCount': 0,
+                  'rateLimited': false,
+                  'errorText': null,
+                  'imageCount': 0,
+                }),
+              );
+            },
+          ),
+        );
+        controller.registerWebController(idx, fakeCtrl);
+        controller.updateWebPaneVisitedUrl(idx, controller.activeAiStudioUrl);
+      }
+
+      await controller.startHeadlessAutoBatch(
+        prompt: 'extend deadline while generating',
+        targetCount: 4,
+        pollIntervalMs: 25,
+        roundTimeoutMs: 250,
+        postResetDelayMs: 10,
+      );
+
+      expect(reloadedBeforePane1Captured, isFalse);
+      expect(pane1CapturedInRound1, isTrue);
+      expect(controller.headlessAutoBatchGeneratedCount, 4);
+      expect(controller.headlessAutoBatchRound, 2);
+      expect(loadedUrls.length, 2);
+    });
+
+    test('handles partial pane error without resetting pending healthy pane, and stops without reset when all panes error', () async {
+      // Sub-case A: pane 0 errors, pane 1 captures after 180ms -> waits for pane 1 before Round 2.
+      final controllerA = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+      );
+      addTearDown(controllerA.dispose);
+      await controllerA.initialize();
+      await controllerA.setWebViewContentMode(WebViewContentMode.image);
+      await controllerA.setHeadlessMode(true);
+      controllerA.toggleTargetPane(2);
+      controllerA.toggleTargetPane(3);
+
+      final largeBytes = Uint8List(2048)
+        ..setRange(0, valid1x1Png.length, valid1x1Png);
+      final largeB64 = base64Encode(largeBytes);
+      final loadedUrlsA = <String>[];
+      var pane1CapturedInRound1 = false;
+      var reloadedBeforePane1Captured = false;
+
+      for (var paneIndex = 0; paneIndex < 2; paneIndex++) {
+        final idx = paneIndex;
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (url) {
+              if (!pane1CapturedInRound1) {
+                reloadedBeforePane1Captured = true;
+              }
+              loadedUrlsA.add('$idx:$url');
+            },
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              if (body.contains('filesInjected')) {
+                final round = controllerA.headlessAutoBatchRound;
+                if (round > 1) {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 10)).then(
+                      (_) => controllerA.handleWebviewCapturedImage(
+                        paneIndex: idx,
+                        base64Data: largeB64,
+                        mimeType: 'image/png',
+                        isAutoCapture: true,
+                      ),
+                    ),
+                  );
+                } else if (idx == 1) {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 180)).then(
+                      (_) async {
+                        pane1CapturedInRound1 = true;
+                        await controllerA.handleWebviewCapturedImage(
+                          paneIndex: 1,
+                          base64Data: largeB64,
+                          mimeType: 'image/png',
+                          isAutoCapture: true,
+                        );
+                      },
+                    ),
+                  );
+                }
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'filesInjected': 0,
+                    'promptInjected': true,
+                    'submitted': true,
+                    'submitMethod': 'button.click',
+                    'rateLimited': false,
+                    'error': null,
+                  }),
+                );
+              }
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'isGenerating': false,
+                  'isCapturing': false,
+                  'uncapturedCount': 0,
+                  'inFlightCount': 0,
+                  'rateLimited': false,
+                  'errorText': (idx == 0 && controllerA.headlessAutoBatchRound == 1)
+                      ? 'Generation failed'
+                      : null,
+                  'imageCount': 0,
+                }),
+              );
+            },
+          ),
+        );
+        controllerA.registerWebController(idx, fakeCtrl);
+        controllerA.updateWebPaneVisitedUrl(idx, controllerA.activeAiStudioUrl);
+      }
+
+      await controllerA.startHeadlessAutoBatch(
+        prompt: 'partial error test',
+        targetCount: 3,
+        pollIntervalMs: 25,
+        roundTimeoutMs: 2000,
+        postResetDelayMs: 10,
+      );
+
+      expect(reloadedBeforePane1Captured, isFalse);
+      expect(pane1CapturedInRound1, isTrue);
+      expect(controllerA.headlessAutoBatchGeneratedCount, 3);
+      expect(controllerA.headlessAutoBatchRound, 2);
+      expect(loadedUrlsA.length, 2);
+
+      // Sub-case B: all panes error with 0 captures -> stops without resetting panes.
+      final controllerB = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+      );
+      addTearDown(controllerB.dispose);
+      await controllerB.initialize();
+      await controllerB.setWebViewContentMode(WebViewContentMode.image);
+      await controllerB.setHeadlessMode(true);
+      controllerB.toggleTargetPane(2);
+      controllerB.toggleTargetPane(3);
+
+      final loadedUrlsB = <String>[];
+      for (var paneIndex = 0; paneIndex < 2; paneIndex++) {
+        final idx = paneIndex;
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (url) => loadedUrlsB.add('$idx:$url'),
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              if (body.contains('filesInjected')) {
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'filesInjected': 0,
+                    'promptInjected': true,
+                    'submitted': true,
+                    'submitMethod': 'button.click',
+                    'rateLimited': false,
+                    'error': null,
+                  }),
+                );
+              }
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'isGenerating': false,
+                  'isCapturing': false,
+                  'uncapturedCount': 0,
+                  'inFlightCount': 0,
+                  'rateLimited': false,
+                  'errorText': 'Generation failed',
+                  'imageCount': 0,
+                }),
+              );
+            },
+          ),
+        );
+        controllerB.registerWebController(idx, fakeCtrl);
+        controllerB.updateWebPaneVisitedUrl(idx, controllerB.activeAiStudioUrl);
+      }
+
+      await controllerB.startHeadlessAutoBatch(
+        prompt: 'all error test',
+        targetCount: 4,
+        pollIntervalMs: 25,
+        roundTimeoutMs: 2000,
+        postResetDelayMs: 10,
+      );
+
+      expect(loadedUrlsB, isEmpty);
+      expect(controllerB.headlessAutoBatchRound, 1);
+      expect(controllerB.headlessAutoBatchGeneratedCount, 0);
+      expect(controllerB.lastGlobalNotice, contains('画面をリセットせず'));
+    });
   });
 }

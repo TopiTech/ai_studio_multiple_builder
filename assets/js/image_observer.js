@@ -88,10 +88,26 @@ function aiStudioInstallImageObserver(config) {
   ].join(',');
 
   function isVisible(el) {
-    if (!el || !el.isConnected) return false;
+    if (!el || !el.isConnected || el.hidden) return false;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
       return false;
+    }
+    const docEl = document.documentElement;
+    const viewportHidden = Boolean(
+      docEl && (docEl.clientWidth === 0 || docEl.clientHeight === 0)
+    );
+    if (viewportHidden) {
+      let cur = el.parentElement;
+      while (cur && cur !== document.body && cur !== docEl) {
+        if (cur.hidden) return false;
+        const parentStyle = window.getComputedStyle(cur);
+        if (parentStyle.display === 'none' || parentStyle.visibility === 'hidden' || parentStyle.opacity === '0') {
+          return false;
+        }
+        cur = cur.parentElement;
+      }
+      return true;
     }
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
@@ -281,7 +297,7 @@ function aiStudioInstallImageObserver(config) {
     for (let i = turns.length - 1; i >= 0; i--) {
       if (!isUserTurn(turns[i])) return turns[i];
     }
-    return turns.length > 0 ? turns[turns.length - 1] : null;
+    return null;
   }
 
   function isInsideNonOutputRegion(el) {
@@ -410,7 +426,7 @@ function aiStudioInstallImageObserver(config) {
     if (!cfg || !Array.isArray(cfg.selectors)) return [];
     const baseline = window.__aiStudioMultiBaselineSrcs;
     const turn = findTargetTurn();
-    const scopes = turn ? [turn] : [document];
+    const scopes = turn ? [turn, document] : [document];
     for (const scope of scopes) {
       const images = collectImages(scope, true).filter(
         (img) => !(baseline && baseline.has(img.src))

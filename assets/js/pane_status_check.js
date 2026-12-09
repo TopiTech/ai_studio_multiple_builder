@@ -1,9 +1,25 @@
 function aiStudioCheckPaneStatus(cfg) {
   function isVisible(el) {
-    if (!el || !el.isConnected) return false;
+    if (!el || !el.isConnected || el.hidden) return false;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
       return false;
+    }
+    const docEl = document.documentElement;
+    const viewportHidden = Boolean(
+      docEl && (docEl.clientWidth === 0 || docEl.clientHeight === 0)
+    );
+    if (viewportHidden) {
+      let cur = el.parentElement;
+      while (cur && cur !== document.body && cur !== docEl) {
+        if (cur.hidden) return false;
+        const parentStyle = window.getComputedStyle(cur);
+        if (parentStyle.display === 'none' || parentStyle.visibility === 'hidden' || parentStyle.opacity === '0') {
+          return false;
+        }
+        cur = cur.parentElement;
+      }
+      return true;
     }
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
@@ -54,7 +70,7 @@ function aiStudioCheckPaneStatus(cfg) {
     for (let i = turns.length - 1; i >= 0; i--) {
       if (!isUserTurn(turns[i])) return turns[i];
     }
-    return turns.length > 0 ? turns[turns.length - 1] : null;
+    return null;
   }
   let isGenerating = false;
   for (const s of stopSelectors) {

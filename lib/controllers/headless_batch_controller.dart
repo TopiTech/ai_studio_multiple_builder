@@ -493,6 +493,10 @@ class HeadlessBatchController extends ChangeNotifier {
         _safeNotifyListeners();
 
         if (roundNumber > 1) {
+          if (hasAnyInFlightSave) {
+            stopReason = '画像の保存完了を確認できなかったため、画面をリセットせず自動生成を停止しました。';
+            break;
+          }
           await _resetPanesForRound(
             roundCandidates,
             runSeq: currentRunSeq,
@@ -697,10 +701,14 @@ class HeadlessBatchController extends ChangeNotifier {
           continue;
         }
 
-        final roundDeadline = DateTime.now().add(
+        var roundDeadline = DateTime.now().add(
           Duration(milliseconds: safeRoundTimeoutMs),
         );
+        final hardRoundDeadline = DateTime.now().add(
+          Duration(milliseconds: safeRoundTimeoutMs * 3),
+        );
         final sawActivity = <int>{};
+        final failedPanes = <int>{};
         final idleSince = <int, DateTime>{};
         final idleChecks = <int, int>{};
         final observerTriggeredInRound = <int>{};
@@ -743,14 +751,18 @@ class HeadlessBatchController extends ChangeNotifier {
           }
 
           var allPendingDone = !hasAnyInFlightSave;
+          var anyActiveInPoll = hasAnyInFlightSave;
           for (var i = 0; i < pendingPanes.length; i++) {
             final paneIndex = pendingPanes[i];
             if (_roundCapturedPanes.contains(paneIndex) &&
                 !hasInFlightSaveForPane(paneIndex)) {
+              failedPanes.remove(paneIndex);
               continue;
             }
             if (hasInFlightSaveForPane(paneIndex)) {
+              anyActiveInPoll = true;
               sawActivity.add(paneIndex);
+              failedPanes.remove(paneIndex);
               idleSince.remove(paneIndex);
               idleChecks[paneIndex] = 0;
               allPendingDone = false;
@@ -787,7 +799,9 @@ class HeadlessBatchController extends ChangeNotifier {
                 isCapturing ||
                 inFlightCount > 0 ||
                 uncapturedCount > 0) {
+              anyActiveInPoll = true;
               sawActivity.add(paneIndex);
+              failedPanes.remove(paneIndex);
               idleSince.remove(paneIndex);
               idleChecks[paneIndex] = 0;
               allPendingDone = false;
@@ -831,12 +845,16 @@ class HeadlessBatchController extends ChangeNotifier {
                   now.difference(firstIdleAt).inMilliseconds <
                       requiredErrorIdleMs) {
                 allPendingDone = false;
+              } else {
+                failedPanes.add(paneIndex);
               }
               continue;
             }
 
+            // 未回収かつ明示的エラーもない画面は、完了・保存確認が取れるまで
+            // アイドル経過だけで待機を打ち切らない。
             final now = DateTime.now();
-            final firstIdleAt = idleSince.putIfAbsent(paneIndex, () => now);
+            idleSince.putIfAbsent(paneIndex, () => now);
             final nextIdle = (idleChecks[paneIndex] ?? 0) + 1;
             idleChecks[paneIndex] = nextIdle;
 
@@ -854,11 +872,18 @@ class HeadlessBatchController extends ChangeNotifier {
               );
             }
 
-            final requiredIdleCount = sawActivity.contains(paneIndex) ? 4 : 6;
-            final requiredIdleMs = safePollIntervalMs * requiredIdleCount;
-            if (nextIdle < requiredIdleCount ||
-                now.difference(firstIdleAt).inMilliseconds < requiredIdleMs) {
-              allPendingDone = false;
+            allPendingDone = false;
+          }
+
+          if (anyActiveInPoll) {
+            final extended = DateTime.now().add(
+              Duration(milliseconds: safeRoundTimeoutMs),
+            );
+            final capped = extended.isAfter(hardRoundDeadline)
+                ? hardRoundDeadline
+                : extended;
+            if (capped.isAfter(roundDeadline)) {
+              roundDeadline = capped;
             }
           }
 
@@ -889,29 +914,41 @@ class HeadlessBatchController extends ChangeNotifier {
           }
         }
 
-        if (_generatedCount > countBeforeRound) {
-          consecutiveNoProgressRounds = 0;
-          consecutiveRateLimitHits = 0;
-        } else if (roundRateLimited) {
-          consecutiveRateLimitHits++;
-          if (consecutiveRateLimitHits >= 3) {
-            stopReason = 'レート制限が連続して検知されたため安全停止しました。';
-            break;
-          }
-          final cooldownMs = 15000 * consecutiveRateLimitHits;
-          setGlobalNotice(
-            'レート制限を検知しました。${cooldownMs ~/ 1000}秒待機して再開します（$_generatedCount / $resolvedTarget 枚）...',
-            notify: true,
-          );
-          final ok = await delay(cooldownMs, runSeq: currentRunSeq);
-          if (!ok) break;
-        } else {
-          consecutiveNoProgressRounds++;
-          if (consecutiveNoProgressRounds >= 3) {
-            stopReason = '画像の生成・回収が連続して完了しなかったため自動生成を停止しました。';
-            break;
-          }
+        if (_isDisposed || _stopRequested || currentRunSeq != _runSeq) {
+          break;
         }
+        if (_generatedCount >= resolvedTarget && !hasAnyInFlightSave) {
+          break;
+        }
+
+        failedPanes.removeWhere(_roundCapturedPanes.contains);
+        final capturedInRound = _generatedCount - countBeforeRound;
+        final uncapturedNonFailedPanes = submittedPanes
+            .where(
+              (p) =>
+                  !_roundCapturedPanes.contains(p) && !failedPanes.contains(p),
+            )
+            .toList();
+
+        if (hasAnyInFlightSave) {
+          stopReason = '画像の保存完了を確認できなかったため、画面をリセットせず自動生成を停止しました。';
+          break;
+        }
+        if (uncapturedNonFailedPanes.isNotEmpty) {
+          stopReason = 'すべての送信画面から画像を回収できなかったため、画面をリセットせず自動生成を停止しました。';
+          break;
+        }
+        if (capturedInRound <= 0) {
+          if (roundRateLimited) {
+            stopReason = 'レート制限を検知し画像を回収できなかったため、画面をリセットせず安全停止しました。';
+          } else {
+            stopReason = '画像を回収できなかったため、画面をリセットせず自動生成を停止しました。';
+          }
+          break;
+        }
+
+        consecutiveNoProgressRounds = 0;
+        consecutiveRateLimitHits = 0;
       }
     } catch (e) {
       stopReason = 'エラーが発生しました: $e';
