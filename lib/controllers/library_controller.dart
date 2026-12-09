@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -20,23 +21,46 @@ class LibraryController extends ChangeNotifier {
     required LibraryRepository repository,
     ImageReviewAppliedCallback? onReviewApplied,
     void Function(String sessionId)? onSessionDeleted,
+    VoidCallback? onRejectedImagesPurged,
     CoalescedNotifyRunner? runCoalesced,
-  }) : this._(repository, onReviewApplied, onSessionDeleted, runCoalesced);
+    int pageSize = defaultPageSize,
+  }) : this._(
+         repository,
+         onReviewApplied,
+         onSessionDeleted,
+         onRejectedImagesPurged,
+         runCoalesced,
+         pageSize < 1 ? defaultPageSize : pageSize,
+       );
 
   LibraryController._(
     this._repository,
     this._onReviewApplied,
     this._onSessionDeleted,
+    this._onRejectedImagesPurged,
     this._runCoalesced,
-  );
+    this._pageSize,
+  ) : _loadedWindowSize = _pageSize;
+
+  static const int defaultPageSize = 40;
+  static const int maxCachedSessions = 120;
+  static const int _maxDeletedSessionIds = 500;
 
   final LibraryRepository _repository;
   final ImageReviewAppliedCallback? _onReviewApplied;
   final void Function(String sessionId)? _onSessionDeleted;
+  final VoidCallback? _onRejectedImagesPurged;
   final CoalescedNotifyRunner? _runCoalesced;
+  final int _pageSize;
 
-  static const int maxCachedSessions = 120;
-  static const int _maxDeletedSessionIds = 500;
+  int get pageSize => _pageSize;
+  int _loadedWindowSize;
+
+  bool _hasMoreSessions = false;
+  bool get hasMoreSessions => _hasMoreSessions;
+
+  bool _isLoadingMore = false;
+  bool get isLoadingMore => _isLoadingMore;
 
   List<GenerationSession> _sessions = const [];
   List<GenerationSession> get sessions => _sessions;
@@ -282,6 +306,7 @@ class LibraryController extends ChangeNotifier {
     final seq = ++_libraryRefreshSeq;
     final mutationSeq = _libraryMutationSeq;
     final filterSeq = _libraryFilterSeq;
+    final windowSize = max(_loadedWindowSize, _pageSize);
     final results = await Future.wait<Object?>([
       _repository.listSessions(
         searchQuery: _searchQuery,
@@ -289,6 +314,8 @@ class LibraryController extends ChangeNotifier {
         statusFilter: _statusFilter,
         favoritesOnly: _favoritesOnly,
         onlyWithImages: true,
+        limit: windowSize + 1,
+        offset: 0,
       ),
       _repository.getLatestSession(onlyWithImages: true),
     ]);
@@ -298,10 +325,15 @@ class LibraryController extends ChangeNotifier {
       return;
     }
 
-    final filteredSessions = results[0]! as List<GenerationSession>;
+    final rawSessions = results[0]! as List<GenerationSession>;
+    final hasMore = rawSessions.length > windowSize;
+    final filteredSessions = hasMore
+        ? rawSessions.sublist(0, windowSize)
+        : rawSessions;
     final latest = results[1] as GenerationSession?;
 
     _sessions = filteredSessions;
+    _hasMoreSessions = hasMore;
     _latestSession = latest;
     for (final s in filteredSessions) {
       _deletedSessionIds.remove(s.id);
@@ -314,6 +346,64 @@ class LibraryController extends ChangeNotifier {
     _safeNotifyListeners();
   }
 
+  Future<void> loadMoreSessions() async {
+    if (_isDisposed ||
+        !_hasMoreSessions ||
+        _isLoadingMore ||
+        isRefreshingLibrary) {
+      return;
+    }
+    final filterSeq = _libraryFilterSeq;
+    final mutationSeq = _libraryMutationSeq;
+    final currentOffset = _sessions.length;
+    _isLoadingMore = true;
+    _safeNotifyListeners();
+    try {
+      final fetched = await _repository.listSessions(
+        searchQuery: _searchQuery,
+        modeFilter: _modeFilter,
+        statusFilter: _statusFilter,
+        favoritesOnly: _favoritesOnly,
+        onlyWithImages: true,
+        limit: _pageSize + 1,
+        offset: currentOffset,
+      );
+      if (_isDisposed) return;
+      if (filterSeq != _libraryFilterSeq ||
+          mutationSeq != _libraryMutationSeq) {
+        return;
+      }
+      final hasMore = fetched.length > _pageSize;
+      final page = hasMore ? fetched.sublist(0, _pageSize) : fetched;
+      final existingIds = _sessions.map((s) => s.id).toSet();
+      final nextList = List<GenerationSession>.of(_sessions);
+      for (final s in page) {
+        if (!_deletedSessionIds.contains(s.id) && existingIds.add(s.id)) {
+          nextList.add(s);
+          cacheSession(s);
+        }
+      }
+      _sessions = nextList;
+      _hasMoreSessions = hasMore;
+      _loadedWindowSize = max(_loadedWindowSize, _sessions.length);
+    } finally {
+      if (!_isDisposed) {
+        _isLoadingMore = false;
+        _safeNotifyListeners();
+      }
+    }
+  }
+
+  Future<List<GenerationSession>> listAllFilteredSessions() {
+    return _repository.listSessions(
+      searchQuery: _searchQuery,
+      modeFilter: _modeFilter,
+      statusFilter: _statusFilter,
+      favoritesOnly: _favoritesOnly,
+      onlyWithImages: true,
+    );
+  }
+
   Future<void> setLibraryFilters({
     String? searchQuery,
     WorkspaceMode? modeFilter,
@@ -323,6 +413,7 @@ class LibraryController extends ChangeNotifier {
     bool? favoritesOnly,
   }) async {
     _libraryFilterSeq++;
+    _loadedWindowSize = _pageSize;
     if (searchQuery != null) _searchQuery = searchQuery;
     if (clearModeFilter) {
       _modeFilter = null;
@@ -414,6 +505,87 @@ class LibraryController extends ChangeNotifier {
     }
   }
 
+  Future<LibraryStorageStats> computeStorageStats({
+    Set<String> protectedSessionIds = const {},
+  }) {
+    return _repository.computeStorageStats(
+      protectedSessionIds: protectedSessionIds,
+    );
+  }
+
+  Future<({int deletedImages, int deletedSessions, int freedBytes})>
+  purgeRejectedImages({
+    Set<String> protectedSessionIds = const {},
+  }) async {
+    if (_isDisposed) {
+      return (deletedImages: 0, deletedSessions: 0, freedBytes: 0);
+    }
+    _libraryMutationSeq++;
+    final res = await _repository.purgeRejectedImages(
+      protectedSessionIds: protectedSessionIds,
+    );
+    _libraryMutationSeq++;
+    if (!_isDisposed) {
+      _executeCoalesced(() {
+        for (final id in res.deletedSessionIds) {
+          _deletedSessionIds.add(id);
+          while (_deletedSessionIds.length > _maxDeletedSessionIds) {
+            _deletedSessionIds.remove(_deletedSessionIds.first);
+          }
+          _sessionsById.remove(id);
+          if (_latestSession?.id == id) {
+            _latestSession = null;
+          }
+          _onSessionDeleted?.call(id);
+        }
+        // Remove purged rejected images from cached sessions immediately.
+        final cachedEntries = _sessionsById.values.toList();
+        for (final session in cachedEntries) {
+          if (session.images.any((img) => img.status == ReviewStatus.rejected)) {
+            final kept = session.images
+                .where((img) => img.status != ReviewStatus.rejected)
+                .toList();
+            if (kept.isEmpty) {
+              _sessionsById.remove(session.id);
+            } else {
+              _replaceSessionInMemoryLists(session.copyWith(images: kept));
+            }
+          }
+        }
+        _sessions = _sessions
+            .where((s) => !res.deletedSessionIds.contains(s.id))
+            .map(
+              (s) => s.images.any((img) => img.status == ReviewStatus.rejected)
+                  ? s.copyWith(
+                      images: s.images
+                          .where((img) => img.status != ReviewStatus.rejected)
+                          .toList(),
+                    )
+                  : s,
+            )
+            .where((s) => s.images.isNotEmpty)
+            .toList();
+        _onRejectedImagesPurged?.call();
+        _safeNotifyListeners();
+      });
+      await refreshLibrary();
+    }
+    return (
+      deletedImages: res.deletedImages,
+      deletedSessions: res.deletedSessions,
+      freedBytes: res.freedBytes,
+    );
+  }
+
+  Future<({int deletedFiles, int deletedDirectories, int freedBytes})>
+  cleanupOrphanFiles({
+    Set<String> protectedSessionIds = const {},
+  }) {
+    return _repository.cleanupOrphanFiles(
+      protectedSessionIds: protectedSessionIds,
+    );
+  }
+
   Future<int> exportSessionImages({
     required GenerationSession session,
     required String targetDirectoryPath,
@@ -437,6 +609,36 @@ class LibraryController extends ChangeNotifier {
   }) {
     return _repository.exportSessionImagesToSaf(
       session: session,
+      treeUri: treeUri,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+      safWriter: safWriter,
+    );
+  }
+
+  Future<int> exportMultipleSessionsImages({
+    required List<GenerationSession> sessions,
+    required String targetDirectoryPath,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+  }) {
+    return _repository.exportMultipleSessionsImages(
+      sessions: sessions,
+      targetDirectoryPath: targetDirectoryPath,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
+  }
+
+  Future<int> exportMultipleSessionsImagesToSaf({
+    required List<GenerationSession> sessions,
+    required Uri treeUri,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) {
+    return _repository.exportMultipleSessionsImagesToSaf(
+      sessions: sessions,
       treeUri: treeUri,
       pickedOnly: pickedOnly,
       includeMetadataJson: includeMetadataJson,

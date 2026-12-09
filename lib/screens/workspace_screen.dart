@@ -40,6 +40,41 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   final List<GlobalKey> _webviewKeys = List.generate(4, (_) => GlobalKey());
   bool _localFocusMode = false;
   bool _hasMountedWebview = false;
+  late int _lastPromptRestoreSeq;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastPromptRestoreSeq = widget.controller.promptRestoreSeq;
+    if (_lastPromptRestoreSeq > 0 &&
+        widget.controller.lastRestoredPrompt.isNotEmpty) {
+      _promptController.text = widget.controller.lastRestoredPrompt;
+    }
+    widget.controller.addListener(_handlePromptRestoreSync);
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkspaceScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_handlePromptRestoreSync);
+      _lastPromptRestoreSeq = widget.controller.promptRestoreSeq;
+      widget.controller.addListener(_handlePromptRestoreSync);
+    }
+  }
+
+  void _handlePromptRestoreSync() {
+    if (!mounted) return;
+    final nextSeq = widget.controller.promptRestoreSeq;
+    if (nextSeq != _lastPromptRestoreSeq) {
+      _lastPromptRestoreSeq = nextSeq;
+      final restored = widget.controller.lastRestoredPrompt;
+      _promptController.value = TextEditingValue(
+        text: restored,
+        selection: TextSelection.collapsed(offset: restored.length),
+      );
+    }
+  }
 
   bool get _effectiveFocusMode =>
       widget.onToggleFocusMode != null ? widget.isFocusMode : _localFocusMode;
@@ -54,6 +89,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
 
   @override
   void dispose() {
+    widget.controller.removeListener(_handlePromptRestoreSync);
     _promptController.dispose();
     super.dispose();
   }

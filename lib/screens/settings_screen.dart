@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
+import '../widgets/library_storage_card.dart';
 import '../widgets/ui_helpers.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -981,6 +982,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: const Text('設定を保存'),
               ),
             ),
+            const SizedBox(height: 24),
+            Text('ストレージ管理・クリーンアップ', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            LibraryStorageCard(controller: ctrl, autoLoad: false),
             const SizedBox(height: 24),
           ],
         );

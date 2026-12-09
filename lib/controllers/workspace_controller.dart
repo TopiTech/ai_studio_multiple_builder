@@ -1,12 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:path/path.dart' as p;
 
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../services/ai_studio_js_bridge.dart';
 import '../services/gemini_api_service.dart';
+import '../services/image_platform_actions.dart';
 import '../services/library_repository.dart';
 import '../services/settings_service.dart';
 import '../services/webview_profile_manager.dart';
@@ -14,9 +17,31 @@ import 'headless_batch_controller.dart';
 import 'library_controller.dart';
 import 'webview_coordinator.dart';
 
+export '../services/image_platform_actions.dart'
+    show ImagePlatformActionKind, ImagePlatformActions;
+export '../services/library_repository.dart' show LibraryStorageStats;
 export 'headless_batch_controller.dart';
 export 'library_controller.dart';
 export 'webview_coordinator.dart';
+
+enum AddToReferenceResult {
+  added,
+  duplicate,
+  limitReached,
+  missingFile,
+}
+
+class SessionRestoreResult {
+  const SessionRestoreResult({
+    required this.restoredReferenceCount,
+    required this.skippedMissingReferenceCount,
+    required this.message,
+  });
+
+  final int restoredReferenceCount;
+  final int skippedMissingReferenceCount;
+  final String message;
+}
 
 class WorkspaceController extends ChangeNotifier {
   WorkspaceController({
@@ -24,12 +49,16 @@ class WorkspaceController extends ChangeNotifier {
     required LibraryRepository libraryRepository,
     required GeminiApiService geminiApiService,
     WebViewProfileManager? profileManager,
+    ImagePlatformActions? imagePlatformActions,
+    int libraryPageSize = LibraryController.defaultPageSize,
   }) : this._(
          settingsService,
          libraryRepository,
          geminiApiService,
          profileManager ?? WebViewProfileManager(),
          profileManager == null,
+         imagePlatformActions ?? ImagePlatformActions(),
+         libraryPageSize,
        );
 
   WorkspaceController._(
@@ -38,9 +67,12 @@ class WorkspaceController extends ChangeNotifier {
     this._geminiApiService,
     this._profileManager,
     this._ownsProfileManager,
+    this._imagePlatformActions,
+    int libraryPageSize,
   ) {
     _library = LibraryController(
       repository: _libraryRepository,
+      pageSize: libraryPageSize,
       onReviewApplied: (imageId, {status, isFavorite, note}) {
         _webView.applyReviewToLatestRecords(
           imageId,
@@ -51,6 +83,9 @@ class WorkspaceController extends ChangeNotifier {
       },
       onSessionDeleted: (sessionId) {
         _webView.handleSessionDeleted(sessionId);
+      },
+      onRejectedImagesPurged: () {
+        _webView.clearRejectedLatestRecords();
       },
       runCoalesced: _runCoalesced,
     );
@@ -83,6 +118,18 @@ class WorkspaceController extends ChangeNotifier {
   final GeminiApiService _geminiApiService;
   final WebViewProfileManager _profileManager;
   final bool _ownsProfileManager;
+  final ImagePlatformActions _imagePlatformActions;
+
+  ImagePlatformActions get imagePlatformActions => _imagePlatformActions;
+
+  int _promptRestoreSeq = 0;
+  int get promptRestoreSeq => _promptRestoreSeq;
+
+  String _lastRestoredPrompt = '';
+  String get lastRestoredPrompt => _lastRestoredPrompt;
+
+  int _workspaceNavigationSeq = 0;
+  int get workspaceNavigationSeq => _workspaceNavigationSeq;
 
   late final LibraryController _library;
   late final HeadlessBatchController _headlessBatch;
@@ -253,8 +300,9 @@ class WorkspaceController extends ChangeNotifier {
 
   List<GenerationSession> get sessions => _library.sessions;
   GenerationSession? get latestSession => _library.latestSession;
+  bool get hasMoreLibrarySessions => _library.hasMoreSessions;
+  bool get isLoadingMoreLibrarySessions => _library.isLoadingMore;
 
-  @visibleForTesting
   bool get isRefreshingLibrary => _library.isRefreshingLibrary;
 
   String get librarySearchQuery => _library.searchQuery;
@@ -1613,4 +1661,217 @@ class WorkspaceController extends ChangeNotifier {
     includeMetadataJson: includeMetadataJson,
     safWriter: safWriter,
   );
+
+  Future<void> loadMoreLibrarySessions() => _library.loadMoreSessions();
+
+  Future<List<GenerationSession>> listAllFilteredLibrarySessions() =>
+      _library.listAllFilteredSessions();
+
+  Future<int> exportMultipleSessions({
+    required List<GenerationSession> sessions,
+    required String targetDirectoryPath,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+  }) => _library.exportMultipleSessionsImages(
+    sessions: sessions,
+    targetDirectoryPath: targetDirectoryPath,
+    pickedOnly: pickedOnly,
+    includeMetadataJson: includeMetadataJson,
+  );
+
+  Future<int> exportMultipleSessionsToSaf({
+    required List<GenerationSession> sessions,
+    required Uri treeUri,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) => _library.exportMultipleSessionsImagesToSaf(
+    sessions: sessions,
+    treeUri: treeUri,
+    pickedOnly: pickedOnly,
+    includeMetadataJson: includeMetadataJson,
+    safWriter: safWriter,
+  );
+
+  Set<String> _protectedSessionIds() {
+    final activeWeb = activeWebviewSessionId;
+    return activeWeb != null ? {activeWeb} : const {};
+  }
+
+  Future<LibraryStorageStats> getLibraryStorageStats() {
+    return _library.computeStorageStats(
+      protectedSessionIds: _protectedSessionIds(),
+    );
+  }
+
+  Future<({int deletedImages, int deletedSessions, int freedBytes})>
+  purgeRejectedLibraryImages() {
+    return _library.purgeRejectedImages(
+      protectedSessionIds: _protectedSessionIds(),
+    );
+  }
+
+  Future<({int deletedFiles, int deletedDirectories, int freedBytes})>
+  cleanupOrphanLibraryFiles() {
+    return _library.cleanupOrphanFiles(
+      protectedSessionIds: _protectedSessionIds(),
+    );
+  }
+
+  static String _normalizePathForCompare(String filePath) {
+    final normalized = p.normalize(File(filePath).absolute.path);
+    return (!kIsWeb && Platform.isWindows)
+        ? normalized.toLowerCase()
+        : normalized;
+  }
+
+  AddToReferenceResult addGeneratedImageToReferences(
+    GeneratedImageRecord record,
+  ) {
+    final file = File(record.filePath);
+    if (!file.existsSync()) {
+      return AddToReferenceResult.missingFile;
+    }
+    final targetKey = _normalizePathForCompare(record.filePath);
+    final existsAlready = _referenceImages.any(
+      (r) => _normalizePathForCompare(r.filePath) == targetKey,
+    );
+    if (existsAlready) {
+      return AddToReferenceResult.duplicate;
+    }
+    if (_referenceImages.length >= GeminiApiService.maxReferenceImageCount) {
+      return AddToReferenceResult.limitReached;
+    }
+    _referenceImages.add(
+      ReferenceImageItem(
+        filePath: record.filePath,
+        fileName: p.basename(record.filePath),
+        mimeType: record.mimeType,
+      ),
+    );
+    _safeNotifyListeners();
+    return AddToReferenceResult.added;
+  }
+
+  Future<SessionRestoreResult?> restoreSessionToWorkspace(
+    GenerationSession session,
+  ) async {
+    if (_isDisposed) return null;
+    if (_rejectIfBroadcasting('過去セッションの復元')) return null;
+
+    final restoredRefs = <ReferenceImageItem>[];
+    final seenKeys = <String>{};
+    var skippedMissing = 0;
+
+    for (final rawPath in session.referenceImagePaths) {
+      final trimmed = rawPath.trim();
+      if (trimmed.isEmpty) continue;
+      final file = File(trimmed);
+      if (!file.existsSync()) {
+        skippedMissing++;
+        continue;
+      }
+      final ext = p.extension(trimmed).toLowerCase();
+      if (ext == '.svg' || ext == '.svgz') {
+        skippedMissing++;
+        continue;
+      }
+      final key = _normalizePathForCompare(trimmed);
+      if (!seenKeys.add(key)) continue;
+      if (restoredRefs.length < GeminiApiService.maxReferenceImageCount) {
+        restoredRefs.add(
+          ReferenceImageItem(
+            filePath: trimmed,
+            fileName: p.basename(trimmed),
+            mimeType: ReferenceImageItem.inferMimeType(trimmed),
+          ),
+        );
+      }
+    }
+
+    final normalizedRatio = AppSettings.normalizeAspectRatio(
+      session.aspectRatio,
+    );
+    final preset = GeminiImageModelPreset.findByModelId(session.modelId);
+    final normalizedSessionModel = AppSettings.normalizeModelId(
+      session.modelId,
+    );
+    final isWebSentinel =
+        normalizedSessionModel.isEmpty ||
+        normalizedSessionModel == 'ai-studio-web';
+
+    await mutateSettings((current) {
+      var next = current.copyWith(aspectRatio: normalizedRatio);
+      if (preset != null) {
+        next = next.copyWith(
+          apiModelId: preset.id,
+          customApiModelId: '',
+          aiStudioImageUrl: AppSettings.aiStudioImageUrlForModel(
+            current.aiStudioImageUrl,
+            preset.id,
+          ),
+          imageResolution: preset.normalizeResolution(current.imageResolution),
+          thinkingLevel: preset.normalizeThinkingLevel(current.thinkingLevel),
+        );
+      } else if (!isWebSentinel &&
+          AppSettings.isValidModelId(normalizedSessionModel)) {
+        next = next.copyWith(customApiModelId: normalizedSessionModel);
+      }
+      return next;
+    });
+    if (_isDisposed) return null;
+
+    if (_mode != session.sourceMode) {
+      setMode(session.sourceMode);
+    }
+    if (session.sourceMode == WorkspaceMode.webview &&
+        _webViewContentMode != WebViewContentMode.image) {
+      await setWebViewContentMode(WebViewContentMode.image);
+      if (_isDisposed) return null;
+    }
+
+    _referenceImages
+      ..clear()
+      ..addAll(restoredRefs);
+    _lastRestoredPrompt = session.prompt;
+    _promptRestoreSeq++;
+    _workspaceNavigationSeq++;
+
+    final message = skippedMissing > 0
+        ? 'セッションをワークスペースへ復元しました（移動・削除済みの参照画像 $skippedMissing 枚をスキップしました）。'
+        : 'セッションをワークスペースへ復元しました。';
+    _lastGlobalNotice = message;
+    _safeNotifyListeners();
+
+    return SessionRestoreResult(
+      restoredReferenceCount: restoredRefs.length,
+      skippedMissingReferenceCount: skippedMissing,
+      message: message,
+    );
+  }
+
+  Future<void> copyGeneratedImageToClipboard(GeneratedImageRecord record) {
+    return _imagePlatformActions.copyImageFileToClipboard(record.filePath);
+  }
+
+  Future<void> shareGeneratedImage(
+    GeneratedImageRecord record, {
+    String? promptText,
+  }) {
+    return _imagePlatformActions.shareImageFile(
+      record.filePath,
+      mimeType: record.mimeType,
+      text: promptText,
+    );
+  }
+
+  Future<void> copyOrShareGeneratedImage(
+    GeneratedImageRecord record, {
+    String? promptText,
+  }) {
+    if (_imagePlatformActions.usesShareSheet) {
+      return shareGeneratedImage(record, promptText: promptText);
+    }
+    return copyGeneratedImageToClipboard(record);
+  }
 }

@@ -18,6 +18,43 @@ typedef SafFileWriter = Future<void> Function({
   required Uint8List bytes,
 });
 
+class LibraryStorageStats {
+  const LibraryStorageStats({
+    required this.totalBytes,
+    required this.totalImageCount,
+    required this.sessionCount,
+    required this.rejectedImageCount,
+    required this.rejectedBytes,
+    required this.orphanFileCount,
+    required this.orphanBytes,
+    required this.emptyDirectoryCount,
+  });
+
+  final int totalBytes;
+  final int totalImageCount;
+  final int sessionCount;
+  final int rejectedImageCount;
+  final int rejectedBytes;
+  final int orphanFileCount;
+  final int orphanBytes;
+  final int emptyDirectoryCount;
+
+  bool get hasCleanupTargets =>
+      rejectedImageCount > 0 || orphanFileCount > 0 || emptyDirectoryCount > 0;
+
+  static String formatBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+}
+
 class _PreparedExportPlan {
   const _PreparedExportPlan({
     required this.entries,
@@ -365,8 +402,10 @@ class LibraryRepository {
     bool favoritesOnly = false,
     bool onlyWithImages = false,
     int? limit,
+    int? offset,
   }) async {
     if (limit != null && limit <= 0) return [];
+    if (offset != null && offset < 0) return [];
     final db = await _getDb();
     final whereParts = <String>[];
     final whereArgs = <Object?>[];
@@ -396,12 +435,17 @@ class LibraryRepository {
       );
     }
 
+    final effectiveOffset = (offset != null && offset > 0) ? offset : null;
+    final effectiveLimit =
+        (limit == null && effectiveOffset != null) ? -1 : limit;
+
     final sessionRows = await db.query(
       'sessions',
       where: whereParts.isEmpty ? null : whereParts.join(' AND '),
       whereArgs: whereArgs.isEmpty ? null : whereArgs,
       orderBy: 'created_at DESC, rowid DESC',
-      limit: limit,
+      limit: effectiveLimit,
+      offset: effectiveOffset,
     );
 
     if (sessionRows.isEmpty) return [];
@@ -677,6 +721,7 @@ class LibraryRepository {
     return plan.entries.length;
   }
 
+
   Future<int> exportSessionImagesToSaf({
     required GenerationSession session,
     required Uri treeUri,
@@ -711,6 +756,406 @@ class LibraryRepository {
       );
     }
 
+    return plan.entries.length;
+  }
+
+  static String _canonicalPathKey(String rawPath) {
+    final normalized = p.normalize(File(rawPath).absolute.path);
+    return (!kIsWeb && Platform.isWindows)
+        ? normalized.toLowerCase()
+        : normalized;
+  }
+
+  Future<LibraryStorageStats> computeStorageStats({
+    Set<String> protectedSessionIds = const {},
+  }) async {
+    final db = await _getDb();
+    final rootDir = await _getImagesRootDir();
+    final sessionCountRow = await db.rawQuery(
+      'SELECT COUNT(*) AS cnt FROM sessions',
+    );
+    final sessionCount =
+        (sessionCountRow.first['cnt'] as num?)?.toInt() ?? 0;
+
+    final imageRows = await db.query(
+      'images',
+      columns: ['id', 'file_path', 'status'],
+    );
+    final dbPathStatus = <String, String>{};
+    var rejectedImageCount = 0;
+    for (final row in imageRows) {
+      final path = row['file_path'] as String?;
+      final status = (row['status'] as String?) ?? '';
+      if (status == ReviewStatus.rejected.name) {
+        rejectedImageCount++;
+      }
+      if (path != null && path.isNotEmpty) {
+        dbPathStatus[_canonicalPathKey(path)] = status;
+      }
+    }
+
+    var totalBytes = 0;
+    var rejectedBytes = 0;
+    var orphanFileCount = 0;
+    var orphanBytes = 0;
+    var emptyDirectoryCount = 0;
+
+    if (await rootDir.exists()) {
+      final allDirs = <Directory>[];
+      await for (final entity in rootDir.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is File) {
+          var size = 0;
+          try {
+            size = await entity.length();
+          } catch (_) {}
+          totalBytes += size;
+          final key = _canonicalPathKey(entity.path);
+          final status = dbPathStatus[key];
+          if (status == null) {
+            orphanFileCount++;
+            orphanBytes += size;
+          } else if (status == ReviewStatus.rejected.name) {
+            rejectedBytes += size;
+          }
+        } else if (entity is Directory) {
+          allDirs.add(entity);
+        }
+      }
+
+      for (final dir in allDirs) {
+        final name = p.basename(dir.path);
+        if (protectedSessionIds.contains(name)) continue;
+        try {
+          if (await dir.list(followLinks: false).isEmpty) {
+            emptyDirectoryCount++;
+          }
+        } catch (_) {}
+      }
+    }
+
+    return LibraryStorageStats(
+      totalBytes: totalBytes,
+      totalImageCount: imageRows.length,
+      sessionCount: sessionCount,
+      rejectedImageCount: rejectedImageCount,
+      rejectedBytes: rejectedBytes,
+      orphanFileCount: orphanFileCount,
+      orphanBytes: orphanBytes,
+      emptyDirectoryCount: emptyDirectoryCount,
+    );
+  }
+
+  Future<({
+    int deletedImages,
+    int deletedSessions,
+    int freedBytes,
+    List<String> deletedSessionIds,
+  })> purgeRejectedImages({
+    Set<String> protectedSessionIds = const {},
+  }) async {
+    final db = await _getDb();
+    final rootDir = await _getImagesRootDir();
+    final rootCanonical = p.normalize(rootDir.absolute.path);
+
+    final rejectedRows = await db.query(
+      'images',
+      columns: ['id', 'session_id', 'file_path'],
+      where: 'status = ?',
+      whereArgs: [ReviewStatus.rejected.name],
+    );
+    if (rejectedRows.isEmpty) {
+      return (
+        deletedImages: 0,
+        deletedSessions: 0,
+        freedBytes: 0,
+        deletedSessionIds: const <String>[],
+      );
+    }
+
+    final affectedSessionIds = <String>{};
+    var freedBytes = 0;
+    for (final row in rejectedRows) {
+      final sessionId = row['session_id'] as String?;
+      if (sessionId != null && sessionId.isNotEmpty) {
+        affectedSessionIds.add(sessionId);
+      }
+      final filePath = row['file_path'] as String?;
+      if (filePath == null || filePath.isEmpty) continue;
+      final candidate = p.normalize(File(filePath).absolute.path);
+      if (!p.isWithin(rootCanonical, candidate)) continue;
+      final file = File(candidate);
+      try {
+        if (await file.exists()) {
+          freedBytes += await file.length();
+          await file.delete();
+        }
+      } catch (_) {}
+    }
+
+    final deletedSessionIds = <String>[];
+    final deletedImages = await db.transaction((txn) async {
+      final removedCount = await txn.delete(
+        'images',
+        where: 'status = ?',
+        whereArgs: [ReviewStatus.rejected.name],
+      );
+      for (final sessionId in affectedSessionIds) {
+        if (protectedSessionIds.contains(sessionId)) continue;
+        final remaining = await txn.query(
+          'images',
+          columns: ['id'],
+          where: 'session_id = ?',
+          whereArgs: [sessionId],
+          limit: 1,
+        );
+        if (remaining.isEmpty) {
+          final removedSession = await txn.delete(
+            'sessions',
+            where: 'id = ?',
+            whereArgs: [sessionId],
+          );
+          if (removedSession > 0) {
+            deletedSessionIds.add(sessionId);
+          }
+        }
+      }
+      return removedCount;
+    });
+
+    for (final sessionId in affectedSessionIds) {
+      if (protectedSessionIds.contains(sessionId)) continue;
+      try {
+        final dir = _resolveSessionDir(rootDir, sessionId);
+        if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
+          await _deleteDirectoryWithRetry(dir);
+        }
+      } catch (_) {}
+    }
+
+    return (
+      deletedImages: deletedImages,
+      deletedSessions: deletedSessionIds.length,
+      freedBytes: freedBytes,
+      deletedSessionIds: deletedSessionIds,
+    );
+  }
+
+  Future<({int deletedFiles, int deletedDirectories, int freedBytes})>
+  cleanupOrphanFiles({
+    Set<String> protectedSessionIds = const {},
+  }) async {
+    final db = await _getDb();
+    final rootDir = await _getImagesRootDir();
+    if (!await rootDir.exists()) {
+      return (deletedFiles: 0, deletedDirectories: 0, freedBytes: 0);
+    }
+
+    final imageRows = await db.query('images', columns: ['file_path']);
+    final validPaths = <String>{
+      for (final row in imageRows)
+        if (row['file_path'] is String && (row['file_path'] as String).isNotEmpty)
+          _canonicalPathKey(row['file_path'] as String),
+    };
+
+    var deletedFiles = 0;
+    var freedBytes = 0;
+    final directories = <Directory>[];
+
+    await for (final entity in rootDir.list(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is File) {
+        final key = _canonicalPathKey(entity.path);
+        if (!validPaths.contains(key)) {
+          try {
+            final size = await entity.length();
+            await entity.delete();
+            deletedFiles++;
+            freedBytes += size;
+          } catch (_) {}
+        }
+      } else if (entity is Directory) {
+        directories.add(entity);
+      }
+    }
+
+    // Sort deepest directories first so nested empty folders are cleaned bottom-up.
+    directories.sort((a, b) => b.path.length.compareTo(a.path.length));
+    var deletedDirectories = 0;
+    for (final dir in directories) {
+      final name = p.basename(dir.path);
+      if (protectedSessionIds.contains(name)) continue;
+      try {
+        if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
+          await dir.delete();
+          deletedDirectories++;
+        }
+      } catch (_) {}
+    }
+
+    return (
+      deletedFiles: deletedFiles,
+      deletedDirectories: deletedDirectories,
+      freedBytes: freedBytes,
+    );
+  }
+
+  Future<_PreparedExportPlan> _prepareBatchExportPlan({
+    required List<GenerationSession> sessions,
+    required bool pickedOnly,
+    required bool includeMetadataJson,
+  }) async {
+    final allEntries = <_ExportFileEntry>[];
+    final sessionSummaries = <Map<String, dynamic>>[];
+    final usedFileNames = <String>{};
+
+    for (final session in sessions) {
+      final singlePlan = await _prepareSessionExportPlan(
+        session: session,
+        pickedOnly: pickedOnly,
+        includeMetadataJson: false,
+      );
+      if (singlePlan.entries.isEmpty) continue;
+
+      final exportedFileNames = <String>[];
+      for (final entry in singlePlan.entries) {
+        var outName = entry.outName;
+        if (usedFileNames.contains(outName)) {
+          final ext = p.extension(outName);
+          final stem = p.basenameWithoutExtension(outName);
+          var suffix = 2;
+          while (usedFileNames.contains('${stem}_$suffix$ext')) {
+            suffix++;
+          }
+          outName = '${stem}_$suffix$ext';
+        }
+        usedFileNames.add(outName);
+        exportedFileNames.add(outName);
+        allEntries.add(
+          _ExportFileEntry(
+            sourceFile: entry.sourceFile,
+            outName: outName,
+            mimeType: entry.mimeType,
+          ),
+        );
+      }
+
+      sessionSummaries.add({
+        'sessionId': session.id,
+        'prompt': session.prompt,
+        'sourceMode': session.sourceMode.name,
+        'modelId': session.modelId,
+        'aspectRatio': session.aspectRatio,
+        'createdAt': session.createdAt.toIso8601String(),
+        'exportedCount': exportedFileNames.length,
+        'exportedFiles': exportedFileNames,
+      });
+    }
+
+    Uint8List? metadataBytes;
+    final nowMillis = DateTime.now().millisecondsSinceEpoch;
+    final metadataFileName = 'aistudio_batch_${nowMillis}_metadata.json';
+    if (includeMetadataJson && allEntries.isNotEmpty) {
+      final payload = {
+        'exportedAt': DateTime.now().toIso8601String(),
+        'pickedOnly': pickedOnly,
+        'sessionCount': sessionSummaries.length,
+        'totalExportedImages': allEntries.length,
+        'sessions': sessionSummaries,
+      };
+      metadataBytes = Uint8List.fromList(
+        utf8.encode(const JsonEncoder.withIndent('  ').convert(payload)),
+      );
+    }
+
+    return _PreparedExportPlan(
+      entries: allEntries,
+      metadataJsonBytes: metadataBytes,
+      metadataFileName: metadataFileName,
+    );
+  }
+
+  Future<int> exportMultipleSessionsImages({
+    required List<GenerationSession> sessions,
+    required String targetDirectoryPath,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+  }) async {
+    if (sessions.isEmpty) return 0;
+    if (sessions.length == 1) {
+      return exportSessionImages(
+        session: sessions.first,
+        targetDirectoryPath: targetDirectoryPath,
+        pickedOnly: pickedOnly,
+        includeMetadataJson: includeMetadataJson,
+      );
+    }
+    final plan = await _prepareBatchExportPlan(
+      sessions: sessions,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
+    if (plan.entries.isEmpty) return 0;
+
+    final targetDir = Directory(targetDirectoryPath);
+    await targetDir.create(recursive: true);
+
+    for (final entry in plan.entries) {
+      await entry.sourceFile.copy(p.join(targetDir.path, entry.outName));
+    }
+    if (plan.metadataJsonBytes != null) {
+      final metaFile = File(p.join(targetDir.path, plan.metadataFileName));
+      await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
+    }
+    return plan.entries.length;
+  }
+
+  Future<int> exportMultipleSessionsImagesToSaf({
+    required List<GenerationSession> sessions,
+    required Uri treeUri,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) async {
+    if (sessions.isEmpty) return 0;
+    if (sessions.length == 1) {
+      return exportSessionImagesToSaf(
+        session: sessions.first,
+        treeUri: treeUri,
+        pickedOnly: pickedOnly,
+        includeMetadataJson: includeMetadataJson,
+        safWriter: safWriter,
+      );
+    }
+    final plan = await _prepareBatchExportPlan(
+      sessions: sessions,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
+    if (plan.entries.isEmpty) return 0;
+
+    final writer = safWriter ?? _writeSafFileViaPlatformChannel;
+    for (final entry in plan.entries) {
+      final bytes = await entry.sourceFile.readAsBytes();
+      await writer(
+        treeUri: treeUri,
+        fileName: entry.outName,
+        mimeType: entry.mimeType,
+        bytes: bytes,
+      );
+    }
+    if (plan.metadataJsonBytes != null) {
+      await writer(
+        treeUri: treeUri,
+        fileName: plan.metadataFileName,
+        mimeType: 'application/json',
+        bytes: plan.metadataJsonBytes!,
+      );
+    }
     return plan.entries.length;
   }
 

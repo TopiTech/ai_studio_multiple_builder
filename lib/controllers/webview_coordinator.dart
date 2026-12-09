@@ -378,6 +378,19 @@ class WebViewCoordinator extends ChangeNotifier {
     }
   }
 
+  void clearRejectedLatestRecords() {
+    var changed = false;
+    for (var i = 0; i < _paneStates.length; i++) {
+      if (_paneStates[i].latestRecord?.status == ReviewStatus.rejected) {
+        _paneStates[i] = _paneStates[i].copyWith(clearLatestRecord: true);
+        changed = true;
+      }
+    }
+    if (changed) {
+      _safeNotifyListeners();
+    }
+  }
+
   void cancelPendingSettingsSync() {
     _settingsBatchSeq++;
     for (var i = 0; i < _settingsSyncSeq.length; i++) {

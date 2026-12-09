@@ -272,6 +272,70 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     }
   }
 
+  void _handleAddToReference(GeneratedImageRecord record) {
+    final result = widget.controller.addGeneratedImageToReferences(record);
+    final msg = switch (result) {
+      AddToReferenceResult.added =>
+        '参照画像に追加しました（${widget.controller.referenceImages.length}/14枚）。',
+      AddToReferenceResult.duplicate => 'この画像は既に参照画像に追加されています。',
+      AddToReferenceResult.limitReached => '参照画像は最大14枚までです。',
+      AddToReferenceResult.missingFile => '元画像ファイルが見つかりませんでした。',
+    };
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _handleCopyOrShare(
+    GeneratedImageRecord record, {
+    String? promptText,
+  }) async {
+    final usesShare = widget.controller.imagePlatformActions.usesShareSheet;
+    await runGuardedUiAction(
+      context,
+      () async {
+        await widget.controller.copyOrShareGeneratedImage(
+          record,
+          promptText: promptText,
+        );
+        if (!usesShare && mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('画像をクリップボードにコピーしました。')),
+          );
+        }
+      },
+      errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました',
+    );
+  }
+
+  Future<void> _restoreToWorkspace(GenerationSession session) async {
+    await runGuardedUiAction(
+      context,
+      () async {
+        final result = await widget.controller.restoreSessionToWorkspace(
+          session,
+        );
+        if (!mounted) return;
+        if (result == null) {
+          final notice = widget.controller.lastGlobalNotice;
+          if (notice != null && notice.isNotEmpty) {
+            ScaffoldMessenger.maybeOf(
+              context,
+            )?.showSnackBar(SnackBar(content: Text(notice)));
+          }
+          return;
+        }
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(SnackBar(content: Text(result.message)));
+        if (Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      },
+      errorPrefix: 'ワークスペースへの復元に失敗しました',
+    );
+  }
+
   void _handleKeyEvent(KeyEvent event, List<GeneratedImageRecord> images) {
     if (event is! KeyDownEvent) return;
     if (ModalRoute.of(context)?.isCurrent != true) return;
@@ -344,6 +408,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 overflow: TextOverflow.ellipsis,
               ),
               actions: [
+                IconButton(
+                  tooltip: 'ワークスペースへ復元',
+                  icon: const Icon(Icons.settings_backup_restore),
+                  onPressed: () => _restoreToWorkspace(session),
+                ),
                 IconButton(
                   tooltip: 'ズームをリセット (Z)',
                   icon: const Icon(Icons.center_focus_strong),
@@ -655,6 +724,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final compactActions = constraints.maxWidth < 280;
+                final foldUtilityActions =
+                    !compactActions && constraints.maxWidth < 360;
                 final durationSuffix = record.durationMs == null
                     ? ''
                     : ' ・ ${(record.durationMs! / 1000).toStringAsFixed(1)}s';
@@ -673,6 +744,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     ReviewActionButtons(
                       record: record,
                       compact: compactActions,
+                      foldUtilityActions: foldUtilityActions,
+                      usesShareSheet: widget
+                          .controller
+                          .imagePlatformActions
+                          .usesShareSheet,
                       onTogglePicked: () => runGuardedUiAction(
                         context,
                         () => widget.controller.updateImageReview(
@@ -702,6 +778,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         errorPrefix: 'お気に入り更新に失敗しました',
                       ),
                       onEditNote: () => _editNote(record),
+                      onAddToReference: () => _handleAddToReference(record),
+                      onCopyOrShare: () => _handleCopyOrShare(record),
                     ),
                   ],
                 );

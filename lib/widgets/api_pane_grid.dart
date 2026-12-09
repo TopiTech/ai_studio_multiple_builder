@@ -70,6 +70,39 @@ class _ApiPaneCard extends StatelessWidget {
   final TextEditingController promptController;
   final void Function(String sessionId) onInspectSession;
 
+  void _handleAddToReference(BuildContext context, GeneratedImageRecord record) {
+    final result = controller.addGeneratedImageToReferences(record);
+    final msg = switch (result) {
+      AddToReferenceResult.added =>
+        '参照画像に追加しました（${controller.referenceImages.length}/14枚）。',
+      AddToReferenceResult.duplicate => 'この画像は既に参照画像に追加されています。',
+      AddToReferenceResult.limitReached => '参照画像は最大14枚までです。',
+      AddToReferenceResult.missingFile => '元画像ファイルが見つかりませんでした。',
+    };
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _handleCopyOrShare(
+    BuildContext context,
+    GeneratedImageRecord record,
+  ) async {
+    final usesShare = controller.imagePlatformActions.usesShareSheet;
+    await runGuardedUiAction(
+      context,
+      () async {
+        await controller.copyOrShareGeneratedImage(record);
+        if (!usesShare && context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('画像をクリップボードにコピーしました。')),
+          );
+        }
+      },
+      errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = controller.paneStates[paneIndex];
@@ -101,6 +134,8 @@ class _ApiPaneCard extends StatelessWidget {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final compactActions = constraints.maxWidth < 280;
+                final foldUtilityActions =
+                    !compactActions && constraints.maxWidth < 360;
                 return Row(
                   children: [
                     CircleAvatar(
@@ -128,6 +163,9 @@ class _ApiPaneCard extends StatelessWidget {
                       ReviewActionButtons(
                         record: record,
                         compact: compactActions,
+                        foldUtilityActions: foldUtilityActions,
+                        usesShareSheet:
+                            controller.imagePlatformActions.usesShareSheet,
                         onTogglePicked: () => runGuardedUiAction(
                           context,
                           () => controller.updateImageReview(
@@ -156,6 +194,10 @@ class _ApiPaneCard extends StatelessWidget {
                           ),
                           errorPrefix: 'お気に入り更新に失敗しました',
                         ),
+                        onAddToReference: () =>
+                            _handleAddToReference(context, record),
+                        onCopyOrShare: () =>
+                            _handleCopyOrShare(context, record),
                         onRegenerate: () => runGuardedUiAction(
                           context,
                           () => controller.regenerateSingleApiPane(

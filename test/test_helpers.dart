@@ -179,6 +179,7 @@ class Unit2AuditRepository extends LibraryRepository {
     bool favoritesOnly = false,
     bool onlyWithImages = false,
     int? limit,
+    int? offset,
   }) async {
     listSessionsCalls++;
     if (failNextListSessions) {
@@ -196,6 +197,7 @@ class Unit2AuditRepository extends LibraryRepository {
       favoritesOnly: favoritesOnly,
       onlyWithImages: onlyWithImages,
       limit: limit,
+      offset: offset,
     );
   }
 

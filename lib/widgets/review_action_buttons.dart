@@ -2,9 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/generation_models.dart';
 
-/// Review actions for a generated image.
+/// Review and utility actions for a generated image.
 ///
-/// Renders four icon buttons when there is enough horizontal room, and folds
+/// Renders icon buttons when there is enough horizontal room, and folds
 /// them into one compact overflow menu inside narrow panes or tiles.
 class ReviewActionButtons extends StatelessWidget {
   const ReviewActionButtons({
@@ -14,10 +14,14 @@ class ReviewActionButtons extends StatelessWidget {
     required this.onToggleRejected,
     required this.onToggleFavorite,
     this.onEditNote,
+    this.onAddToReference,
+    this.onCopyOrShare,
+    this.usesShareSheet = false,
     this.onRegenerate,
     this.regenerateEnabled = true,
     this.regenerateTooltip = '再生成',
     this.compact = false,
+    this.foldUtilityActions = false,
   });
 
   final GeneratedImageRecord record;
@@ -25,13 +29,22 @@ class ReviewActionButtons extends StatelessWidget {
   final VoidCallback onToggleRejected;
   final VoidCallback onToggleFavorite;
   final VoidCallback? onEditNote;
+  final VoidCallback? onAddToReference;
+  final VoidCallback? onCopyOrShare;
+  final bool usesShareSheet;
   final VoidCallback? onRegenerate;
   final bool regenerateEnabled;
   final String regenerateTooltip;
   final bool compact;
+  final bool foldUtilityActions;
 
   bool get _isPicked => record.status == ReviewStatus.picked;
   bool get _isRejected => record.status == ReviewStatus.rejected;
+
+  String get _copyOrShareLabel =>
+      usesShareSheet ? '画像を共有' : 'クリップボードにコピー';
+  IconData get _copyOrShareIcon =>
+      usesShareSheet ? Icons.share_outlined : Icons.content_copy_outlined;
 
   void _handleMenuSelection(String value) {
     if (value == 'picked') {
@@ -42,6 +55,10 @@ class ReviewActionButtons extends StatelessWidget {
       onToggleFavorite();
     } else if (value == 'note') {
       onEditNote?.call();
+    } else if (value == 'add_reference') {
+      onAddToReference?.call();
+    } else if (value == 'copy_or_share') {
+      onCopyOrShare?.call();
     } else if (value == 'regenerate') {
       onRegenerate?.call();
     }
@@ -109,6 +126,28 @@ class ReviewActionButtons extends StatelessWidget {
                 ],
               ),
             ),
+          if (onAddToReference != null)
+            const PopupMenuItem(
+              value: 'add_reference',
+              child: Row(
+                children: [
+                  Icon(Icons.add_photo_alternate_outlined, size: 18),
+                  SizedBox(width: 8),
+                  Text('参照画像に追加'),
+                ],
+              ),
+            ),
+          if (onCopyOrShare != null)
+            PopupMenuItem(
+              value: 'copy_or_share',
+              child: Row(
+                children: [
+                  Icon(_copyOrShareIcon, size: 18),
+                  const SizedBox(width: 8),
+                  Text(_copyOrShareLabel),
+                ],
+              ),
+            ),
           if (onRegenerate != null)
             PopupMenuItem(
               value: 'regenerate',
@@ -159,11 +198,59 @@ class ReviewActionButtons extends StatelessWidget {
                 : Icons.sticky_note_2_outlined,
             onPressed: onEditNote!,
           ),
+        if (!foldUtilityActions && onAddToReference != null)
+          _IconAction(
+            tooltip: '参照画像に追加',
+            icon: Icons.add_photo_alternate_outlined,
+            onPressed: onAddToReference!,
+          ),
+        if (!foldUtilityActions && onCopyOrShare != null)
+          _IconAction(
+            tooltip: _copyOrShareLabel,
+            icon: _copyOrShareIcon,
+            onPressed: onCopyOrShare!,
+          ),
         if (onRegenerate != null)
           _IconAction(
             tooltip: regenerateTooltip,
             icon: Icons.refresh,
             onPressed: regenerateEnabled ? onRegenerate : null,
+          ),
+        if (foldUtilityActions &&
+            (onAddToReference != null || onCopyOrShare != null))
+          PopupMenuButton<String>(
+            tooltip: 'その他の操作',
+            padding: EdgeInsets.zero,
+            onSelected: _handleMenuSelection,
+            itemBuilder: (_) => [
+              if (onAddToReference != null)
+                const PopupMenuItem(
+                  value: 'add_reference',
+                  child: Row(
+                    children: [
+                      Icon(Icons.add_photo_alternate_outlined, size: 18),
+                      SizedBox(width: 8),
+                      Text('参照画像に追加'),
+                    ],
+                  ),
+                ),
+              if (onCopyOrShare != null)
+                PopupMenuItem(
+                  value: 'copy_or_share',
+                  child: Row(
+                    children: [
+                      Icon(_copyOrShareIcon, size: 18),
+                      const SizedBox(width: 8),
+                      Text(_copyOrShareLabel),
+                    ],
+                  ),
+                ),
+            ],
+            child: const SizedBox(
+              width: 28,
+              height: 28,
+              child: Icon(Icons.more_vert, size: 18),
+            ),
           ),
       ],
     );

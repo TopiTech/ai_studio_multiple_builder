@@ -18,11 +18,13 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedTab = 0;
   bool _isWorkspaceFocusMode = false;
   late bool _isInitialized;
+  late int _lastWorkspaceNavigationSeq;
 
   @override
   void initState() {
     super.initState();
     _isInitialized = widget.controller.isInitialized;
+    _lastWorkspaceNavigationSeq = widget.controller.workspaceNavigationSeq;
     widget.controller.addListener(_onControllerChanged);
   }
 
@@ -32,6 +34,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_onControllerChanged);
       _isInitialized = widget.controller.isInitialized;
+      _lastWorkspaceNavigationSeq = widget.controller.workspaceNavigationSeq;
       widget.controller.addListener(_onControllerChanged);
     }
   }
@@ -43,9 +46,18 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onControllerChanged() {
-    if (widget.controller.isInitialized != _isInitialized && mounted) {
+    if (!mounted) return;
+    final nextInit = widget.controller.isInitialized;
+    final nextNavSeq = widget.controller.workspaceNavigationSeq;
+    if (nextInit != _isInitialized ||
+        nextNavSeq != _lastWorkspaceNavigationSeq) {
       setState(() {
-        _isInitialized = widget.controller.isInitialized;
+        _isInitialized = nextInit;
+        if (nextNavSeq != _lastWorkspaceNavigationSeq) {
+          _lastWorkspaceNavigationSeq = nextNavSeq;
+          _isWorkspaceFocusMode = false;
+          _selectedTab = 0;
+        }
       });
     }
   }
