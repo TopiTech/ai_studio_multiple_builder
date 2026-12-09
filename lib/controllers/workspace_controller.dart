@@ -4,22 +4,28 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
+import '../models/prompt_models.dart';
 import '../services/ai_studio_js_bridge.dart';
 import '../services/gemini_api_service.dart';
 import '../services/image_platform_actions.dart';
 import '../services/library_repository.dart';
 import '../services/settings_service.dart';
 import '../services/webview_profile_manager.dart';
+import '../utils/prompt_variation_utils.dart';
 import 'headless_batch_controller.dart';
 import 'library_controller.dart';
 import 'webview_coordinator.dart';
 
+export '../models/prompt_models.dart';
 export '../services/image_platform_actions.dart'
     show ImagePlatformActionKind, ImagePlatformActions;
 export '../services/library_repository.dart' show LibraryStorageStats;
+export '../utils/prompt_variation_utils.dart';
 export 'headless_batch_controller.dart';
 export 'library_controller.dart';
 export 'webview_coordinator.dart';
@@ -50,6 +56,7 @@ class WorkspaceController extends ChangeNotifier {
     required GeminiApiService geminiApiService,
     WebViewProfileManager? profileManager,
     ImagePlatformActions? imagePlatformActions,
+    Directory Function()? tempDirectoryProvider,
     int libraryPageSize = LibraryController.defaultPageSize,
   }) : this._(
          settingsService,
@@ -58,6 +65,7 @@ class WorkspaceController extends ChangeNotifier {
          profileManager ?? WebViewProfileManager(),
          profileManager == null,
          imagePlatformActions ?? ImagePlatformActions(),
+         tempDirectoryProvider,
          libraryPageSize,
        );
 
@@ -68,6 +76,7 @@ class WorkspaceController extends ChangeNotifier {
     this._profileManager,
     this._ownsProfileManager,
     this._imagePlatformActions,
+    this._tempDirectoryProvider,
     int libraryPageSize,
   ) {
     _library = LibraryController(
@@ -119,8 +128,22 @@ class WorkspaceController extends ChangeNotifier {
   final WebViewProfileManager _profileManager;
   final bool _ownsProfileManager;
   final ImagePlatformActions _imagePlatformActions;
+  final Directory Function()? _tempDirectoryProvider;
+  static const Uuid _clipboardUuid = Uuid();
+  final Set<String> _managedTempRefPaths = {};
 
   ImagePlatformActions get imagePlatformActions => _imagePlatformActions;
+
+  List<PromptTemplate> _promptTemplates = const [];
+  List<PromptTemplate> get promptTemplates =>
+      List.unmodifiable(_promptTemplates);
+
+  List<PromptHistoryEntry> _promptHistory = const [];
+  List<PromptHistoryEntry> get promptHistory =>
+      List.unmodifiable(_promptHistory);
+
+  bool _promptVariationMode = false;
+  bool get promptVariationMode => _promptVariationMode;
 
   int _promptRestoreSeq = 0;
   int get promptRestoreSeq => _promptRestoreSeq;
@@ -349,6 +372,9 @@ class WorkspaceController extends ChangeNotifier {
     _webView.dispose();
     _library.dispose();
     _geminiApiService.dispose();
+    final tempPathsToDelete = _managedTempRefPaths.toList();
+    _referenceImages.clear();
+    _cleanupUnreferencedTempFiles(tempPathsToDelete);
     if (_ownsProfileManager) {
       unawaited(_profileManager.dispose());
     }
@@ -445,25 +471,15 @@ class WorkspaceController extends ChangeNotifier {
           'WebView2 環境の初期化に問題が発生しました: ${_profileManager.lastInitError}';
     }
 
-    var correctedAccountMode = false;
-    if (_settings.webViewAccountMode == WebViewAccountMode.dual) {
-      if (!_profileManager.supportsMultiAccount) {
-        _settings = _settings.copyWith(
-          webViewAccountMode: WebViewAccountMode.single,
-        );
-        correctedAccountMode = true;
-      } else {
-        final env1 = await _profileManager.ensureEnvironment(1);
-        if (_isDisposed) return;
-        if (env1 == null) {
-          _settings = _settings.copyWith(
-            webViewAccountMode: WebViewAccountMode.single,
-          );
-          correctedAccountMode = true;
-          _lastGlobalNotice =
-              'アカウント2用の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードで起動しました。';
-        }
-      }
+    final envCheck = await _ensureSecondaryEnvironmentsForSettings(_settings);
+    if (_isDisposed) return;
+    final correctedAccountMode =
+        envCheck.settings != _settings || envCheck.changed;
+    if (correctedAccountMode) {
+      _settings = envCheck.settings;
+    }
+    if (envCheck.notice != null) {
+      _lastGlobalNotice = envCheck.notice;
     }
     if (correctedAccountMode) {
       try {
@@ -472,8 +488,8 @@ class WorkspaceController extends ChangeNotifier {
         if (_isDisposed) return;
         final notice = _lastGlobalNotice;
         _lastGlobalNotice = notice == null
-            ? '1アカウント共有モードへの補正を保存できませんでした: $e'
-            : '$notice（1アカウント共有モードへの補正を保存できませんでした: $e）';
+            ? 'アカウント設定の補正を保存できませんでした: $e'
+            : '$notice（設定の補正を保存できませんでした: $e）';
       }
       if (_isDisposed) return;
     }
@@ -486,6 +502,9 @@ class WorkspaceController extends ChangeNotifier {
     } catch (e) {
       _lastGlobalNotice ??= 'ライブラリの読み込みに失敗しました: $e';
     }
+    try {
+      await refreshPromptLibrary();
+    } catch (_) {}
     if (_isDisposed) return;
     _isInitialized = true;
     _safeNotifyListeners();
@@ -527,6 +546,9 @@ class WorkspaceController extends ChangeNotifier {
       paneAccountAssignments: AppSettings.normalizePaneAccountAssignments(
         updated.paneAccountAssignments,
       ),
+      paneGenerationOverrides: AppSettings.normalizePaneGenerationOverrides(
+        updated.paneGenerationOverrides,
+      ),
     );
     final effectiveApiModel = safeCustomModelId.isNotEmpty
         ? safeCustomModelId
@@ -553,13 +575,16 @@ class WorkspaceController extends ChangeNotifier {
               baseNormalized.thinkingLevel,
             ),
           );
-    var normalized =
-        (resolutionNormalized.webViewAccountMode == WebViewAccountMode.dual &&
-            !_profileManager.supportsMultiAccount)
-        ? resolutionNormalized.copyWith(
-            webViewAccountMode: WebViewAccountMode.single,
-          )
-        : resolutionNormalized;
+    var normalized = resolutionNormalized;
+    String? pendingNotice;
+    if (resolutionNormalized.webViewAccountMode.isMultiAccount) {
+      final envResult = await _ensureSecondaryEnvironmentsForSettings(
+        resolutionNormalized,
+      );
+      if (_isDisposed) return;
+      normalized = envResult.settings;
+      pendingNotice = envResult.notice;
+    }
 
     final uaChanged =
         _settings.effectiveUserAgent != normalized.effectiveUserAgent;
@@ -586,19 +611,6 @@ class WorkspaceController extends ChangeNotifier {
       throw StateError(
         'ヘッドレス自動生成中は WebView 接続設定（URL / User-Agent / アカウント）とヘッドレスモードを変更できません。停止後にもう一度お試しください。',
       );
-    }
-
-    String? pendingNotice;
-    if (normalized.webViewAccountMode == WebViewAccountMode.dual) {
-      final env1 = await _profileManager.ensureEnvironment(1);
-      if (_isDisposed) return;
-      if (env1 == null) {
-        normalized = normalized.copyWith(
-          webViewAccountMode: WebViewAccountMode.single,
-        );
-        pendingNotice =
-            'アカウント2用の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードに切り替えました。';
-      }
     }
 
     await _settingsService.save(normalized);
@@ -667,6 +679,75 @@ class WorkspaceController extends ChangeNotifier {
     return true;
   }
 
+  Future<({AppSettings settings, String? notice, bool changed})>
+  _ensureSecondaryEnvironmentsForSettings(AppSettings candidate) async {
+    if (!candidate.webViewAccountMode.isMultiAccount) {
+      return (settings: candidate, notice: null, changed: false);
+    }
+    if (!_profileManager.supportsMultiAccount) {
+      return (
+        settings: candidate.copyWith(
+          webViewAccountMode: WebViewAccountMode.single,
+        ),
+        notice: '複数アカウント同時ログイン（セッション分離）は Windows 版 WebView2 で利用できます。',
+        changed: true,
+      );
+    }
+    final neededAccounts = <int>{
+      for (var i = 0; i < 4; i++) candidate.accountIndexForPane(i),
+    }..remove(0);
+    if (neededAccounts.isEmpty) {
+      neededAccounts.add(1);
+    }
+    final failedAccounts = <int>{};
+    for (final acct in neededAccounts) {
+      final env = await _profileManager.ensureEnvironment(acct);
+      if (_isDisposed) {
+        return (settings: candidate, notice: null, changed: false);
+      }
+      if (env == null) {
+        failedAccounts.add(acct);
+      }
+    }
+    if (failedAccounts.isEmpty) {
+      return (settings: candidate, notice: null, changed: false);
+    }
+    if (failedAccounts.contains(1) &&
+        candidate.webViewAccountMode == WebViewAccountMode.dual) {
+      return (
+        settings: candidate.copyWith(
+          webViewAccountMode: WebViewAccountMode.single,
+        ),
+        notice:
+            'アカウント2用の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードで起動しました。',
+        changed: true,
+      );
+    }
+    final sanitizedAssignments = candidate.paneAccountAssignments
+        .map((acct) => failedAccounts.contains(acct) ? 0 : acct)
+        .toList(growable: false);
+    final anyNonZeroRemaining = sanitizedAssignments.any((a) => a > 0);
+    final failedLabels =
+        failedAccounts.map((a) => 'アカウント${a + 1}').toList()..sort();
+    if (!anyNonZeroRemaining) {
+      return (
+        settings: candidate.copyWith(
+          webViewAccountMode: WebViewAccountMode.single,
+          paneAccountAssignments: sanitizedAssignments,
+        ),
+        notice:
+            '${failedLabels.join(' / ')} の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードに切り替えました。',
+        changed: true,
+      );
+    }
+    return (
+      settings: candidate.copyWith(paneAccountAssignments: sanitizedAssignments),
+      notice:
+          '${failedLabels.join(' / ')} の WebView2 プロファイル初期化に失敗したため、該当画面をアカウント1に戻しました。',
+      changed: true,
+    );
+  }
+
   Future<void> setWebViewAccountMode(WebViewAccountMode accountMode) {
     if (_headlessBatch.isRunning) {
       _rejectIfBroadcasting('アカウントモードの切替');
@@ -678,39 +759,74 @@ class WorkspaceController extends ChangeNotifier {
         _rejectIfBroadcasting('アカウントモードの切替');
         return;
       }
-      if (accountMode == WebViewAccountMode.dual &&
-          !_profileManager.supportsMultiAccount) {
+      if (accountMode.isMultiAccount && !_profileManager.supportsMultiAccount) {
         _lastGlobalNotice =
-            '2アカウント同時ログイン（セッション分離）は Windows 版 WebView2 で利用できます。';
+            '複数アカウント同時ログイン（セッション分離）は Windows 版 WebView2 で利用できます。';
         _safeNotifyListeners();
         return;
       }
       if (_settings.webViewAccountMode == accountMode) return;
 
-      if (accountMode == WebViewAccountMode.dual) {
-        final env1 = await _profileManager.ensureEnvironment(1);
-        if (_isDisposed) return;
-        if (env1 == null) {
-          _lastGlobalNotice = 'アカウント2用の WebView2 プロファイル初期化に失敗しました。';
-          _safeNotifyListeners();
-          return;
+      var targetCandidate = _settings.copyWith(webViewAccountMode: accountMode);
+      if (accountMode == WebViewAccountMode.multi) {
+        final distinct = <int>{
+          for (var i = 0; i < 4; i++) targetCandidate.accountIndexForPane(i),
+        };
+        if (distinct.length <= 2) {
+          targetCandidate = targetCandidate.copyWith(
+            paneAccountAssignments:
+                AppSettings.defaultMultiAccountPaneAssignments,
+          );
         }
       }
 
+      if (accountMode.isMultiAccount) {
+        final envResult = await _ensureSecondaryEnvironmentsForSettings(
+          targetCandidate,
+        );
+        if (_isDisposed) return;
+        if (envResult.settings.webViewAccountMode != accountMode) {
+          _lastGlobalNotice =
+              envResult.notice ?? 'WebView2 プロファイルの初期化に失敗しました。';
+          _safeNotifyListeners();
+          return;
+        }
+        targetCandidate = envResult.settings;
+      }
+
       final previous = _settings;
-      final updated = _settings.copyWith(webViewAccountMode: accountMode);
-      await _settingsService.save(updated);
+      await _settingsService.save(targetCandidate);
       if (_isDisposed) return;
-      _settings = updated;
-      _webView.resetChangedAccountPanes(previous, updated);
-      _lastGlobalNotice = accountMode == WebViewAccountMode.dual
-          ? '2アカウント同時ログインモードに切り替えました。各画面のバッジからアカウント1/2を切り替えられます。'
-          : '1アカウント共有モードに切り替えました。全画面で同じアカウントを使用します。';
+      _settings = targetCandidate;
+      _webView.resetChangedAccountPanes(previous, targetCandidate);
+      _lastGlobalNotice = switch (accountMode) {
+        WebViewAccountMode.single =>
+          '1アカウント共有モードに切り替えました。全画面で同じアカウントを使用します。',
+        WebViewAccountMode.dual =>
+          '2アカウント同時ログインモードに切り替えました。各画面のバッジからアカウント1/2を切り替えられます。',
+        WebViewAccountMode.multi =>
+          '最大4アカウント同時ログインモードに切り替えました。各画面のバッジからアカウント1〜4を切り替えられます。',
+      };
       _safeNotifyListeners();
     });
   }
 
   Future<void> togglePaneAccount(int paneIndex) {
+    if (_headlessBatch.isRunning) {
+      _rejectIfBroadcasting('アカウント切替');
+      return Future<void>.value();
+    }
+    if (!_settings.webViewAccountMode.isMultiAccount ||
+        !_isValidPaneIndex(paneIndex)) {
+      return Future<void>.value();
+    }
+    final maxCount = _settings.webViewAccountMode.maxAccountCount;
+    final current = _settings.accountIndexForPane(paneIndex);
+    final nextAccount = (current + 1) % maxCount;
+    return setPaneAccount(paneIndex, nextAccount);
+  }
+
+  Future<void> setPaneAccount(int paneIndex, int accountIndex) {
     if (_headlessBatch.isRunning) {
       _rejectIfBroadcasting('アカウント切替');
       return Future<void>.value();
@@ -721,17 +837,21 @@ class WorkspaceController extends ChangeNotifier {
         _rejectIfBroadcasting('アカウント切替');
         return;
       }
-      if (_settings.webViewAccountMode != WebViewAccountMode.dual) return;
+      if (!_settings.webViewAccountMode.isMultiAccount) return;
       if (!_isValidPaneIndex(paneIndex)) return;
+      final maxIdx = _settings.webViewAccountMode.maxAccountCount - 1;
+      final nextAccount = accountIndex.clamp(0, maxIdx);
       final nextAssignments = AppSettings.normalizePaneAccountAssignments(
         _settings.paneAccountAssignments,
       ).toList();
-      final nextAccount = nextAssignments[paneIndex] == 0 ? 1 : 0;
-      if (nextAccount == 1) {
-        final env1 = await _profileManager.ensureEnvironment(1);
+      if (nextAssignments[paneIndex] == nextAccount) return;
+
+      if (nextAccount > 0) {
+        final env = await _profileManager.ensureEnvironment(nextAccount);
         if (_isDisposed) return;
-        if (env1 == null) {
-          _lastGlobalNotice = 'アカウント2用の WebView2 プロファイル初期化に失敗しました。';
+        if (env == null) {
+          _lastGlobalNotice =
+              'アカウント${nextAccount + 1}用の WebView2 プロファイル初期化に失敗しました。';
           _safeNotifyListeners();
           return;
         }
@@ -765,32 +885,26 @@ class WorkspaceController extends ChangeNotifier {
         assignments,
       );
       var nextMode = _settings.webViewAccountMode;
-      String? pendingNotice;
-      if (nextMode == WebViewAccountMode.dual &&
-          !_profileManager.supportsMultiAccount) {
-        nextMode = WebViewAccountMode.single;
-      } else if (nextMode == WebViewAccountMode.dual &&
-          normalized.contains(1)) {
-        final env1 = await _profileManager.ensureEnvironment(1);
-        if (_isDisposed) return;
-        if (env1 == null) {
-          nextMode = WebViewAccountMode.single;
-          pendingNotice =
-              'アカウント2用の WebView2 プロファイル初期化に失敗したため、1アカウント共有モードに切り替えました。';
-        }
+      if (normalized.any((a) => a >= 2) &&
+          nextMode != WebViewAccountMode.multi) {
+        nextMode = WebViewAccountMode.multi;
       }
-      final previous = _settings;
-      final updated = _settings.copyWith(
+      final candidate = _settings.copyWith(
         webViewAccountMode: nextMode,
         paneAccountAssignments: normalized,
       );
-      await _settingsService.save(updated);
+      final envResult = await _ensureSecondaryEnvironmentsForSettings(
+        candidate,
+      );
       if (_isDisposed) return;
-      _settings = updated;
-      if (pendingNotice != null) {
-        _lastGlobalNotice = pendingNotice;
+      final previous = _settings;
+      await _settingsService.save(envResult.settings);
+      if (_isDisposed) return;
+      _settings = envResult.settings;
+      if (envResult.notice != null) {
+        _lastGlobalNotice = envResult.notice;
       }
-      _webView.resetChangedAccountPanes(previous, updated);
+      _webView.resetChangedAccountPanes(previous, envResult.settings);
       _safeNotifyListeners();
     });
   }
@@ -892,13 +1006,217 @@ class WorkspaceController extends ChangeNotifier {
 
   void removeReferenceImageAt(int index) {
     if (index < 0 || index >= _referenceImages.length) return;
-    _referenceImages.removeAt(index);
+    final removed = _referenceImages.removeAt(index);
+    _cleanupUnreferencedTempFiles([removed.filePath]);
     _safeNotifyListeners();
   }
 
   void clearReferenceImages() {
+    final removedPaths = _referenceImages.map((e) => e.filePath).toList();
     _referenceImages.clear();
+    _cleanupUnreferencedTempFiles(removedPaths);
     _safeNotifyListeners();
+  }
+
+  void _cleanupUnreferencedTempFiles(Iterable<String> candidatePaths) {
+    final activeKeys = _referenceImages
+        .map((r) => _normalizePathForCompare(r.filePath))
+        .toSet();
+    for (final rawPath in candidatePaths) {
+      final managedMatch = _managedTempRefPaths
+          .where(
+            (m) =>
+                _normalizePathForCompare(m) ==
+                _normalizePathForCompare(rawPath),
+          )
+          .toList();
+      if (managedMatch.isEmpty) continue;
+      if (activeKeys.contains(_normalizePathForCompare(rawPath))) continue;
+      for (final m in managedMatch) {
+        _managedTempRefPaths.remove(m);
+      }
+      try {
+        final file = File(rawPath);
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<Directory> _resolveClipboardTempDir() async {
+    final provider = _tempDirectoryProvider;
+    final base = provider != null ? provider() : await getTemporaryDirectory();
+    final dir = Directory(p.join(base.path, 'ai_studio_clipboard_refs'));
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<void> _pruneStaleClipboardTempFiles(Directory dir) async {
+    try {
+      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+      final activeKeys = _referenceImages
+          .map((r) => _normalizePathForCompare(r.filePath))
+          .toSet();
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final key = _normalizePathForCompare(entity.path);
+        if (activeKeys.contains(key)) continue;
+        try {
+          final stat = await entity.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  ({
+    int addedCount,
+    int skippedDuplicateCount,
+    int skippedUnsupportedCount,
+    int skippedLimitCount,
+    int skippedMissingCount,
+  })
+  attachReferencePaths(Iterable<String> paths) {
+    final existingKeys = _referenceImages
+        .map((e) => _normalizePathForCompare(e.filePath))
+        .toSet();
+    final itemsToAdd = <ReferenceImageItem>[];
+    var skippedDup = 0;
+    var skippedUnsupported = 0;
+    var skippedMissing = 0;
+    var newUniqueValid = 0;
+
+    for (final raw in paths) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      if (!ImageMediaUtils.isSupportedImagePath(trimmed)) {
+        skippedUnsupported++;
+        continue;
+      }
+      final file = File(trimmed);
+      if (!file.existsSync()) {
+        skippedMissing++;
+        continue;
+      }
+      final key = _normalizePathForCompare(trimmed);
+      if (existingKeys.contains(key)) {
+        skippedDup++;
+        continue;
+      }
+      existingKeys.add(key);
+      newUniqueValid++;
+      if (_referenceImages.length + itemsToAdd.length <
+          GeminiApiService.maxReferenceImageCount) {
+        itemsToAdd.add(
+          ReferenceImageItem(
+            filePath: trimmed,
+            fileName: p.basename(trimmed),
+            mimeType: ReferenceImageItem.inferMimeType(trimmed),
+          ),
+        );
+      }
+    }
+
+    final added = addReferenceImages(itemsToAdd);
+    final skippedLimit = (newUniqueValid - added).clamp(0, newUniqueValid);
+    return (
+      addedCount: added,
+      skippedDuplicateCount: skippedDup,
+      skippedUnsupportedCount: skippedUnsupported,
+      skippedLimitCount: skippedLimit,
+      skippedMissingCount: skippedMissing,
+    );
+  }
+
+  Future<({int addedCount, bool clipboardHadImage, String? notice})>
+  pasteReferenceImagesFromClipboard() async {
+    if (_isDisposed) {
+      return (addedCount: 0, clipboardHadImage: false, notice: null);
+    }
+    try {
+      final filePaths = await _imagePlatformActions.readClipboardFilePaths();
+      if (_isDisposed) {
+        return (addedCount: 0, clipboardHadImage: false, notice: null);
+      }
+      if (filePaths.isNotEmpty) {
+        final attach = attachReferencePaths(filePaths);
+        final hadAnyImageFile =
+            attach.addedCount > 0 ||
+            attach.skippedDuplicateCount > 0 ||
+            attach.skippedLimitCount > 0;
+        if (hadAnyImageFile) {
+          final String notice;
+          if (attach.addedCount > 0 && attach.skippedLimitCount > 0) {
+            notice =
+                'クリップボードから ${attach.addedCount} 枚を追加しました（上限14枚を超えた分はスキップしました）。';
+          } else if (attach.addedCount > 0) {
+            notice = 'クリップボードから参照画像を ${attach.addedCount} 枚追加しました。';
+          } else if (attach.skippedLimitCount > 0) {
+            notice = '参照画像は最大14枚までです。';
+          } else {
+            notice = '選択した画像はすでに参照画像に追加されています。';
+          }
+          _setGlobalNotice(notice);
+          return (
+            addedCount: attach.addedCount,
+            clipboardHadImage: true,
+            notice: notice,
+          );
+        }
+      }
+
+      final imageBytes = await _imagePlatformActions.readClipboardImageBytes();
+      if (_isDisposed || imageBytes == null || imageBytes.isEmpty) {
+        return (addedCount: 0, clipboardHadImage: false, notice: null);
+      }
+      if (_referenceImages.length >= GeminiApiService.maxReferenceImageCount) {
+        const notice = '参照画像は最大14枚までです。';
+        _setGlobalNotice(notice);
+        return (addedCount: 0, clipboardHadImage: true, notice: notice);
+      }
+
+      final dir = await _resolveClipboardTempDir();
+      if (_isDisposed) {
+        return (addedCount: 0, clipboardHadImage: false, notice: null);
+      }
+      await _pruneStaleClipboardTempFiles(dir);
+      final fileName =
+          'clipboard_${DateTime.now().millisecondsSinceEpoch}_${_clipboardUuid.v4().substring(0, 8)}.png';
+      final filePath = p.join(dir.path, fileName);
+      final tempFile = File(filePath);
+      await tempFile.writeAsBytes(imageBytes, flush: true);
+      if (_isDisposed) {
+        try {
+          await tempFile.delete();
+        } catch (_) {}
+        return (addedCount: 0, clipboardHadImage: false, notice: null);
+      }
+
+      _managedTempRefPaths.add(filePath);
+      final added = addReferenceImages([
+        ReferenceImageItem(
+          filePath: filePath,
+          fileName: fileName,
+          mimeType: 'image/png',
+        ),
+      ]);
+      if (added == 0) {
+        _cleanupUnreferencedTempFiles([filePath]);
+        const notice = '参照画像は最大14枚までです。';
+        _setGlobalNotice(notice);
+        return (addedCount: 0, clipboardHadImage: true, notice: notice);
+      }
+      const notice = 'クリップボードの画像を PNG として参照画像に追加しました。';
+      _setGlobalNotice(notice);
+      return (addedCount: added, clipboardHadImage: true, notice: notice);
+    } catch (e) {
+      final notice = 'クリップボード画像の貼り付けに失敗しました: $e';
+      _setGlobalNotice(notice);
+      return (addedCount: 0, clipboardHadImage: false, notice: notice);
+    }
   }
 
   void registerWebController(int paneIndex, InAppWebViewController controller) {
@@ -1040,15 +1358,34 @@ class WorkspaceController extends ChangeNotifier {
         return;
       }
 
+      if (trimmedPrompt.isNotEmpty) {
+        unawaited(_recordPromptHistorySafe(trimmedPrompt));
+      }
+      final expandedPanePrompts = PromptVariationUtils.assignPromptsToPanes(
+        template: trimmedPrompt,
+        targets: targets,
+        enabled: _promptVariationMode,
+      );
+      final perPanePrompts = PromptVariationUtils.hasDistinctPanePrompts(
+        expandedPanePrompts,
+      )
+          ? expandedPanePrompts
+          : null;
+
       if (_mode == WorkspaceMode.webview) {
         await _webView.broadcastToWebviews(
           prompt: trimmedPrompt,
           targets: targets,
           autoSubmit: autoSubmitWebview,
           refreshLibraryAfterOperation: _refreshLibraryAfterOperation,
+          perPanePrompts: perPanePrompts,
         );
       } else {
-        await _broadcastToGeminiApi(prompt: trimmedPrompt, targets: targets);
+        await _broadcastToGeminiApi(
+          prompt: trimmedPrompt,
+          targets: targets,
+          perPanePrompts: perPanePrompts,
+        );
       }
     } catch (e) {
       _lastGlobalNotice = '実行中にエラーが発生しました: $e';
@@ -1221,6 +1558,164 @@ class WorkspaceController extends ChangeNotifier {
     actionLabel: actionLabel,
   );
 
+  void setPromptVariationMode(bool enabled) {
+    if (_promptVariationMode == enabled) return;
+    _promptVariationMode = enabled;
+    _safeNotifyListeners();
+  }
+
+  Map<int, String> previewExpandedPrompts(
+    String template, {
+    List<int>? targets,
+  }) {
+    final targetIndices = targets ?? _selectedVisiblePaneIndices();
+    return PromptVariationUtils.assignPromptsToPanes(
+      template: template,
+      targets: targetIndices,
+      enabled: _promptVariationMode,
+    );
+  }
+
+  Future<void> refreshPromptLibrary() async {
+    final templates = await _libraryRepository.listPromptTemplates();
+    final history = await _libraryRepository.listPromptHistory();
+    if (_isDisposed) return;
+    _promptTemplates = templates;
+    _promptHistory = history;
+    _safeNotifyListeners();
+  }
+
+  Future<PromptTemplate> savePromptTemplate({
+    String? id,
+    required String title,
+    required String content,
+    String category = '',
+  }) async {
+    final saved = await _libraryRepository.savePromptTemplate(
+      id: id,
+      title: title,
+      content: content,
+      category: category,
+    );
+    await refreshPromptLibrary();
+    return saved;
+  }
+
+  Future<void> deletePromptTemplate(String id) async {
+    await _libraryRepository.deletePromptTemplate(id);
+    await refreshPromptLibrary();
+  }
+
+  Future<void> recordPromptHistory(String prompt) async {
+    await _libraryRepository.recordPromptHistory(prompt);
+    final history = await _libraryRepository.listPromptHistory();
+    if (_isDisposed) return;
+    _promptHistory = history;
+    _safeNotifyListeners();
+  }
+
+  Future<void> _recordPromptHistorySafe(String prompt) async {
+    try {
+      await recordPromptHistory(prompt);
+    } catch (_) {}
+  }
+
+  Future<void> deletePromptHistoryEntry(String id) async {
+    await _libraryRepository.deletePromptHistoryEntry(id);
+    final history = await _libraryRepository.listPromptHistory();
+    if (_isDisposed) return;
+    _promptHistory = history;
+    _safeNotifyListeners();
+  }
+
+  Future<void> clearPromptHistory() async {
+    await _libraryRepository.clearPromptHistory();
+    if (_isDisposed) return;
+    _promptHistory = const [];
+    _safeNotifyListeners();
+  }
+
+  PaneGenerationOverride? paneOverrideForPane(int paneIndex) =>
+      _settings.paneOverrideForPane(paneIndex);
+
+  String effectiveModelIdForPane(int paneIndex) =>
+      _settings.effectiveModelIdForPane(
+        paneIndex,
+        baseModelId: isWebViewImageMode ? selectedImageModelId : null,
+      );
+
+  ImageResolution effectiveResolutionForPane(int paneIndex) =>
+      _settings.effectiveResolutionForPane(
+        paneIndex,
+        baseModelId: isWebViewImageMode ? selectedImageModelId : null,
+      );
+
+  ThinkingLevel effectiveThinkingLevelForPane(int paneIndex) =>
+      _settings.effectiveThinkingLevelForPane(
+        paneIndex,
+        baseModelId: isWebViewImageMode ? selectedImageModelId : null,
+      );
+
+  Future<void> setPaneGenerationOverride(
+    int paneIndex,
+    PaneGenerationOverride? override,
+  ) async {
+    if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
+    if (_headlessBatch.isRunning) {
+      _rejectIfBroadcasting('ペイン個別設定の変更');
+      return;
+    }
+    final previousModelUrl = _webView.targetUrlForPane(paneIndex);
+    await mutateSettings((current) {
+      final list = AppSettings.normalizePaneGenerationOverrides(
+        current.paneGenerationOverrides,
+      ).toList();
+      list[paneIndex] = (override == null || override.isEmpty)
+          ? null
+          : override;
+      return current.copyWith(
+        paneGenerationOverrides: AppSettings.normalizePaneGenerationOverrides(
+          list,
+        ),
+      );
+    });
+    if (_isDisposed || !isWebViewImageMode) return;
+    final nextModelUrl = _webView.targetUrlForPane(paneIndex);
+    if (!WebViewCoordinator.isSameNormalizedUrl(
+      previousModelUrl,
+      nextModelUrl,
+    )) {
+      await _webView.navigatePaneToTargetUrl(paneIndex);
+    } else {
+      await applyRunSettingsToPane(paneIndex, silent: false);
+    }
+  }
+
+  Future<void> clearAllPaneGenerationOverrides() async {
+    if (_isDisposed) return;
+    if (_headlessBatch.isRunning) {
+      _rejectIfBroadcasting('ペイン個別設定のリセット');
+      return;
+    }
+    final prevUrls = [
+      for (var i = 0; i < 4; i++) _webView.targetUrlForPane(i),
+    ];
+    await mutateSettings(
+      (current) => current.copyWith(
+        paneGenerationOverrides: AppSettings.defaultPaneGenerationOverrides,
+      ),
+    );
+    if (_isDisposed || !isWebViewImageMode) return;
+    for (var i = 0; i < activePaneCount; i++) {
+      final nextUrl = _webView.targetUrlForPane(i);
+      if (!WebViewCoordinator.isSameNormalizedUrl(prevUrls[i], nextUrl)) {
+        await _webView.navigatePaneToTargetUrl(i);
+      } else {
+        await applyRunSettingsToPane(i, silent: true);
+      }
+    }
+  }
+
   Future<void> setBroadcastStagger({bool? enabled, int? intervalMs}) {
     return mutateSettings(
       (current) => current.copyWith(
@@ -1262,15 +1757,28 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> _broadcastToGeminiApi({
     required String prompt,
     required List<int> targets,
+    Map<int, String>? perPanePrompts,
   }) async {
     final apiKey = _settings.geminiApiKey;
     final modelId = _settings.effectiveApiModelId;
+    final perPaneModelIds = <int, String>{
+      for (final i in targets) i: _settings.effectiveModelIdForPane(i),
+    };
+    final perPaneImageSizes = <int, String?>{
+      for (final i in targets)
+        i: _settings.effectiveImageSizeApiValueForPane(i),
+    };
+    final perPaneThinkingLevels = <int, String?>{
+      for (final i in targets)
+        i: _settings.effectiveThinkingLevelApiValueForPane(i),
+    };
     String? preflightError;
     if (apiKey.trim().isEmpty) {
       preflightError = 'Gemini API キーが未設定です。設定画面から入力してください。';
     } else if (!AppSettings.isValidApiKey(apiKey)) {
       preflightError = 'Gemini API キーに無効な制御文字が含まれているか、長すぎます。';
-    } else if (!AppSettings.isValidModelId(modelId)) {
+    } else if (!AppSettings.isValidModelId(modelId) ||
+        perPaneModelIds.values.any((m) => !AppSettings.isValidModelId(m))) {
       preflightError = 'モデル ID に無効な文字が含まれています。';
     } else if (_referenceImages.length >
         GeminiApiService.maxReferenceImageCount) {
@@ -1401,6 +1909,10 @@ class WorkspaceController extends ChangeNotifier {
         aspectRatio: aspectRatio,
         imageSize: imageSize,
         thinkingLevel: thinkingLevel,
+        perPanePrompts: perPanePrompts,
+        perPaneModelIds: perPaneModelIds,
+        perPaneImageSizes: perPaneImageSizes,
+        perPaneThinkingLevels: perPaneThinkingLevels,
         staggerIntervalMs: staggerIntervalMs,
         onPaneStarted: (paneIndex) {
           if (_isDisposed ||
@@ -1446,7 +1958,7 @@ class WorkspaceController extends ChangeNotifier {
                 bytes: result.imageBytes!,
                 mimeType: result.mimeType,
                 sourceMode: WorkspaceMode.api,
-                modelId: modelId,
+                modelId: perPaneModelIds[result.paneIndex] ?? modelId,
                 durationMs: result.durationMs,
                 captionText: result.captionText,
               );
@@ -1571,7 +2083,19 @@ class WorkspaceController extends ChangeNotifier {
           paneStates[paneIndex].isApiGenerating) {
         return;
       }
-      await _broadcastToGeminiApi(prompt: trimmedPrompt, targets: [paneIndex]);
+      final assigned = PromptVariationUtils.assignPromptsToPanes(
+        template: trimmedPrompt,
+        targets: List<int>.generate(activePaneCount, (i) => i),
+        enabled: _promptVariationMode,
+      );
+      final panePrompt = assigned[paneIndex] ?? trimmedPrompt;
+      await _broadcastToGeminiApi(
+        prompt: trimmedPrompt,
+        targets: [paneIndex],
+        perPanePrompts: panePrompt == trimmedPrompt
+            ? null
+            : {paneIndex: panePrompt},
+      );
     } catch (e) {
       if (!_isDisposed) {
         _lastGlobalNotice = '再生成中にエラーが発生しました: $e';

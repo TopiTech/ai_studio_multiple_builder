@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -124,13 +127,34 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         WorkspaceScreen.compactWidthBreakpoint;
     final isFocusMode = isCompactWidth && _effectiveFocusMode;
 
-    return ListenableBuilder(
-      listenable: ctrl,
-      builder: (context, _) {
-        if (ctrl.mode == WorkspaceMode.webview && !_hasMountedWebview) {
-          _hasMountedWebview = true;
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent &&
+            HardwareKeyboard.instance.isControlPressed &&
+            !HardwareKeyboard.instance.isAltPressed &&
+            !HardwareKeyboard.instance.isShiftPressed &&
+            !HardwareKeyboard.instance.isMetaPressed &&
+            event.logicalKey == LogicalKeyboardKey.keyV &&
+            FocusManager.instance.primaryFocus?.debugLabel !=
+                'master_prompt_input') {
+          unawaited(
+            runGuardedUiAction(
+              context,
+              () => ctrl.pasteReferenceImagesFromClipboard(),
+              errorPrefix: 'クリップボード貼り付けに失敗しました',
+            ),
+          );
         }
-        return Column(
+        return KeyEventResult.ignored;
+      },
+      child: ListenableBuilder(
+        listenable: ctrl,
+        builder: (context, _) {
+          if (ctrl.mode == WorkspaceMode.webview && !_hasMountedWebview) {
+            _hasMountedWebview = true;
+          }
+          return Column(
           children: [
             if (!isFocusMode)
               isCompactWidth
@@ -206,7 +230,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ],
           ],
         );
-      },
+        },
+      ),
     );
   }
 
@@ -426,12 +451,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           builder: (context, _) {
             final theme = Theme.of(context);
             final isWebView = ctrl.mode == WorkspaceMode.webview;
-            final isDual =
-                ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+            final accountMode = ctrl.settings.webViewAccountMode;
+            final isMultiAccount = accountMode.isMultiAccount;
+            final accountCount = accountMode.maxAccountCount;
             final isBusy =
                 ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning;
-            final acc1 = ctrl.settings.accountLabel(0);
-            final acc2 = ctrl.settings.accountLabel(1);
 
             void runSheetAction(
               Future<void> Function() action, {
@@ -566,17 +590,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         SegmentedButton<WebViewAccountMode>(
                           showSelectedIcon: false,
                           segments: [
-                            ButtonSegment(
-                              value: WebViewAccountMode.single,
-                              icon: const Icon(Icons.person_outline, size: 16),
-                              label: const Text('1アカウント'),
-                            ),
-                            ButtonSegment(
-                              value: WebViewAccountMode.dual,
-                              icon: const Icon(Icons.people_outline, size: 16),
-                              label: const Text('2アカウント'),
-                              enabled: ctrl.supportsMultiAccount,
-                            ),
+                            for (final mode in WebViewAccountMode.values)
+                              ButtonSegment(
+                                value: mode,
+                                icon: Icon(
+                                  mode.isMultiAccount
+                                      ? Icons.people_outline
+                                      : Icons.person_outline,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  mode == WebViewAccountMode.multi
+                                      ? '最大4'
+                                      : mode.label,
+                                ),
+                                enabled: !mode.isMultiAccount ||
+                                    ctrl.supportsMultiAccount,
+                              ),
                           ],
                           selected: {ctrl.settings.webViewAccountMode},
                           onSelectionChanged: isBusy
@@ -589,44 +619,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         ),
                       ],
                       const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: isBusy
-                                ? null
-                                : () => runSheetAction(
-                                    () => ctrl.openAccountLogin(0),
-                                    errorPrefix: 'アカウント操作に失敗しました',
-                                  ),
-                            icon: const Icon(Icons.login, size: 16),
-                            label: Text('$acc1 ログイン'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: isBusy
-                                ? null
-                                : () => runSheetAction(
-                                    () => ctrl.reloadAccountPanes(0),
-                                    errorPrefix: 'アカウント操作に失敗しました',
-                                  ),
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: Text('$acc1 更新'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: isBusy
-                                ? null
-                                : () => runSheetAction(
-                                    () => ctrl.logoutAccount(0),
-                                    errorPrefix: 'アカウント操作に失敗しました',
-                                  ),
-                            icon: const Icon(Icons.logout, size: 16),
-                            label: Text('$acc1 ログアウト'),
-                          ),
-                        ],
-                      ),
-                      if (isDual) ...[
-                        const SizedBox(height: 10),
+                      for (var acct = 0; acct < accountCount; acct++) ...[
+                        if (acct > 0) const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
                           runSpacing: 6,
@@ -635,32 +629,56 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                               onPressed: isBusy
                                   ? null
                                   : () => runSheetAction(
-                                      () => ctrl.openAccountLogin(1),
+                                      () => ctrl.openAccountLogin(acct),
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
                               icon: const Icon(Icons.login, size: 16),
-                              label: Text('$acc2 ログイン'),
+                              label: Text('${ctrl.settings.accountLabel(acct)} ログイン'),
                             ),
                             OutlinedButton.icon(
                               onPressed: isBusy
                                   ? null
                                   : () => runSheetAction(
-                                      () => ctrl.reloadAccountPanes(1),
+                                      () => ctrl.reloadAccountPanes(acct),
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
                               icon: const Icon(Icons.refresh, size: 16),
-                              label: Text('$acc2 更新'),
+                              label: Text('${ctrl.settings.accountLabel(acct)} 更新'),
                             ),
                             OutlinedButton.icon(
                               onPressed: isBusy
                                   ? null
                                   : () => runSheetAction(
-                                      () => ctrl.logoutAccount(1),
+                                      () => ctrl.logoutAccount(acct),
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
                               icon: const Icon(Icons.logout, size: 16),
-                              label: Text('$acc2 ログアウト'),
+                              label: Text(
+                                '${ctrl.settings.accountLabel(acct)} ログアウト',
+                              ),
                             ),
+                          ],
+                        ),
+                      ],
+                      if (isMultiAccount) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            if (accountMode == WebViewAccountMode.multi)
+                              OutlinedButton(
+                                onPressed: isBusy
+                                    ? null
+                                    : () => runSheetAction(
+                                        () => ctrl.setPaneAccountAssignments(
+                                          AppSettings
+                                              .defaultMultiAccountPaneAssignments,
+                                        ),
+                                        errorPrefix: 'アカウント配置の変更に失敗しました',
+                                      ),
+                                child: const Text('4アカウント分割 (1・2・3・4)'),
+                              ),
                             OutlinedButton(
                               onPressed: isBusy
                                   ? null
@@ -784,17 +802,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             showSelectedIcon: false,
             style: style,
             segments: [
-              ButtonSegment(
-                value: WebViewAccountMode.single,
-                icon: const Icon(Icons.person_outline, size: 15),
-                label: const Text('1アカウント'),
-              ),
-              ButtonSegment(
-                value: WebViewAccountMode.dual,
-                icon: const Icon(Icons.people_outline, size: 15),
-                label: const Text('2アカウント'),
-                enabled: ctrl.supportsMultiAccount,
-              ),
+              for (final mode in WebViewAccountMode.values)
+                ButtonSegment(
+                  value: mode,
+                  icon: Icon(
+                    mode.isMultiAccount
+                        ? Icons.people_outline
+                        : Icons.person_outline,
+                    size: 15,
+                  ),
+                  label: Text(
+                    mode == WebViewAccountMode.multi ? '4アカウント' : mode.label,
+                  ),
+                  enabled: !mode.isMultiAccount || ctrl.supportsMultiAccount,
+                ),
             ],
             selected: {ctrl.settings.webViewAccountMode},
             onSelectionChanged: (set) => runGuardedUiAction(
@@ -857,36 +878,39 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     WorkspaceController ctrl, {
     required bool includePaneReset,
   }) {
-    final isDual = ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
-    final acc1 = ctrl.settings.accountLabel(0);
-    final acc2 = ctrl.settings.accountLabel(1);
+    final accountMode = ctrl.settings.webViewAccountMode;
+    final isMultiAccount = accountMode.isMultiAccount;
+    final accountCount = accountMode.maxAccountCount;
 
     return PopupMenuButton<String>(
       enabled: !ctrl.isBroadcasting && !ctrl.isHeadlessAutoBatchRunning,
       tooltip: includePaneReset ? 'アカウント・画面操作' : 'アカウントログイン・ログアウト管理',
       onSelected: (value) {
         final Future<void> Function() action;
-        switch (value) {
-          case 'reset_all':
-            action = ctrl.openAllPanesToAiStudio;
-          case 'login_0':
-            action = () => ctrl.openAccountLogin(0);
-          case 'reload_0':
-            action = () => ctrl.reloadAccountPanes(0);
-          case 'logout_0':
-            action = () => ctrl.logoutAccount(0);
-          case 'login_1':
-            action = () => ctrl.openAccountLogin(1);
-          case 'reload_1':
-            action = () => ctrl.reloadAccountPanes(1);
-          case 'logout_1':
-            action = () => ctrl.logoutAccount(1);
-          case 'split_lr':
-            action = () => ctrl.setPaneAccountAssignments(const [0, 1, 0, 1]);
-          case 'split_tb':
-            action = () => ctrl.setPaneAccountAssignments(const [0, 0, 1, 1]);
-          default:
-            return;
+        if (value == 'reset_all') {
+          action = ctrl.openAllPanesToAiStudio;
+        } else if (value == 'split_lr') {
+          action = () => ctrl.setPaneAccountAssignments(const [0, 1, 0, 1]);
+        } else if (value == 'split_tb') {
+          action = () => ctrl.setPaneAccountAssignments(const [0, 0, 1, 1]);
+        } else if (value == 'split_quad') {
+          action = () => ctrl.setPaneAccountAssignments(
+            AppSettings.defaultMultiAccountPaneAssignments,
+          );
+        } else if (value.startsWith('login_')) {
+          final acct = int.tryParse(value.substring(6));
+          if (acct == null) return;
+          action = () => ctrl.openAccountLogin(acct);
+        } else if (value.startsWith('reload_')) {
+          final acct = int.tryParse(value.substring(7));
+          if (acct == null) return;
+          action = () => ctrl.reloadAccountPanes(acct);
+        } else if (value.startsWith('logout_')) {
+          final acct = int.tryParse(value.substring(7));
+          if (acct == null) return;
+          action = () => ctrl.logoutAccount(acct);
+        } else {
+          return;
         }
         runGuardedUiAction(context, action, errorPrefix: 'アカウント操作に失敗しました');
       },
@@ -900,21 +924,28 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           ),
           const PopupMenuDivider(),
         ],
-        PopupMenuItem(value: 'login_0', child: Text('$acc1: ログイン / アカウント切替')),
-        PopupMenuItem(value: 'reload_0', child: Text('$acc1: AI Studio へ更新')),
-        PopupMenuItem(
-          value: 'logout_0',
-          child: Text('$acc1: ログアウト (Cookie削除)'),
-        ),
-        if (isDual) ...[
-          const PopupMenuDivider(),
-          PopupMenuItem(value: 'login_1', child: Text('$acc2: ログイン / アカウント切替')),
-          PopupMenuItem(value: 'reload_1', child: Text('$acc2: AI Studio へ更新')),
+        for (var acct = 0; acct < accountCount; acct++) ...[
+          if (acct > 0) const PopupMenuDivider(),
           PopupMenuItem(
-            value: 'logout_1',
-            child: Text('$acc2: ログアウト (Cookie削除)'),
+            value: 'login_$acct',
+            child: Text('${ctrl.settings.accountLabel(acct)}: ログイン / アカウント切替'),
           ),
+          PopupMenuItem(
+            value: 'reload_$acct',
+            child: Text('${ctrl.settings.accountLabel(acct)}: AI Studio へ更新'),
+          ),
+          PopupMenuItem(
+            value: 'logout_$acct',
+            child: Text('${ctrl.settings.accountLabel(acct)}: ログアウト (Cookie削除)'),
+          ),
+        ],
+        if (isMultiAccount) ...[
           const PopupMenuDivider(),
+          if (accountMode == WebViewAccountMode.multi)
+            const PopupMenuItem(
+              value: 'split_quad',
+              child: Text('配置: 4アカウント分割 (1・2・3・4)'),
+            ),
           const PopupMenuItem(
             value: 'split_lr',
             child: Text('配置: 左右分割 (1・3=A1 / 2・4=A2)'),
@@ -935,10 +966,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 ? null
                 : () {},
             icon: Icon(
-              isDual ? Icons.people_outline : Icons.manage_accounts_outlined,
+              isMultiAccount
+                  ? Icons.people_outline
+                  : Icons.manage_accounts_outlined,
               size: 15,
             ),
-            label: Text(isDual ? 'アカウント (2)' : 'アカウント'),
+            label: Text(isMultiAccount ? 'アカウント ($accountCount)' : 'アカウント'),
             style: OutlinedButton.styleFrom(
               visualDensity: VisualDensity.compact,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1033,9 +1066,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final theme = Theme.of(context);
     final focusedIndex = ctrl.focusedPaneIndex.clamp(0, paneCount - 1);
     final focusedState = ctrl.paneStates[focusedIndex];
-    final isDualAccount =
-        ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+    final isMultiAccount = ctrl.settings.webViewAccountMode.isMultiAccount;
     final focusedAccountIndex = ctrl.accountIndexForPane(focusedIndex);
+    final focusedAccountColors = accountAccentColors(
+      theme.colorScheme,
+      focusedAccountIndex,
+    );
     final showCapture = ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
     final isLoginPage = WorkspaceController.isGoogleLoginUrl(
       focusedState.currentUrl,
@@ -1079,9 +1115,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         final state = ctrl.paneStates[i];
                         final isTarget = ctrl.targetPanes[i];
                         final accountIndex = ctrl.accountIndexForPane(i);
-                        final accent = accountIndex == 0
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.tertiary;
+                        final accent = accountAccentColors(
+                          theme.colorScheme,
+                          accountIndex,
+                        ).accent;
 
                         return Padding(
                           padding: const EdgeInsets.only(right: 4),
@@ -1184,7 +1221,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     ],
                   ),
                 ),
-              if (isDualAccount)
+              if (isMultiAccount)
                 Padding(
                   padding: const EdgeInsets.only(right: 2),
                   child: InkWell(
@@ -1200,18 +1237,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: focusedAccountIndex == 0
-                            ? theme.colorScheme.primaryContainer
-                            : theme.colorScheme.tertiaryContainer,
+                        color: focusedAccountColors.container,
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         'A${focusedAccountIndex + 1}',
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontWeight: FontWeight.w600,
-                          color: focusedAccountIndex == 0
-                              ? theme.colorScheme.onPrimaryContainer
-                              : theme.colorScheme.onTertiaryContainer,
+                          color: focusedAccountColors.onContainer,
                         ),
                       ),
                     ),
@@ -1245,8 +1278,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 icon: const Icon(Icons.home_outlined),
                 onPressed: () => runGuardedUiAction(
                   context,
-                  () =>
-                      ctrl.openUrlInPane(focusedIndex, ctrl.activeAiStudioUrl),
+                  () => ctrl.openUrlInPane(
+                    focusedIndex,
+                    ctrl.webView.targetUrlForPane(focusedIndex),
+                  ),
                   errorPrefix: 'ページの移動に失敗しました',
                 ),
               ),

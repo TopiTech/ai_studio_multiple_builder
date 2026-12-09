@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
-import '../models/app_settings.dart';
+import 'pane_override_dialog.dart';
 import 'ui_helpers.dart';
 
 class WebviewPaneWidget extends StatefulWidget {
@@ -96,19 +96,14 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
     final ctrl = widget.controller;
     final state = ctrl.paneStates[widget.paneIndex];
     final theme = Theme.of(context);
-    final isDualAccount =
-        ctrl.settings.webViewAccountMode == WebViewAccountMode.dual;
+    final isMultiAccount = ctrl.settings.webViewAccountMode.isMultiAccount;
     final accountIndex = ctrl.accountIndexForPane(widget.paneIndex);
     final accountLabel = ctrl.settings.accountLabel(accountIndex);
     final webViewEnvironment = ctrl.webViewEnvironmentForPane(widget.paneIndex);
     final isLoginPage = WorkspaceController.isGoogleLoginUrl(state.currentUrl);
-
-    final badgeBg = accountIndex == 0
-        ? theme.colorScheme.primaryContainer
-        : theme.colorScheme.tertiaryContainer;
-    final badgeFg = accountIndex == 0
-        ? theme.colorScheme.onPrimaryContainer
-        : theme.colorScheme.onTertiaryContainer;
+    final accountColors = accountAccentColors(theme.colorScheme, accountIndex);
+    final badgeBg = accountColors.container;
+    final badgeFg = accountColors.onContainer;
 
     final statusText = state.lastStatusMessage ??
         (isLoginPage
@@ -123,9 +118,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
           : BoxDecoration(
               border: Border.all(
                 color: ctrl.targetPanes[widget.paneIndex]
-                    ? (accountIndex == 0
-                          ? theme.colorScheme.primary.withValues(alpha: 0.65)
-                          : theme.colorScheme.tertiary.withValues(alpha: 0.75))
+                    ? accountColors.accent.withValues(alpha: 0.7)
                     : theme.dividerColor,
                 width: ctrl.targetPanes[widget.paneIndex] ? 1.5 : 1,
               ),
@@ -148,6 +141,10 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     : accountLabel;
                 final showCapture =
                     ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
+                final showOverride =
+                    ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
+                final hasOverride =
+                    ctrl.paneOverrideForPane(widget.paneIndex) != null;
 
                 void openHome() {
                   unawaited(
@@ -155,7 +152,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                       context,
                       () => ctrl.openUrlInPane(
                         widget.paneIndex,
-                        ctrl.activeAiStudioUrl,
+                        ctrl.webView.targetUrlForPane(widget.paneIndex),
                       ),
                       errorPrefix: 'ページの移動に失敗しました',
                     ),
@@ -189,9 +186,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     CircleAvatar(
                       radius: 10,
                       backgroundColor: ctrl.targetPanes[widget.paneIndex]
-                          ? (accountIndex == 0
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.tertiary)
+                          ? accountColors.accent
                           : theme.colorScheme.outline,
                       child: Text(
                         '${widget.paneIndex + 1}',
@@ -200,10 +195,10 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         ),
                       ),
                     ),
-                    if (isDualAccount) ...[
+                    if (isMultiAccount) ...[
                       const SizedBox(width: 6),
                       Tooltip(
-                        message: '$accountLabel（クリックでアカウント1/2を切替）',
+                        message: '$accountLabel（クリックでアカウントを切替）',
                         child: InkWell(
                           borderRadius: BorderRadius.circular(6),
                           onTap: () => unawaited(
@@ -267,6 +262,14 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                             openHome();
                           } else if (value == 'capture') {
                             capture();
+                          } else if (value == 'override') {
+                            unawaited(
+                              showPaneOverrideDialog(
+                                context,
+                                controller: ctrl,
+                                paneIndex: widget.paneIndex,
+                              ),
+                            );
                           } else if (value == 'reload') {
                             reload();
                           }
@@ -300,6 +303,17 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                                 ],
                               ),
                             ),
+                          if (showOverride)
+                            PopupMenuItem(
+                              value: 'override',
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.tune, size: 18),
+                                  const SizedBox(width: 8),
+                                  Text(hasOverride ? '個別設定 (適用中)' : '個別設定'),
+                                ],
+                              ),
+                            ),
                           const PopupMenuItem(
                             value: 'reload',
                             child: Row(
@@ -318,6 +332,32 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         ),
                       )
                     else ...[
+                      if (showOverride)
+                        IconButton(
+                          tooltip: hasOverride
+                              ? '個別設定（適用中）を変更'
+                              : 'この画面だけモデル・解像度・思考強度を設定',
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
+                          iconSize: 16,
+                          icon: Icon(
+                            Icons.tune,
+                            color: hasOverride
+                                ? theme.colorScheme.primary
+                                : null,
+                          ),
+                          onPressed: () => unawaited(
+                            showPaneOverrideDialog(
+                              context,
+                              controller: ctrl,
+                              paneIndex: widget.paneIndex,
+                            ),
+                          ),
+                        ),
                       IconButton(
                         tooltip: ctrl.isWebViewImageMode
                             ? '${ctrl.selectedImageModelPreset.shortLabel} (画像生成) へ'
@@ -375,7 +415,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
               ),
               webViewEnvironment: webViewEnvironment,
               initialUrlRequest: URLRequest(
-                url: WebUri(ctrl.activeAiStudioUrl),
+                url: WebUri(ctrl.webView.targetUrlForPane(widget.paneIndex)),
               ),
               initialSettings: InAppWebViewSettings(
                 javaScriptEnabled: true,

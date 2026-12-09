@@ -5,7 +5,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-/// Manages isolated WebView environments for up to 2 simultaneous Google accounts.
+/// Manages isolated WebView environments for up to 4 simultaneous Google accounts.
 ///
 /// On Windows (Edge WebView2), each account uses a distinct `userDataFolder`
 /// so cookies, localStorage, and Google login sessions remain completely
@@ -36,7 +36,7 @@ class WebViewProfileManager {
     }
   }
 
-  static const int maxAccounts = 2;
+  static const int maxAccounts = 4;
 
   final bool? _supportsMultiAccountOverride;
   final Future<WebViewEnvironment?> Function(int accountIndex)?
@@ -55,9 +55,12 @@ class WebViewProfileManager {
       _supportsMultiAccountOverride ?? (!kIsWeb && Platform.isWindows);
 
   static String profileFolderName(int accountIndex) {
-    return accountIndex == 1
-        ? 'webview2_account_2_profile'
-        : 'webview2_shared_profile';
+    return switch (accountIndex) {
+      1 => 'webview2_account_2_profile',
+      2 => 'webview2_account_3_profile',
+      3 => 'webview2_account_4_profile',
+      _ => 'webview2_shared_profile',
+    };
   }
 
   WebViewEnvironment? environmentForAccount(int accountIndex) {

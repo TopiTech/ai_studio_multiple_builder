@@ -18,6 +18,35 @@ double computeResponsiveGridAspectRatio({
   return rawRatio.isFinite ? rawRatio.clamp(0.45, 2.5) : 1.0;
 }
 
+/// Returns `(accent, container, onContainer)` colors for account index `0..3`.
+({Color accent, Color container, Color onContainer}) accountAccentColors(
+  ColorScheme scheme,
+  int accountIndex,
+) {
+  return switch (accountIndex) {
+    1 => (
+      accent: scheme.tertiary,
+      container: scheme.tertiaryContainer,
+      onContainer: scheme.onTertiaryContainer,
+    ),
+    2 => (
+      accent: scheme.secondary,
+      container: scheme.secondaryContainer,
+      onContainer: scheme.onSecondaryContainer,
+    ),
+    3 => (
+      accent: Colors.deepOrange,
+      container: Colors.deepOrange.withValues(alpha: 0.18),
+      onContainer: scheme.onSurface,
+    ),
+    _ => (
+      accent: scheme.primary,
+      container: scheme.primaryContainer,
+      onContainer: scheme.onPrimaryContainer,
+    ),
+  };
+}
+
 /// Runs an asynchronous UI action and surfaces errors via a SnackBar.
 Future<void> runGuardedUiAction(
   BuildContext context,

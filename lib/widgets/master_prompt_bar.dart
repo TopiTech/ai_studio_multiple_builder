@@ -1,14 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
-import '../models/generation_models.dart';
+import 'prompt_library_sheets.dart';
 import 'safe_file_image.dart';
 import 'ui_helpers.dart';
 
@@ -33,11 +33,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
   bool _autoSubmitWebview = true;
   bool _isPickingImages = false;
   bool _showCompactTargets = false;
+  bool _isDraggingFiles = false;
 
   @override
   void initState() {
     super.initState();
-    _promptFocusNode = FocusNode(onKeyEvent: _handlePromptKeyEvent);
+    _promptFocusNode = FocusNode(
+      debugLabel: 'master_prompt_input',
+      onKeyEvent: _handlePromptKeyEvent,
+    );
   }
 
   @override
@@ -50,19 +54,81 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    final isCtrl = HardwareKeyboard.instance.isControlPressed;
+    if (!isCtrl) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyV &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      unawaited(_pasteClipboardImages());
+      return KeyEventResult.ignored;
+    }
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
-    if (!HardwareKeyboard.instance.isControlPressed) {
-      return KeyEventResult.ignored;
-    }
     if (event is KeyDownEvent &&
         !widget.controller.isBroadcasting &&
         !widget.controller.isHeadlessAutoBatchRunning) {
       unawaited(_send());
     }
     return KeyEventResult.handled;
+  }
+
+  Future<void> _pasteClipboardImages() async {
+    await runGuardedUiAction(
+      context,
+      () async {
+        await widget.controller.pasteReferenceImagesFromClipboard();
+      },
+      errorPrefix: 'クリップボード貼り付けに失敗しました',
+    );
+  }
+
+  void _handleAttachPaths(Iterable<String> rawPaths, {String? sourceLabel}) {
+    final res = widget.controller.attachReferencePaths(rawPaths);
+    if (!mounted) return;
+    if (res.addedCount == 0 &&
+        res.skippedDuplicateCount == 0 &&
+        res.skippedLimitCount == 0 &&
+        res.skippedUnsupportedCount == 0) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text('${sourceLabel ?? '指定した'}画像のファイルパスを取得できませんでした。'),
+        ),
+      );
+      return;
+    }
+    final notes = <String>[];
+    if (res.addedCount > 0) {
+      notes.add('${res.addedCount}枚追加');
+    }
+    if (res.skippedUnsupportedCount > 0) {
+      notes.add('非対応形式 ${res.skippedUnsupportedCount}件スキップ');
+    }
+    if (res.skippedLimitCount > 0) {
+      notes.add('上限14枚超過 ${res.skippedLimitCount}件スキップ');
+    }
+    if (res.skippedDuplicateCount > 0 && res.addedCount == 0) {
+      notes.add('既に登録済み');
+    }
+    if (res.skippedUnsupportedCount > 0 ||
+        res.skippedLimitCount > 0 ||
+        (res.addedCount == 0 && notes.isNotEmpty) ||
+        sourceLabel != null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            res.skippedLimitCount > 0
+                ? '参照画像は最大14枚までです（${notes.join(' / ')}）。'
+                : '参照画像: ${notes.join(' / ')}',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _pickReferenceImages() async {
@@ -73,40 +139,19 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         type: FileType.image,
       );
       if (files.isEmpty) return;
-      final items = <ReferenceImageItem>[];
-      for (final f in files) {
-        final path = f.path;
-        if (path == null || path.isEmpty) continue;
-        items.add(
-          ReferenceImageItem(
-            filePath: path,
-            fileName: f.name,
-            mimeType: ReferenceImageItem.inferMimeType(
-              p.extension(path).isNotEmpty ? path : f.name,
-            ),
-          ),
-        );
-      }
+      final paths = files
+          .map((f) => f.path)
+          .whereType<String>()
+          .where((path) => path.isNotEmpty)
+          .toList();
       if (!mounted) return;
-      if (items.isEmpty) {
+      if (paths.isEmpty) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           const SnackBar(content: Text('選択した画像のファイルパスを取得できませんでした。')),
         );
         return;
       }
-      final existingPaths = widget.controller.referenceImages
-          .map((e) => e.filePath)
-          .toSet();
-      final uniquePickedPaths = items.map((e) => e.filePath).toSet();
-      final newUniqueCount = uniquePickedPaths.difference(existingPaths).length;
-      final added = widget.controller.addReferenceImages(items);
-      if (added < newUniqueCount) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(
-            content: Text('参照画像は最大14枚までです。上限を超えた画像はスキップされました。'),
-          ),
-        );
-      }
+      _handleAttachPaths(paths);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(
@@ -143,35 +188,98 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
 
     final showTargetChips = ctrl.activePaneCount > 1;
+    final showVariationChip =
+        ctrl.activePaneCount > 1 || ctrl.promptVariationMode || isAdvanced;
     final showCompactStaggerNotice =
         !isAdvanced && ctrl.settings.broadcastStaggerEnabled;
     final useCompactTargetToggle =
-        isCompact && showTargetChips && !isAdvanced && !showCompactStaggerNotice;
+        isCompact &&
+        showTargetChips &&
+        !isAdvanced &&
+        !showCompactStaggerNotice &&
+        !ctrl.promptVariationMode;
     final showControlsRow = useCompactTargetToggle
         ? _showCompactTargets
-        : (showTargetChips || isAdvanced || showCompactStaggerNotice);
+        : (showTargetChips ||
+              isAdvanced ||
+              showCompactStaggerNotice ||
+              showVariationChip);
     final selectedTargetCount = ctrl.targetPanes
         .take(ctrl.activePaneCount)
         .where((enabled) => enabled)
         .length;
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
-        border: Border(
-          top: BorderSide(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+    return DropTarget(
+      onDragEntered: (_) {
+        if (!_isDraggingFiles && mounted) {
+          setState(() => _isDraggingFiles = true);
+        }
+      },
+      onDragExited: (_) {
+        if (_isDraggingFiles && mounted) {
+          setState(() => _isDraggingFiles = false);
+        }
+      },
+      onDragDone: (details) {
+        if (_isDraggingFiles && mounted) {
+          setState(() => _isDraggingFiles = false);
+        }
+        _handleAttachPaths(
+          details.files.map((f) => f.path),
+          sourceLabel: 'ドロップされた',
+        );
+      },
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: _isDraggingFiles
+              ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
+              : theme.colorScheme.surfaceContainerLow,
+          border: Border(
+            top: BorderSide(
+              color: _isDraggingFiles
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+              width: _isDraggingFiles ? 2 : 1,
+            ),
           ),
         ),
-      ),
-      child: Padding(
-        padding: isCompact
-            ? const EdgeInsets.fromLTRB(8, 5, 8, 6)
-            : const EdgeInsets.fromLTRB(12, 8, 12, 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+        child: Padding(
+          padding: isCompact
+              ? const EdgeInsets.fromLTRB(8, 5, 8, 6)
+              : const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_isDraggingFiles)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.file_upload_outlined,
+                        size: 16,
+                        color: theme.colorScheme.onPrimaryContainer,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '画像ファイルをドロップして参照画像に追加',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: theme.colorScheme.onPrimaryContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
             if (missingApiKey)
               Container(
                 margin: const EdgeInsets.only(bottom: 8),
@@ -295,8 +403,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                           showCheckmark: false,
                           label: Text(
                             !isApi &&
-                                    ctrl.settings.webViewAccountMode ==
-                                        WebViewAccountMode.dual
+                                    ctrl.settings.webViewAccountMode.isMultiAccount
                                 ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
                                 : '画面${i + 1}',
                           ),
@@ -334,6 +441,22 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                  if (showVariationChip)
+                    Tooltip(
+                      message: '{案1|案2|案3|案4} 構文を対象画面ごとに展開して送信します',
+                      child: FilterChip(
+                        key: const ValueKey('prompt_variation_toggle'),
+                        avatar: const Icon(Icons.alt_route, size: 15),
+                        label: const Text('{a|b} 展開'),
+                        selected: ctrl.promptVariationMode,
+                        onSelected: isBusy
+                            ? null
+                            : (v) => ctrl.setPromptVariationMode(v),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize:
+                            MaterialTapTargetSize.shrinkWrap,
                       ),
                     ),
                   if (!isApi && !ctrl.isWebViewImageMode)
@@ -466,22 +589,125 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
               ),
               const SizedBox(height: 6),
             ],
+            if (ctrl.promptVariationMode)
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: widget.promptController,
+                builder: (context, value, _) {
+                  final expandedMap = ctrl.previewExpandedPrompts(value.text);
+                  final hasSyntax = PromptVariationUtils.containsVariationSyntax(
+                    value.text,
+                  );
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.secondaryContainer.withValues(
+                        alpha: 0.65,
+                      ),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: hasSyntax && expandedMap.isNotEmpty
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '展開プレビュー (${expandedMap.length}画面)',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.colorScheme.onSecondaryContainer,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  for (final entry in expandedMap.entries)
+                                    Text(
+                                      '画面${entry.key + 1}: ${entry.value}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelSmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSecondaryContainer,
+                                          ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          )
+                        : Text(
+                            'バリエーション展開 ON: 例「{アニメ調|写実的|油絵|水彩} の猫」と入力すると選択画面へ順番に割り当てられます',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSecondaryContainer,
+                            ),
+                          ),
+                  );
+                },
+              ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 IconButton.filledTonal(
                   tooltip: ctrl.isWebViewTextMode
                       ? '添付画像を追加（最大14枚）'
-                      : '参照画像を追加（最大14枚）',
+                      : '参照画像を追加（最大14枚 / D&D・Ctrl+V可）',
                   visualDensity: isCompact ? VisualDensity.compact : null,
+                  constraints: isCompact
+                      ? const BoxConstraints.tightFor(width: 34, height: 34)
+                      : null,
+                  padding: isCompact ? EdgeInsets.zero : null,
                   onPressed: _isPickingImages ? null : _pickReferenceImages,
                   icon: Badge(
                     isLabelVisible: ctrl.referenceImages.isNotEmpty,
                     label: Text('${ctrl.referenceImages.length}'),
                     child: Icon(
                       Icons.add_photo_alternate_outlined,
-                      size: isCompact ? 20 : 24,
+                      size: isCompact ? 18 : 22,
                     ),
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('prompt_templates_button'),
+                  tooltip: 'プロンプトテンプレート',
+                  visualDensity: VisualDensity.compact,
+                  constraints: BoxConstraints.tightFor(
+                    width: isCompact ? 32 : 36,
+                    height: isCompact ? 34 : 38,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => showPromptTemplatesModal(
+                    context,
+                    controller: ctrl,
+                    promptController: widget.promptController,
+                  ),
+                  icon: Icon(
+                    Icons.bookmarks_outlined,
+                    size: isCompact ? 18 : 20,
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('prompt_history_button'),
+                  tooltip: 'プロンプト履歴',
+                  visualDensity: VisualDensity.compact,
+                  constraints: BoxConstraints.tightFor(
+                    width: isCompact ? 32 : 36,
+                    height: isCompact ? 34 : 38,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: () => showPromptHistoryModal(
+                    context,
+                    controller: ctrl,
+                    promptController: widget.promptController,
+                  ),
+                  icon: Icon(
+                    Icons.history,
+                    size: isCompact ? 18 : 20,
                   ),
                 ),
                 if (useCompactTargetToggle) ...[
@@ -608,6 +834,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
           ],
         ),
       ),
-    );
+    ),
+  );
   }
 }

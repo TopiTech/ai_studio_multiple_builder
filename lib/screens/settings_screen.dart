@@ -24,6 +24,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _customUaCtrl;
   late final TextEditingController _account1LabelCtrl;
   late final TextEditingController _account2LabelCtrl;
+  late final TextEditingController _account3LabelCtrl;
+  late final TextEditingController _account4LabelCtrl;
   late final TextEditingController _selectorJsonCtrl;
 
   late AppSettings _lastSyncedSettings;
@@ -54,6 +56,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _customUaCtrl = TextEditingController(text: s.customUserAgent);
     _account1LabelCtrl = TextEditingController(text: s.account1Label);
     _account2LabelCtrl = TextEditingController(text: s.account2Label);
+    _account3LabelCtrl = TextEditingController(text: s.account3Label);
+    _account4LabelCtrl = TextEditingController(text: s.account4Label);
     _selectorJsonCtrl = TextEditingController(
       text: s.selectorConfig.toPrettyJson(),
     );
@@ -125,6 +129,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _lastSyncedSettings.account2Label,
       next.account2Label,
     );
+    syncField(
+      _account3LabelCtrl,
+      _lastSyncedSettings.account3Label,
+      next.account3Label,
+    );
+    syncField(
+      _account4LabelCtrl,
+      _lastSyncedSettings.account4Label,
+      next.account4Label,
+    );
     if (_lastSyncedSettings.selectorConfig != next.selectorConfig) {
       final prevPretty = _lastSyncedSettings.selectorConfig.toPrettyJson();
       final nextPretty = next.selectorConfig.toPrettyJson();
@@ -145,6 +159,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _customUaCtrl.dispose();
     _account1LabelCtrl.dispose();
     _account2LabelCtrl.dispose();
+    _account3LabelCtrl.dispose();
+    _account4LabelCtrl.dispose();
     _selectorJsonCtrl.dispose();
     super.dispose();
   }
@@ -227,6 +243,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final submittedCustomUaText = _customUaCtrl.text;
     final submittedAcc1Text = _account1LabelCtrl.text;
     final submittedAcc2Text = _account2LabelCtrl.text;
+    final submittedAcc3Text = _account3LabelCtrl.text;
+    final submittedAcc4Text = _account4LabelCtrl.text;
 
     setState(() => _isSaving = true);
     final acc1Label = _account1LabelCtrl.text.trim().isEmpty
@@ -235,6 +253,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final acc2Label = _account2LabelCtrl.text.trim().isEmpty
         ? 'アカウント2'
         : _account2LabelCtrl.text.trim();
+    final acc3Label = _account3LabelCtrl.text.trim().isEmpty
+        ? 'アカウント3'
+        : _account3LabelCtrl.text.trim();
+    final acc4Label = _account4LabelCtrl.text.trim().isEmpty
+        ? 'アカウント4'
+        : _account4LabelCtrl.text.trim();
     try {
       final validSelectors = parsedSelectors;
       await widget.controller.mutateSettings(
@@ -246,6 +270,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           customUserAgent: customUa,
           account1Label: acc1Label,
           account2Label: acc2Label,
+          account3Label: acc3Label,
+          account4Label: acc4Label,
           selectorConfig: validSelectors,
         ),
       );
@@ -272,6 +298,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       if (_account2LabelCtrl.text == submittedAcc2Text) {
         _account2LabelCtrl.text = saved.account2Label;
+      }
+      if (_account3LabelCtrl.text == submittedAcc3Text) {
+        _account3LabelCtrl.text = saved.account3Label;
+      }
+      if (_account4LabelCtrl.text == submittedAcc4Text) {
+        _account4LabelCtrl.text = saved.account4Label;
       }
       if (_selectorJsonCtrl.text == submittedSelectorText) {
         _selectorJsonCtrl.text = saved.selectorConfig.toPrettyJson();
@@ -836,8 +868,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 4),
                     Text(
                       ctrl.supportsMultiAccount
-                          ? '1アカウント共有（全画面で同じセッション）と、2アカウント同時ログイン（Windows WebView2 プロファイル分離）を切り替えられます。'
-                          : '現在のプラットフォームでは1アカウント共有モードのみ利用できます（2アカウント分離は Windows 版 WebView2 対応）。',
+                          ? '1アカウント共有（全画面で同じセッション）、2アカウント、または最大4アカウント同時ログイン（Windows WebView2 プロファイル分離）を切り替えられます。'
+                          : '現在のプラットフォームでは1アカウント共有モードのみ利用できます（最大4アカウント分離は Windows 版 WebView2 対応）。',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 10),
@@ -847,7 +879,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             (mode) => ButtonSegment(
                               value: mode,
                               label: Text(mode.label),
-                              enabled: mode != WebViewAccountMode.dual ||
+                              enabled: !mode.isMultiAccount ||
                                   ctrl.supportsMultiAccount,
                             ),
                           )
@@ -875,20 +907,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             border: OutlineInputBorder(),
                           ),
                         );
+                        final showFourFields =
+                            ctrl.supportsMultiAccount &&
+                            settings.webViewAccountMode ==
+                                WebViewAccountMode.multi;
+                        final field3 = TextField(
+                          controller: _account3LabelCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'アカウント3 表示名',
+                            border: OutlineInputBorder(),
+                          ),
+                        );
+                        final field4 = TextField(
+                          controller: _account4LabelCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'アカウント4 表示名',
+                            border: OutlineInputBorder(),
+                          ),
+                        );
                         if (constraints.maxWidth < 420) {
                           return Column(
                             children: [
                               field1,
                               const SizedBox(height: 12),
                               field2,
+                              if (showFourFields) ...[
+                                const SizedBox(height: 12),
+                                field3,
+                                const SizedBox(height: 12),
+                                field4,
+                              ],
                             ],
                           );
                         }
-                        return Row(
+                        return Column(
                           children: [
-                            Expanded(child: field1),
-                            const SizedBox(width: 12),
-                            Expanded(child: field2),
+                            Row(
+                              children: [
+                                Expanded(child: field1),
+                                const SizedBox(width: 12),
+                                Expanded(child: field2),
+                              ],
+                            ),
+                            if (showFourFields) ...[
+                              const SizedBox(height: 12),
+                              Row(
+                                children: [
+                                  Expanded(child: field3),
+                                  const SizedBox(width: 12),
+                                  Expanded(child: field4),
+                                ],
+                              ),
+                            ],
                           ],
                         );
                       },
@@ -898,21 +968,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        OutlinedButton.icon(
-                          onPressed: _loggingOutAccounts.contains(0)
-                              ? null
-                              : () => _logoutAccount(0),
-                          icon: const Icon(Icons.logout, size: 16),
-                          label: Text('${settings.accountLabel(0)} をログアウト'),
-                        ),
-                        if (ctrl.supportsMultiAccount)
-                          OutlinedButton.icon(
-                            onPressed: _loggingOutAccounts.contains(1)
-                                ? null
-                                : () => _logoutAccount(1),
-                            icon: const Icon(Icons.logout, size: 16),
-                            label: Text('${settings.accountLabel(1)} をログアウト'),
-                          ),
+                        for (
+                          var acct = 0;
+                          acct < (ctrl.supportsMultiAccount ? 4 : 1);
+                          acct++
+                        )
+                          if (acct == 0 ||
+                              acct < settings.webViewAccountMode.maxAccountCount ||
+                              acct == 1)
+                            OutlinedButton.icon(
+                              onPressed: _loggingOutAccounts.contains(acct)
+                                  ? null
+                                  : () => _logoutAccount(acct),
+                              icon: const Icon(Icons.logout, size: 16),
+                              label: Text(
+                                '${settings.accountLabel(acct)} をログアウト',
+                              ),
+                            ),
                       ],
                     ),
                   ],

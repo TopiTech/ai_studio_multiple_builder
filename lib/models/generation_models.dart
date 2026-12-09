@@ -57,6 +57,27 @@ class ImageMediaUtils {
     };
   }
 
+  static const Set<String> supportedImageExtensions = {
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.jpe',
+    '.jfif',
+    '.webp',
+    '.gif',
+    '.bmp',
+    '.heic',
+    '.heif',
+    '.avif',
+    '.tif',
+    '.tiff',
+  };
+
+  static bool isSupportedImagePath(String filePath) {
+    final ext = p.extension(filePath).toLowerCase();
+    return supportedImageExtensions.contains(ext);
+  }
+
   static String inferMimeTypeFromPath(String filePath) {
     final ext = p.extension(filePath).toLowerCase();
     return switch (ext) {

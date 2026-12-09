@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
+import '../models/prompt_models.dart';
 
 typedef SafFileWriter = Future<void> Function({
   required Uri treeUri,
@@ -167,7 +168,7 @@ class LibraryRepository {
 
     final factory = databaseFactoryOverride;
     final options = OpenDatabaseOptions(
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE sessions (
@@ -208,6 +209,12 @@ class LibraryRepository {
         await db.execute(
           'CREATE INDEX idx_sessions_created_at ON sessions(created_at DESC)',
         );
+        await _createPromptTables(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _createPromptTables(db);
+        }
       },
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
@@ -235,9 +242,37 @@ class LibraryRepository {
             dbPath,
             version: options.version,
             onCreate: options.onCreate,
+            onUpgrade: options.onUpgrade,
             onConfigure: options.onConfigure,
             onOpen: options.onOpen,
           );
+  }
+
+  static Future<void> _createPromptTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS prompt_templates (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_prompt_templates_updated '
+      'ON prompt_templates(updated_at DESC)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS prompt_history (
+        id TEXT PRIMARY KEY,
+        prompt TEXT NOT NULL UNIQUE,
+        used_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_prompt_history_used_at '
+      'ON prompt_history(used_at DESC)',
+    );
   }
 
   static final RegExp _invalidSessionIdChars = RegExp(r'[\x00-\x1F\x7F:]');
@@ -1171,6 +1206,136 @@ class LibraryRepository {
       'mimeType': mimeType,
       'bytes': bytes,
     });
+  }
+
+  static const int defaultMaxPromptHistory = 50;
+
+  Future<List<PromptTemplate>> listPromptTemplates({
+    String? category,
+    String? query,
+  }) async {
+    final db = await _getDb();
+    final where = <String>[];
+    final args = <Object?>[];
+    final trimmedCategory = category?.trim() ?? '';
+    if (trimmedCategory.isNotEmpty) {
+      where.add('category = ?');
+      args.add(trimmedCategory);
+    }
+    final trimmedQuery = query?.trim() ?? '';
+    if (trimmedQuery.isNotEmpty) {
+      final escaped = _escapeSqlLike(trimmedQuery);
+      where.add(
+        "(title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' "
+        "OR category LIKE ? ESCAPE '\\')",
+      );
+      final pattern = '%$escaped%';
+      args.addAll([pattern, pattern, pattern]);
+    }
+    final rows = await db.query(
+      'prompt_templates',
+      where: where.isEmpty ? null : where.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
+      orderBy: 'updated_at DESC',
+    );
+    return rows.map(PromptTemplate.fromMap).toList(growable: false);
+  }
+
+  Future<PromptTemplate> savePromptTemplate({
+    String? id,
+    required String title,
+    required String content,
+    String category = '',
+    DateTime? updatedAt,
+  }) async {
+    final normalizedTitle = title.trim();
+    if (normalizedTitle.isEmpty) {
+      throw ArgumentError.value(title, 'title', 'Template title cannot be empty');
+    }
+    final normalizedContent = content.trim();
+    if (normalizedContent.isEmpty) {
+      throw ArgumentError.value(
+        content,
+        'content',
+        'Template content cannot be empty',
+      );
+    }
+    final template = PromptTemplate(
+      id: (id == null || id.trim().isEmpty) ? _uuid.v4() : id.trim(),
+      title: normalizedTitle,
+      content: normalizedContent,
+      category: category.trim(),
+      updatedAt: updatedAt ?? DateTime.now(),
+    );
+    final db = await _getDb();
+    await db.insert(
+      'prompt_templates',
+      template.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    return template;
+  }
+
+  Future<void> deletePromptTemplate(String id) async {
+    final db = await _getDb();
+    await db.delete('prompt_templates', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> recordPromptHistory(
+    String prompt, {
+    int maxEntries = defaultMaxPromptHistory,
+    DateTime? usedAt,
+  }) async {
+    final normalized = prompt.trim();
+    if (normalized.isEmpty || maxEntries <= 0) return;
+    final db = await _getDb();
+    final nowMs = (usedAt ?? DateTime.now()).millisecondsSinceEpoch;
+    final newId = _uuid.v4();
+    await db.transaction<void>((Transaction txn) async {
+      await txn.delete(
+        'prompt_history',
+        where: 'prompt = ?',
+        whereArgs: [normalized],
+      );
+      await txn.insert('prompt_history', {
+        'id': newId,
+        'prompt': normalized,
+        'used_at': nowMs,
+      });
+      await txn.rawDelete(
+        '''
+        DELETE FROM prompt_history
+        WHERE id NOT IN (
+          SELECT id FROM prompt_history
+          ORDER BY used_at DESC, rowid DESC
+          LIMIT ?
+        )
+        ''',
+        [maxEntries],
+      );
+    });
+  }
+
+  Future<List<PromptHistoryEntry>> listPromptHistory({
+    int limit = defaultMaxPromptHistory,
+  }) async {
+    final db = await _getDb();
+    final rows = await db.query(
+      'prompt_history',
+      orderBy: 'used_at DESC, rowid DESC',
+      limit: limit,
+    );
+    return rows.map(PromptHistoryEntry.fromMap).toList(growable: false);
+  }
+
+  Future<void> deletePromptHistoryEntry(String id) async {
+    final db = await _getDb();
+    await db.delete('prompt_history', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> clearPromptHistory() async {
+    final db = await _getDb();
+    await db.delete('prompt_history');
   }
 
   Future<void> close() async {

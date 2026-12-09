@@ -199,6 +199,17 @@ class WebViewCoordinator extends ChangeNotifier {
   int accountIndexForPane(int paneIndex) =>
       _settings().accountIndexForPane(paneIndex);
 
+  String targetUrlForPane(int paneIndex) {
+    final baseUrl = _activeAiStudioUrl();
+    if (_webViewContentMode() != WebViewContentMode.image) {
+      return baseUrl;
+    }
+    final overrideModel =
+        _settings().paneOverrideForPane(paneIndex)?.modelId?.trim() ?? '';
+    if (overrideModel.isEmpty) return baseUrl;
+    return AppSettings.aiStudioImageUrlForModel(baseUrl, overrideModel);
+  }
+
   static bool isGoogleLoginUrl(String? url) {
     if (url == null || url.trim().isEmpty) return false;
     final uri = Uri.tryParse(url.trim());
@@ -513,8 +524,6 @@ class WebViewCoordinator extends ChangeNotifier {
 
     if (_mode() != WorkspaceMode.webview) return;
 
-    final targetUrl = _activeAiStudioUrl();
-    final targetUri = WebUri(targetUrl);
     final visibleCount = _activePaneCount();
     final navigatedPanes = <int>[];
     final sameUrlPanes = <int>[];
@@ -533,6 +542,7 @@ class WebViewCoordinator extends ChangeNotifier {
       if (isGoogleLoginUrl(_paneStates[i].currentUrl)) {
         continue;
       }
+      final targetUrl = targetUrlForPane(i);
       if (isSameNormalizedUrl(_paneStates[i].currentUrl, targetUrl)) {
         await installObserverOnPane(i, forceConfigUpdate: true);
         if (nextMode == WebViewContentMode.image) {
@@ -559,7 +569,7 @@ class WebViewCoordinator extends ChangeNotifier {
         navigatedPanes.add(i);
       }
       try {
-        await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
+        await controller.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
       } catch (_) {}
     }
     if (sameUrlPanes.isNotEmpty &&
@@ -591,8 +601,6 @@ class WebViewCoordinator extends ChangeNotifier {
     if (_isDisposed || _headlessBatch.isRunning) return;
     final navSeq = ++_navigationSeq;
     resetSessionContext();
-    final targetUrl = _activeAiStudioUrl();
-    final targetUri = WebUri(targetUrl);
     final count = _activePaneCount();
     final navigatedPanes = <int>[];
     var loadedOrder = 0;
@@ -607,6 +615,7 @@ class WebViewCoordinator extends ChangeNotifier {
       final controller = _webControllers[i];
       if (controller == null) continue;
       if (isGoogleLoginUrl(_paneStates[i].currentUrl)) continue;
+      final targetUrl = targetUrlForPane(i);
       if (isSameNormalizedUrl(_paneStates[i].currentUrl, targetUrl)) {
         await installObserverOnPane(i, forceConfigUpdate: true);
         continue;
@@ -629,11 +638,39 @@ class WebViewCoordinator extends ChangeNotifier {
         navigatedPanes.add(i);
       }
       try {
-        await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
+        await controller.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
       } catch (_) {}
     }
     if (navigatedPanes.isNotEmpty) {
       unawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
+    }
+  }
+
+  Future<void> navigatePaneToTargetUrl(int paneIndex) async {
+    if (_isDisposed ||
+        !isValidPaneIndex(paneIndex) ||
+        _headlessBatch.isRunning ||
+        _isBroadcasting() ||
+        _mode() != WorkspaceMode.webview) {
+      return;
+    }
+    final controller = _webControllers[paneIndex];
+    if (controller == null) return;
+    if (isGoogleLoginUrl(_paneStates[paneIndex].currentUrl)) return;
+    final targetUrl = targetUrlForPane(paneIndex);
+    if (isSameNormalizedUrl(_paneStates[paneIndex].currentUrl, targetUrl)) {
+      if (_isWebViewImageMode) {
+        await applyRunSettingsToPane(paneIndex, silent: true);
+      }
+      return;
+    }
+    final navSeq = ++_navigationSeq;
+    _markPendingRunSettingsSync(paneIndex);
+    try {
+      await controller.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
+    } catch (_) {}
+    if (_isWebViewImageMode) {
+      unawaited(_runFallbackRunSettingsSync([paneIndex], navSeq: navSeq));
     }
   }
 
@@ -752,7 +789,7 @@ class WebViewCoordinator extends ChangeNotifier {
     _markPendingRunSettingsSync(paneIndex);
     try {
       await _webControllers[paneIndex]?.loadUrl(
-        urlRequest: URLRequest(url: WebUri(_activeAiStudioUrl())),
+        urlRequest: URLRequest(url: WebUri(targetUrlForPane(paneIndex))),
       );
     } catch (_) {}
   }
@@ -769,7 +806,6 @@ class WebViewCoordinator extends ChangeNotifier {
   Future<void> _syncSiblingLoginPanes({required int sourcePaneIndex}) async {
     if (_isDisposed || _isBroadcasting() || _headlessBatch.isRunning) return;
     final accountIndex = accountIndexForPane(sourcePaneIndex);
-    final aiStudioUri = WebUri(_activeAiStudioUrl());
     final navSeq = _navigationSeq;
     var synced = 0;
 
@@ -789,7 +825,9 @@ class WebViewCoordinator extends ChangeNotifier {
       _paneWasOnLoginPage[i] = false;
       _markPendingRunSettingsSync(i);
       try {
-        await controller.loadUrl(urlRequest: URLRequest(url: aiStudioUri));
+        await controller.loadUrl(
+          urlRequest: URLRequest(url: WebUri(targetUrlForPane(i))),
+        );
         synced++;
       } catch (_) {}
     }
@@ -848,7 +886,6 @@ class WebViewCoordinator extends ChangeNotifier {
     if (_rejectIfBroadcasting('画面を更新する操作')) return;
     final navSeq = ++_navigationSeq;
     final targetPanes = visiblePanesForAccount(accountIndex);
-    final aiStudioUri = WebUri(_activeAiStudioUrl());
     if (targetPanes.isNotEmpty) {
       resetSessionContext();
     }
@@ -876,7 +913,9 @@ class WebViewCoordinator extends ChangeNotifier {
       loadedOrder++;
       _markPendingRunSettingsSync(paneIndex);
       try {
-        await controller.loadUrl(urlRequest: URLRequest(url: aiStudioUri));
+        await controller.loadUrl(
+          urlRequest: URLRequest(url: WebUri(targetUrlForPane(paneIndex))),
+        );
       } catch (_) {}
     }
     if (_isDisposed ||
@@ -909,7 +948,6 @@ class WebViewCoordinator extends ChangeNotifier {
       return cleared;
     }
     final targetPanes = visiblePanesForAccount(accountIndex);
-    final aiStudioUri = WebUri(_activeAiStudioUrl());
     String notice;
     if (cleared) {
       final navSeq = ++_navigationSeq;
@@ -925,7 +963,7 @@ class WebViewCoordinator extends ChangeNotifier {
         _markPendingRunSettingsSync(paneIndex);
         try {
           await _webControllers[paneIndex]?.loadUrl(
-            urlRequest: URLRequest(url: aiStudioUri),
+            urlRequest: URLRequest(url: WebUri(targetUrlForPane(paneIndex))),
           );
         } catch (_) {}
       }
@@ -980,7 +1018,6 @@ class WebViewCoordinator extends ChangeNotifier {
     if (_rejectIfBroadcasting('全画面を移動する操作')) return;
     final navSeq = ++_navigationSeq;
     resetSessionContext();
-    final url = WebUri(_activeAiStudioUrl());
     final shouldSyncRunSettings = _isWebViewImageMode;
     final count = _activePaneCount();
     final navigatedPanes = <int>[];
@@ -1012,7 +1049,9 @@ class WebViewCoordinator extends ChangeNotifier {
       }
       navigatedPanes.add(i);
       try {
-        await controller.loadUrl(urlRequest: URLRequest(url: url));
+        await controller.loadUrl(
+          urlRequest: URLRequest(url: WebUri(targetUrlForPane(i))),
+        );
       } catch (_) {}
     }
 
@@ -1513,11 +1552,20 @@ class WebViewCoordinator extends ChangeNotifier {
     }
 
     final current = _settings();
-    final preset = _selectedImageModelPreset();
+    final globalPreset = _selectedImageModelPreset();
+    final paneModelId = current.effectiveModelIdForPane(
+      paneIndex,
+      baseModelId: globalPreset.id,
+    );
+    final preset =
+        GeminiImageModelPreset.findByModelId(paneModelId) ?? globalPreset;
+    final override = current.paneOverrideForPane(paneIndex);
     final resolutionValue = preset
-        .normalizeResolution(current.imageResolution)
+        .normalizeResolution(override?.imageResolution ?? current.imageResolution)
         .apiValue;
-    final thinkingValue = preset.thinkingApiValue(current.thinkingLevel);
+    final thinkingValue = preset.thinkingApiValue(
+      override?.thinkingLevel ?? current.thinkingLevel,
+    );
     final aspectRatioValue = AppSettings.normalizeAspectRatio(
       current.aspectRatio,
     );
@@ -1682,6 +1730,7 @@ class WebViewCoordinator extends ChangeNotifier {
     required List<int> targets,
     required bool autoSubmit,
     required Future<void> Function() refreshLibraryAfterOperation,
+    Map<int, String>? perPanePrompts,
   }) async {
     final refsSnapshot = List<ReferenceImageItem>.of(_referenceImages());
     final refPayloads = <Map<String, String>>[];
@@ -1780,7 +1829,7 @@ class WebViewCoordinator extends ChangeNotifier {
         ),
     };
 
-    final broadcastFunctionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
+    final sharedBroadcastFunctionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
       prompt: prompt,
       referenceFiles: refPayloads,
       selectors: current.selectorConfig,
@@ -1840,8 +1889,18 @@ class WebViewCoordinator extends ChangeNotifier {
           if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
             return;
           }
+          final panePrompt = perPanePrompts?[paneIndex] ?? prompt;
+          final bodyForPane = panePrompt == prompt
+              ? sharedBroadcastFunctionBody
+              : AiStudioJsBridge.buildBroadcastFunctionBody(
+                  prompt: panePrompt,
+                  referenceFiles: refPayloads,
+                  selectors: current.selectorConfig,
+                  autoSubmit: autoSubmit,
+                  extraSubmitDelayMs: 0,
+                );
           final asyncResult = await controller
-              .callAsyncJavaScript(functionBody: broadcastFunctionBody)
+              .callAsyncJavaScript(functionBody: bodyForPane)
               .timeout(const Duration(seconds: 30));
           if (_isDisposed) return;
           if (asyncResult?.error != null) {

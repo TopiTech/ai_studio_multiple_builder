@@ -81,12 +81,15 @@ class SettingsService {
   static const _kPaneAccountAssignments = 'pane_account_assignments';
   static const _kAccount1Label = 'account1_label';
   static const _kAccount2Label = 'account2_label';
+  static const _kAccount3Label = 'account3_label';
+  static const _kAccount4Label = 'account4_label';
   static const _kBroadcastStaggerEnabled = 'broadcast_stagger_enabled';
   static const _kBroadcastStaggerIntervalMs = 'broadcast_stagger_interval_ms';
   static const _kAdvancedMode = 'advanced_mode';
   static const _kImageResolution = 'image_resolution';
   static const _kThinkingLevel = 'thinking_level';
   static const _kHeadlessMode = 'headless_mode';
+  static const _kPaneGenerationOverrides = 'pane_generation_overrides_json';
 
   final SecureStorage _secureStorage;
 
@@ -98,7 +101,7 @@ class SettingsService {
     if (parts.length != 4 || parts.any((e) => e == null)) {
       return AppSettings.defaultPaneAccountAssignments;
     }
-    return parts.map((e) => e!.clamp(0, 1)).toList();
+    return parts.map((e) => e!.clamp(0, 3)).toList();
   }
 
   String? _safeGetString(SharedPreferences prefs, String key) {
@@ -216,6 +219,8 @@ class SettingsService {
       ),
       account1Label: _safeGetString(prefs, _kAccount1Label) ?? 'アカウント1',
       account2Label: _safeGetString(prefs, _kAccount2Label) ?? 'アカウント2',
+      account3Label: _safeGetString(prefs, _kAccount3Label) ?? 'アカウント3',
+      account4Label: _safeGetString(prefs, _kAccount4Label) ?? 'アカウント4',
       broadcastStaggerEnabled:
           _safeGetBool(prefs, _kBroadcastStaggerEnabled) ?? false,
       broadcastStaggerIntervalMs: AppSettings.normalizeBroadcastStaggerIntervalMs(
@@ -230,6 +235,9 @@ class SettingsService {
         _safeGetString(prefs, _kThinkingLevel),
       ),
       headlessMode: _safeGetBool(prefs, _kHeadlessMode) ?? false,
+      paneGenerationOverrides: AppSettings.decodePaneGenerationOverrides(
+        _safeGetString(prefs, _kPaneGenerationOverrides),
+      ),
     );
   }
 
@@ -296,6 +304,8 @@ class SettingsService {
       ),
       prefs.setString(_kAccount1Label, settings.account1Label),
       prefs.setString(_kAccount2Label, settings.account2Label),
+      prefs.setString(_kAccount3Label, settings.account3Label),
+      prefs.setString(_kAccount4Label, settings.account4Label),
       prefs.setBool(
         _kBroadcastStaggerEnabled,
         settings.broadcastStaggerEnabled,
@@ -310,6 +320,12 @@ class SettingsService {
       prefs.setString(_kImageResolution, settings.imageResolution.apiValue),
       prefs.setString(_kThinkingLevel, settings.thinkingLevel.apiValue),
       prefs.setBool(_kHeadlessMode, settings.headlessMode),
+      prefs.setString(
+        _kPaneGenerationOverrides,
+        AppSettings.encodePaneGenerationOverrides(
+          settings.paneGenerationOverrides,
+        ),
+      ),
     ]);
     if (writeResults.any((saved) => !saved)) {
       throw StateError('設定の一部を永続化できませんでした。');

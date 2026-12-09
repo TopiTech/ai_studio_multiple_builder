@@ -762,6 +762,10 @@ class GeminiApiService {
     required String aspectRatio,
     String? imageSize,
     String? thinkingLevel,
+    Map<int, String>? perPanePrompts,
+    Map<int, String>? perPaneModelIds,
+    Map<int, String?>? perPaneImageSizes,
+    Map<int, String?>? perPaneThinkingLevels,
     int staggerIntervalMs = 0,
     void Function(int paneIndex)? onPaneStarted,
     void Function(int paneIndex, String status)? onPaneStatusUpdate,
@@ -784,19 +788,45 @@ class GeminiApiService {
       return results;
     }
 
-    final validationError = _validateInputs(
-      apiKey: apiKey,
-      modelId: modelId,
-      prompt: prompt,
-      referenceImages: referenceImages,
-    );
-    if (validationError != null) {
+    String resolvePanePrompt(int paneIndex) =>
+        (perPanePrompts?[paneIndex] ?? prompt).trim();
+    String resolvePaneModelId(int paneIndex) =>
+        AppSettings.normalizeModelId(perPaneModelIds?[paneIndex] ?? modelId);
+    String? resolvePaneImageSize(int paneIndex) {
+      if (perPaneImageSizes != null &&
+          perPaneImageSizes.containsKey(paneIndex)) {
+        return perPaneImageSizes[paneIndex];
+      }
+      return imageSize;
+    }
+
+    String? resolvePaneThinkingLevel(int paneIndex) {
+      if (perPaneThinkingLevels != null &&
+          perPaneThinkingLevels.containsKey(paneIndex)) {
+        return perPaneThinkingLevels[paneIndex];
+      }
+      return thinkingLevel;
+    }
+
+    final paneValidationErrors = <int, String>{};
+    for (final paneIndex in paneIndices) {
+      final err = _validateInputs(
+        apiKey: apiKey,
+        modelId: resolvePaneModelId(paneIndex),
+        prompt: resolvePanePrompt(paneIndex),
+        referenceImages: referenceImages,
+      );
+      if (err != null) {
+        paneValidationErrors[paneIndex] = err;
+      }
+    }
+    if (paneValidationErrors.length == paneIndices.length) {
       final results = <GeminiImageGenerationResult>[];
       for (final paneIndex in paneIndices) {
         final result = GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: 0,
-          errorMessage: validationError,
+          errorMessage: paneValidationErrors[paneIndex]!,
         );
         await onPaneCompleted?.call(result);
         results.add(result);
@@ -853,8 +883,10 @@ class GeminiApiService {
       return results;
     }
 
+    final basePrompt = prompt.trim();
+    final baseModelId = AppSettings.normalizeModelId(modelId);
     final sharedEncodedBody = _buildRequestBodyJson(
-      prompt: prompt,
+      prompt: basePrompt,
       referenceParts: preEncodedReferenceParts,
       aspectRatio: aspectRatio,
       imageSize: imageSize,
@@ -867,6 +899,16 @@ class GeminiApiService {
       final paneIndex = paneIndices[order];
       final delayMs = order * safeStaggerMs;
       futures.add(() async {
+        final paneValidationErr = paneValidationErrors[paneIndex];
+        if (paneValidationErr != null) {
+          final errResult = GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: 0,
+            errorMessage: paneValidationErr,
+          );
+          await onPaneCompleted?.call(errResult);
+          return errResult;
+        }
         if (delayMs > 0) {
           final shouldProceed = await _delayCancellable(delayMs);
           if (!shouldProceed) {
@@ -888,18 +930,36 @@ class GeminiApiService {
           await onPaneCompleted?.call(cancelled);
           return cancelled;
         }
+        final panePrompt = resolvePanePrompt(paneIndex);
+        final paneModelId = resolvePaneModelId(paneIndex);
+        final paneImageSize = resolvePaneImageSize(paneIndex);
+        final paneThinkingLevel = resolvePaneThinkingLevel(paneIndex);
+        final matchesSharedBody =
+            panePrompt == basePrompt &&
+            paneModelId == baseModelId &&
+            paneImageSize == imageSize &&
+            paneThinkingLevel == thinkingLevel;
+        final bodyForPane = matchesSharedBody
+            ? sharedEncodedBody
+            : _buildRequestBodyJson(
+                prompt: panePrompt,
+                referenceParts: preEncodedReferenceParts,
+                aspectRatio: aspectRatio,
+                imageSize: paneImageSize,
+                thinkingLevel: paneThinkingLevel,
+              );
         onPaneStarted?.call(paneIndex);
         final result = await _generateSingleImageInternal(
           paneIndex: paneIndex,
           apiKey: apiKey,
-          modelId: modelId,
-          prompt: prompt,
+          modelId: paneModelId,
+          prompt: panePrompt,
           referenceImages: referenceImages,
           aspectRatio: aspectRatio,
-          imageSize: imageSize,
-          thinkingLevel: thinkingLevel,
+          imageSize: paneImageSize,
+          thinkingLevel: paneThinkingLevel,
           preEncodedReferenceParts: preEncodedReferenceParts,
-          preEncodedBody: sharedEncodedBody,
+          preEncodedBody: bodyForPane,
           onStatusUpdate: onPaneStatusUpdate == null
               ? null
               : (status) => onPaneStatusUpdate(paneIndex, status),

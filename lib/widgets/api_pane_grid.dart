@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
+import '../models/app_settings.dart';
 import '../models/generation_models.dart';
+import 'pane_override_dialog.dart';
 import 'review_action_buttons.dart';
 import 'safe_file_image.dart';
 import 'ui_helpers.dart';
@@ -136,6 +138,12 @@ class _ApiPaneCard extends StatelessWidget {
                 final compactActions = constraints.maxWidth < 280;
                 final foldUtilityActions =
                     !compactActions && constraints.maxWidth < 360;
+                final paneOverride = controller.paneOverrideForPane(paneIndex);
+                final overridePreset = paneOverride?.modelId != null
+                    ? GeminiImageModelPreset.findByModelId(
+                        paneOverride!.modelId!,
+                      )
+                    : null;
                 return Row(
                   children: [
                     CircleAvatar(
@@ -159,6 +167,54 @@ class _ApiPaneCard extends StatelessWidget {
                         style: theme.textTheme.labelSmall,
                       ),
                     ),
+                    if (controller.isAdvancedMode) ...[
+                      if (paneOverride != null && !compactActions)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              overridePreset?.shortLabel ?? '個別',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontSize: 10,
+                                color: theme.colorScheme.onPrimaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        key: ValueKey('api_pane_override_button_$paneIndex'),
+                        tooltip: paneOverride != null
+                            ? '個別設定（適用中）を変更'
+                            : '画面${paneIndex + 1} のモデル・解像度・思考強度を個別設定',
+                        iconSize: 17,
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        icon: Icon(
+                          Icons.tune,
+                          color: paneOverride != null
+                              ? theme.colorScheme.primary
+                              : null,
+                        ),
+                        onPressed: () => showPaneOverrideDialog(
+                          context,
+                          controller: controller,
+                          paneIndex: paneIndex,
+                        ),
+                      ),
+                    ],
                     if (record != null)
                       ReviewActionButtons(
                         record: record,

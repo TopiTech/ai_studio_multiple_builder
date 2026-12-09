@@ -69,12 +69,109 @@ enum ThinkingLevel {
 }
 
 enum WebViewAccountMode {
-  single('1アカウント', '全画面で1つのアカウントを共有'),
-  dual('2アカウント', '2つのアカウントに同時ログイン');
+  single('1アカウント', '全画面で1つのアカウントを共有', maxAccountCount: 1),
+  dual('2アカウント', '2つのアカウントに同時ログイン', maxAccountCount: 2),
+  multi('最大4アカウント', '最大4つのアカウントに同時ログイン', maxAccountCount: 4);
 
-  const WebViewAccountMode(this.label, this.description);
+  const WebViewAccountMode(
+    this.label,
+    this.description, {
+    required this.maxAccountCount,
+  });
+
   final String label;
   final String description;
+  final int maxAccountCount;
+
+  bool get isMultiAccount => maxAccountCount > 1;
+}
+
+class PaneGenerationOverride {
+  const PaneGenerationOverride({
+    this.modelId,
+    this.imageResolution,
+    this.thinkingLevel,
+  });
+
+  final String? modelId;
+  final ImageResolution? imageResolution;
+  final ThinkingLevel? thinkingLevel;
+
+  bool get isEmpty {
+    final trimmedModel = modelId?.trim() ?? '';
+    return trimmedModel.isEmpty &&
+        imageResolution == null &&
+        thinkingLevel == null;
+  }
+
+  PaneGenerationOverride copyWith({
+    String? modelId,
+    bool clearModelId = false,
+    ImageResolution? imageResolution,
+    bool clearImageResolution = false,
+    ThinkingLevel? thinkingLevel,
+    bool clearThinkingLevel = false,
+  }) {
+    return PaneGenerationOverride(
+      modelId: clearModelId ? null : (modelId ?? this.modelId),
+      imageResolution: clearImageResolution
+          ? null
+          : (imageResolution ?? this.imageResolution),
+      thinkingLevel: clearThinkingLevel
+          ? null
+          : (thinkingLevel ?? this.thinkingLevel),
+    );
+  }
+
+  Map<String, Object?> toMap() {
+    return {
+      if (modelId != null && modelId!.trim().isNotEmpty)
+        'modelId': modelId!.trim(),
+      if (imageResolution != null)
+        'imageResolution': imageResolution!.apiValue,
+      if (thinkingLevel != null) 'thinkingLevel': thinkingLevel!.apiValue,
+    };
+  }
+
+  static PaneGenerationOverride? fromMap(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final rawModel = raw['modelId']?.toString().trim() ?? '';
+    final normalizedModel = rawModel.isEmpty
+        ? null
+        : AppSettings.normalizeModelId(rawModel);
+    final validModel =
+        normalizedModel != null &&
+            normalizedModel.isNotEmpty &&
+            AppSettings.isValidModelId(normalizedModel)
+        ? normalizedModel
+        : null;
+    final rawRes = raw['imageResolution']?.toString().trim();
+    final ImageResolution? res = (rawRes == null || rawRes.isEmpty)
+        ? null
+        : ImageResolution.fromApiValue(rawRes);
+    final rawThink = raw['thinkingLevel']?.toString().trim();
+    final ThinkingLevel? think = (rawThink == null || rawThink.isEmpty)
+        ? null
+        : ThinkingLevel.fromApiValue(rawThink);
+    final result = PaneGenerationOverride(
+      modelId: validModel,
+      imageResolution: res,
+      thinkingLevel: think,
+    );
+    return result.isEmpty ? null : result;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is PaneGenerationOverride &&
+        modelId == other.modelId &&
+        imageResolution == other.imageResolution &&
+        thinkingLevel == other.thinkingLevel;
+  }
+
+  @override
+  int get hashCode => Object.hash(modelId, imageResolution, thinkingLevel);
 }
 
 enum UserAgentPreset {
@@ -604,6 +701,13 @@ class AppSettings {
     'auto',
   ];
   static const List<int> defaultPaneAccountAssignments = [0, 1, 0, 1];
+  static const List<int> defaultMultiAccountPaneAssignments = [0, 1, 2, 3];
+  static const List<PaneGenerationOverride?> defaultPaneGenerationOverrides = [
+    null,
+    null,
+    null,
+    null,
+  ];
   static const int defaultBroadcastStaggerIntervalMs = 2000;
   static const int minBroadcastStaggerIntervalMs = 500;
   static const int maxBroadcastStaggerIntervalMs = 30000;
@@ -748,10 +852,54 @@ class AppSettings {
     return List<int>.generate(
       4,
       (i) => i < raw.length
-          ? raw[i].clamp(0, 1)
+          ? raw[i].clamp(0, 3)
           : defaultPaneAccountAssignments[i],
       growable: false,
     );
+  }
+
+  static List<PaneGenerationOverride?> normalizePaneGenerationOverrides(
+    List<PaneGenerationOverride?>? raw,
+  ) {
+    if (raw == null || raw.isEmpty) {
+      return defaultPaneGenerationOverrides;
+    }
+    return List<PaneGenerationOverride?>.generate(4, (i) {
+      if (i >= raw.length) return null;
+      final item = raw[i];
+      if (item == null || item.isEmpty) return null;
+      return item;
+    }, growable: false);
+  }
+
+  static List<PaneGenerationOverride?> decodePaneGenerationOverrides(
+    String? rawJson,
+  ) {
+    if (rawJson == null || rawJson.trim().isEmpty) {
+      return defaultPaneGenerationOverrides;
+    }
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! List<Object?>) {
+        return defaultPaneGenerationOverrides;
+      }
+      return List<PaneGenerationOverride?>.generate(
+        4,
+        (i) => i < decoded.length
+            ? PaneGenerationOverride.fromMap(decoded[i])
+            : null,
+        growable: false,
+      );
+    } catch (_) {
+      return defaultPaneGenerationOverrides;
+    }
+  }
+
+  static String encodePaneGenerationOverrides(
+    List<PaneGenerationOverride?> overrides,
+  ) {
+    final normalized = normalizePaneGenerationOverrides(overrides);
+    return jsonEncode([for (final item in normalized) item?.toMap()]);
   }
 
   const AppSettings({
@@ -772,12 +920,15 @@ class AppSettings {
     this.paneAccountAssignments = defaultPaneAccountAssignments,
     this.account1Label = 'アカウント1',
     this.account2Label = 'アカウント2',
+    this.account3Label = 'アカウント3',
+    this.account4Label = 'アカウント4',
     this.broadcastStaggerEnabled = false,
     this.broadcastStaggerIntervalMs = defaultBroadcastStaggerIntervalMs,
     this.advancedMode = false,
     this.imageResolution = ImageResolution.oneK,
     this.thinkingLevel = ThinkingLevel.medium,
     this.headlessMode = false,
+    this.paneGenerationOverrides = defaultPaneGenerationOverrides,
   });
 
   final WorkspaceMode defaultMode;
@@ -797,12 +948,15 @@ class AppSettings {
   final List<int> paneAccountAssignments;
   final String account1Label;
   final String account2Label;
+  final String account3Label;
+  final String account4Label;
   final bool broadcastStaggerEnabled;
   final int broadcastStaggerIntervalMs;
   final bool advancedMode;
   final ImageResolution imageResolution;
   final ThinkingLevel thinkingLevel;
   final bool headlessMode;
+  final List<PaneGenerationOverride?> paneGenerationOverrides;
 
   String get effectiveApiModelId {
     final custom = normalizeModelId(customApiModelId);
@@ -830,6 +984,89 @@ class AppSettings {
   String? get effectiveThinkingLevelApiValue =>
       activeModelPreset?.thinkingApiValue(thinkingLevel);
 
+  PaneGenerationOverride? paneOverrideForPane(int paneIndex) {
+    if (paneIndex < 0 || paneIndex >= paneGenerationOverrides.length) {
+      return null;
+    }
+    final entry = paneGenerationOverrides[paneIndex];
+    return (entry == null || entry.isEmpty) ? null : entry;
+  }
+
+  bool get hasAnyPaneGenerationOverride =>
+      paneGenerationOverrides.any((entry) => entry != null && !entry.isEmpty);
+
+  String effectiveModelIdForPane(
+    int paneIndex, {
+    String? baseModelId,
+  }) {
+    final overrideModel = paneOverrideForPane(paneIndex)?.modelId?.trim();
+    if (overrideModel != null &&
+        overrideModel.isNotEmpty &&
+        isValidModelId(overrideModel)) {
+      return normalizeModelId(overrideModel);
+    }
+    if (baseModelId != null && baseModelId.trim().isNotEmpty) {
+      return normalizeModelId(baseModelId);
+    }
+    return effectiveApiModelId;
+  }
+
+  ImageResolution effectiveResolutionForPane(
+    int paneIndex, {
+    String? baseModelId,
+  }) {
+    final modelId = effectiveModelIdForPane(
+      paneIndex,
+      baseModelId: baseModelId,
+    );
+    final preset = GeminiImageModelPreset.findByModelId(modelId);
+    final requested =
+        paneOverrideForPane(paneIndex)?.imageResolution ?? imageResolution;
+    return preset?.normalizeResolution(requested) ?? requested;
+  }
+
+  String? effectiveImageSizeApiValueForPane(
+    int paneIndex, {
+    String? baseModelId,
+  }) {
+    final modelId = effectiveModelIdForPane(
+      paneIndex,
+      baseModelId: baseModelId,
+    );
+    final preset = GeminiImageModelPreset.findByModelId(modelId);
+    final requested =
+        paneOverrideForPane(paneIndex)?.imageResolution ?? imageResolution;
+    return preset?.normalizeResolution(requested).apiValue;
+  }
+
+  ThinkingLevel effectiveThinkingLevelForPane(
+    int paneIndex, {
+    String? baseModelId,
+  }) {
+    final modelId = effectiveModelIdForPane(
+      paneIndex,
+      baseModelId: baseModelId,
+    );
+    final preset = GeminiImageModelPreset.findByModelId(modelId);
+    final requested =
+        paneOverrideForPane(paneIndex)?.thinkingLevel ?? thinkingLevel;
+    return preset?.normalizeThinkingLevel(requested) ?? requested;
+  }
+
+  String? effectiveThinkingLevelApiValueForPane(
+    int paneIndex, {
+    String? baseModelId,
+  }) {
+    final modelId = effectiveModelIdForPane(
+      paneIndex,
+      baseModelId: baseModelId,
+    );
+    final preset = GeminiImageModelPreset.findByModelId(modelId);
+    final requested =
+        paneOverrideForPane(paneIndex)?.thinkingLevel ?? thinkingLevel;
+    return preset?.thinkingApiValue(requested);
+  }
+
   String? get effectiveUserAgent => userAgentPreset.resolve(customUserAgent);
 
   String aiStudioUrlForMode(WebViewContentMode mode) {
@@ -839,16 +1076,17 @@ class AppSettings {
   int accountIndexForPane(int paneIndex) {
     if (webViewAccountMode == WebViewAccountMode.single) return 0;
     if (paneIndex < 0 || paneIndex >= paneAccountAssignments.length) return 0;
-    return paneAccountAssignments[paneIndex].clamp(0, 1);
+    final maxIdx = webViewAccountMode.maxAccountCount - 1;
+    return paneAccountAssignments[paneIndex].clamp(0, maxIdx);
   }
 
   String accountLabel(int accountIndex) {
-    if (accountIndex == 1) {
-      final trimmed = account2Label.trim();
-      return trimmed.isEmpty ? 'アカウント2' : trimmed;
-    }
-    final trimmed = account1Label.trim();
-    return trimmed.isEmpty ? 'アカウント1' : trimmed;
+    return switch (accountIndex) {
+      1 => account2Label.trim().isEmpty ? 'アカウント2' : account2Label.trim(),
+      2 => account3Label.trim().isEmpty ? 'アカウント3' : account3Label.trim(),
+      3 => account4Label.trim().isEmpty ? 'アカウント4' : account4Label.trim(),
+      _ => account1Label.trim().isEmpty ? 'アカウント1' : account1Label.trim(),
+    };
   }
 
   AppSettings copyWith({
@@ -869,12 +1107,15 @@ class AppSettings {
     List<int>? paneAccountAssignments,
     String? account1Label,
     String? account2Label,
+    String? account3Label,
+    String? account4Label,
     bool? broadcastStaggerEnabled,
     int? broadcastStaggerIntervalMs,
     bool? advancedMode,
     ImageResolution? imageResolution,
     ThinkingLevel? thinkingLevel,
     bool? headlessMode,
+    List<PaneGenerationOverride?>? paneGenerationOverrides,
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
@@ -896,6 +1137,8 @@ class AppSettings {
       paneAccountAssignments: paneAccountAssignments ?? this.paneAccountAssignments,
       account1Label: account1Label ?? this.account1Label,
       account2Label: account2Label ?? this.account2Label,
+      account3Label: account3Label ?? this.account3Label,
+      account4Label: account4Label ?? this.account4Label,
       broadcastStaggerEnabled:
           broadcastStaggerEnabled ?? this.broadcastStaggerEnabled,
       broadcastStaggerIntervalMs: normalizeBroadcastStaggerIntervalMs(
@@ -905,6 +1148,8 @@ class AppSettings {
       imageResolution: imageResolution ?? this.imageResolution,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
       headlessMode: headlessMode ?? this.headlessMode,
+      paneGenerationOverrides:
+          paneGenerationOverrides ?? this.paneGenerationOverrides,
     );
   }
 
@@ -929,12 +1174,15 @@ class AppSettings {
         listEquals(paneAccountAssignments, other.paneAccountAssignments) &&
         account1Label == other.account1Label &&
         account2Label == other.account2Label &&
+        account3Label == other.account3Label &&
+        account4Label == other.account4Label &&
         broadcastStaggerEnabled == other.broadcastStaggerEnabled &&
         broadcastStaggerIntervalMs == other.broadcastStaggerIntervalMs &&
         advancedMode == other.advancedMode &&
         imageResolution == other.imageResolution &&
         thinkingLevel == other.thinkingLevel &&
-        headlessMode == other.headlessMode;
+        headlessMode == other.headlessMode &&
+        listEquals(paneGenerationOverrides, other.paneGenerationOverrides);
   }
 
   @override
@@ -956,11 +1204,14 @@ class AppSettings {
     Object.hashAll(paneAccountAssignments),
     account1Label,
     account2Label,
+    account3Label,
+    account4Label,
     broadcastStaggerEnabled,
     broadcastStaggerIntervalMs,
     advancedMode,
     imageResolution,
     thinkingLevel,
     headlessMode,
+    Object.hashAll(paneGenerationOverrides),
   ]);
 }
