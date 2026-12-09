@@ -1,0 +1,446 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../models/app_settings.dart';
+import '../models/generation_models.dart';
+import '../services/library_repository.dart';
+
+typedef ImageReviewAppliedCallback = void Function(
+  String imageId, {
+  ReviewStatus? status,
+  bool? isFavorite,
+  String? note,
+});
+
+typedef CoalescedNotifyRunner = void Function(void Function() action);
+
+class LibraryController extends ChangeNotifier {
+  LibraryController({
+    required LibraryRepository repository,
+    ImageReviewAppliedCallback? onReviewApplied,
+    void Function(String sessionId)? onSessionDeleted,
+    CoalescedNotifyRunner? runCoalesced,
+  }) : this._(repository, onReviewApplied, onSessionDeleted, runCoalesced);
+
+  LibraryController._(
+    this._repository,
+    this._onReviewApplied,
+    this._onSessionDeleted,
+    this._runCoalesced,
+  );
+
+  final LibraryRepository _repository;
+  final ImageReviewAppliedCallback? _onReviewApplied;
+  final void Function(String sessionId)? _onSessionDeleted;
+  final CoalescedNotifyRunner? _runCoalesced;
+
+  static const int maxCachedSessions = 120;
+  static const int _maxDeletedSessionIds = 500;
+
+  List<GenerationSession> _sessions = const [];
+  List<GenerationSession> get sessions => _sessions;
+
+  GenerationSession? _latestSession;
+  GenerationSession? get latestSession => _latestSession;
+
+  final Map<String, GenerationSession> _sessionsById = {};
+  final Set<String> _deletedSessionIds = {};
+
+  int _libraryRefreshSeq = 0;
+  int _libraryMutationSeq = 0;
+  int _libraryFilterSeq = 0;
+
+  Future<void>? _inFlightRefresh;
+  bool get isRefreshingLibrary => _inFlightRefresh != null;
+  bool _refreshQueued = false;
+
+  String _searchQuery = '';
+  String get searchQuery => _searchQuery;
+
+  WorkspaceMode? _modeFilter;
+  WorkspaceMode? get modeFilter => _modeFilter;
+
+  ReviewStatus? _statusFilter;
+  ReviewStatus? get statusFilter => _statusFilter;
+
+  bool _favoritesOnly = false;
+  bool get favoritesOnly => _favoritesOnly;
+
+  bool _isDisposed = false;
+
+  void _safeNotifyListeners() {
+    if (!_isDisposed) {
+      notifyListeners();
+    }
+  }
+
+  void _executeCoalesced(void Function() action) {
+    final runner = _runCoalesced;
+    if (runner != null) {
+      runner(action);
+    } else {
+      action();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_isDisposed) return;
+    _isDisposed = true;
+    _sessionsById.clear();
+    _deletedSessionIds.clear();
+    super.dispose();
+  }
+
+  bool isSessionDeleted(String sessionId) =>
+      _deletedSessionIds.contains(sessionId);
+
+  void cacheSession(GenerationSession session) {
+    if (_isDisposed || _deletedSessionIds.contains(session.id)) return;
+    _sessionsById.remove(session.id);
+    _sessionsById[session.id] = session;
+    _pruneSessionCache();
+  }
+
+  void _pruneSessionCache() {
+    if (_sessionsById.length <= maxCachedSessions) return;
+    final protectedIds = <String>{
+      for (final s in _sessions) s.id,
+      if (_latestSession != null) _latestSession!.id,
+    };
+    final keys = _sessionsById.keys.toList();
+    for (final key in keys) {
+      if (_sessionsById.length <= maxCachedSessions) break;
+      if (!protectedIds.contains(key)) {
+        _sessionsById.remove(key);
+      }
+    }
+  }
+
+  GenerationSession? findSessionById(String sessionId) {
+    final cached = _sessionsById[sessionId];
+    if (cached != null) return cached;
+    for (final s in _sessions) {
+      if (s.id == sessionId) return s;
+    }
+    return null;
+  }
+
+  Future<GenerationSession?> loadSessionById(String sessionId) async {
+    if (_isDisposed || _deletedSessionIds.contains(sessionId)) return null;
+    GenerationSession? lastFetched;
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final mutationSeq = _libraryMutationSeq;
+      final session = await _repository.getSessionById(sessionId);
+      if (_isDisposed || _deletedSessionIds.contains(sessionId)) return null;
+      lastFetched = session;
+      if (mutationSeq == _libraryMutationSeq) {
+        if (session != null) {
+          cacheSession(session);
+        } else {
+          _sessionsById.remove(sessionId);
+        }
+        _safeNotifyListeners();
+        return session;
+      }
+      final cached = findSessionById(sessionId);
+      if (cached != null) return cached;
+    }
+    final fallback = findSessionById(sessionId) ?? lastFetched;
+    if (fallback != null && !_deletedSessionIds.contains(sessionId)) {
+      cacheSession(fallback);
+      _safeNotifyListeners();
+    }
+    return fallback;
+  }
+
+  Future<GenerationSession> createSession({
+    required String prompt,
+    required List<String> referenceImagePaths,
+    required WorkspaceMode sourceMode,
+    required String modelId,
+    required String aspectRatio,
+  }) async {
+    final session = await _repository.createSession(
+      prompt: prompt,
+      referenceImagePaths: referenceImagePaths,
+      sourceMode: sourceMode,
+      modelId: modelId,
+      aspectRatio: aspectRatio,
+    );
+    if (!_isDisposed) {
+      cacheSession(session);
+    }
+    return session;
+  }
+
+  Future<GeneratedImageRecord> persistImageBytes({
+    required String sessionId,
+    required int paneIndex,
+    required Uint8List bytes,
+    required String mimeType,
+    required WorkspaceMode sourceMode,
+    required String modelId,
+    int? durationMs,
+    String? captionText,
+  }) async {
+    final record = await _repository.saveImageBytes(
+      sessionId: sessionId,
+      paneIndex: paneIndex,
+      bytes: bytes,
+      mimeType: mimeType,
+      sourceMode: sourceMode,
+      modelId: modelId,
+      durationMs: durationMs,
+      captionText: captionText,
+    );
+    _libraryMutationSeq++;
+    return record;
+  }
+
+  void _replaceSessionInMemoryLists(GenerationSession updatedSession) {
+    cacheSession(updatedSession);
+    if (_latestSession?.id == updatedSession.id) {
+      _latestSession = updatedSession;
+    }
+    final listIdx = _sessions.indexWhere((s) => s.id == updatedSession.id);
+    if (listIdx >= 0) {
+      final nextList = List<GenerationSession>.of(_sessions);
+      nextList[listIdx] = updatedSession;
+      _sessions = nextList;
+    }
+  }
+
+  void _updateCachedSessionWithImage(
+    String sessionId,
+    GeneratedImageRecord record,
+  ) {
+    final existing =
+        findSessionById(sessionId) ??
+        (_latestSession?.id == sessionId ? _latestSession : null);
+    if (existing != null && !existing.images.any((i) => i.id == record.id)) {
+      final updatedImages = List<GeneratedImageRecord>.of(existing.images)
+        ..add(record)
+        ..sort((a, b) {
+          final paneCmp = a.paneIndex.compareTo(b.paneIndex);
+          return paneCmp != 0 ? paneCmp : a.createdAt.compareTo(b.createdAt);
+        });
+      _replaceSessionInMemoryLists(existing.copyWith(images: updatedImages));
+    }
+  }
+
+  void recordSavedImage(
+    String sessionId,
+    GeneratedImageRecord record, {
+    bool promoteToLatest = true,
+    bool notify = true,
+  }) {
+    if (_isDisposed || _deletedSessionIds.contains(sessionId)) return;
+    _updateCachedSessionWithImage(sessionId, record);
+    if (promoteToLatest) {
+      final updatedSession = findSessionById(sessionId);
+      if (updatedSession != null && updatedSession.images.isNotEmpty) {
+        _latestSession = updatedSession;
+      }
+    }
+    if (notify) {
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<void> refreshLibrary() async {
+    if (_isDisposed) return;
+    _refreshQueued = true;
+    while (!_isDisposed) {
+      final inFlight = _inFlightRefresh;
+      if (inFlight != null) {
+        try {
+          await inFlight;
+        } catch (_) {}
+        if (identical(_inFlightRefresh, inFlight)) {
+          _inFlightRefresh = null;
+        }
+        continue;
+      }
+      if (!_refreshQueued) return;
+      _refreshQueued = false;
+
+      final future = _runSingleRefresh();
+      _inFlightRefresh = future;
+      try {
+        await future;
+      } finally {
+        if (identical(_inFlightRefresh, future)) {
+          _inFlightRefresh = null;
+        }
+      }
+    }
+  }
+
+  Future<void> _runSingleRefresh() async {
+    final seq = ++_libraryRefreshSeq;
+    final mutationSeq = _libraryMutationSeq;
+    final filterSeq = _libraryFilterSeq;
+    final results = await Future.wait<Object?>([
+      _repository.listSessions(
+        searchQuery: _searchQuery,
+        modeFilter: _modeFilter,
+        statusFilter: _statusFilter,
+        favoritesOnly: _favoritesOnly,
+        onlyWithImages: true,
+      ),
+      _repository.getLatestSession(onlyWithImages: true),
+    ]);
+    if (seq != _libraryRefreshSeq || _isDisposed) return;
+    if (mutationSeq != _libraryMutationSeq || filterSeq != _libraryFilterSeq) {
+      _refreshQueued = true;
+      return;
+    }
+
+    final filteredSessions = results[0]! as List<GenerationSession>;
+    final latest = results[1] as GenerationSession?;
+
+    _sessions = filteredSessions;
+    _latestSession = latest;
+    for (final s in filteredSessions) {
+      _deletedSessionIds.remove(s.id);
+      cacheSession(s);
+    }
+    if (latest != null) {
+      _deletedSessionIds.remove(latest.id);
+      cacheSession(latest);
+    }
+    _safeNotifyListeners();
+  }
+
+  Future<void> setLibraryFilters({
+    String? searchQuery,
+    WorkspaceMode? modeFilter,
+    bool clearModeFilter = false,
+    ReviewStatus? statusFilter,
+    bool clearStatusFilter = false,
+    bool? favoritesOnly,
+  }) async {
+    _libraryFilterSeq++;
+    if (searchQuery != null) _searchQuery = searchQuery;
+    if (clearModeFilter) {
+      _modeFilter = null;
+    } else if (modeFilter != null) {
+      _modeFilter = modeFilter;
+    }
+    if (clearStatusFilter) {
+      _statusFilter = null;
+    } else if (statusFilter != null) {
+      _statusFilter = statusFilter;
+    }
+    if (favoritesOnly != null) _favoritesOnly = favoritesOnly;
+    _safeNotifyListeners();
+    await refreshLibrary();
+  }
+
+  Future<void> updateImageReview({
+    required String imageId,
+    ReviewStatus? status,
+    bool? isFavorite,
+    String? note,
+  }) async {
+    if (_isDisposed) return;
+    await _repository.updateImageReview(
+      imageId: imageId,
+      status: status,
+      isFavorite: isFavorite,
+      note: note,
+    );
+    _libraryMutationSeq++;
+    if (_isDisposed) return;
+
+    _executeCoalesced(() {
+      _onReviewApplied?.call(
+        imageId,
+        status: status,
+        isFavorite: isFavorite,
+        note: note,
+      );
+
+      final candidateSessions = <String, GenerationSession>{
+        for (final s in _sessions) s.id: s,
+        if (_latestSession != null) _latestSession!.id: _latestSession!,
+        ..._sessionsById,
+      };
+      for (final session in candidateSessions.values) {
+        final idx = session.images.indexWhere((img) => img.id == imageId);
+        if (idx >= 0) {
+          final updatedImages = List<GeneratedImageRecord>.of(session.images);
+          updatedImages[idx] = updatedImages[idx].copyWith(
+            status: status,
+            isFavorite: isFavorite,
+            note: note,
+          );
+          _replaceSessionInMemoryLists(session.copyWith(images: updatedImages));
+        }
+      }
+
+      _safeNotifyListeners();
+    });
+    await refreshLibrary();
+  }
+
+  Future<void> deleteSession(String sessionId) async {
+    if (_isDisposed) return;
+    _libraryMutationSeq++;
+    try {
+      await _repository.deleteSession(sessionId);
+    } finally {
+      _libraryMutationSeq++;
+      if (!_isDisposed) {
+        _executeCoalesced(() {
+          _deletedSessionIds.add(sessionId);
+          while (_deletedSessionIds.length > _maxDeletedSessionIds) {
+            _deletedSessionIds.remove(_deletedSessionIds.first);
+          }
+          _sessionsById.remove(sessionId);
+          _sessions = _sessions.where((s) => s.id != sessionId).toList();
+          if (_latestSession?.id == sessionId) {
+            _latestSession = null;
+          }
+          _onSessionDeleted?.call(sessionId);
+          _safeNotifyListeners();
+        });
+        try {
+          await refreshLibrary();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<int> exportSessionImages({
+    required GenerationSession session,
+    required String targetDirectoryPath,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+  }) {
+    return _repository.exportSessionImages(
+      session: session,
+      targetDirectoryPath: targetDirectoryPath,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+    );
+  }
+
+  Future<int> exportSessionImagesToSaf({
+    required GenerationSession session,
+    required Uri treeUri,
+    required bool pickedOnly,
+    bool includeMetadataJson = true,
+    SafFileWriter? safWriter,
+  }) {
+    return _repository.exportSessionImagesToSaf(
+      session: session,
+      treeUri: treeUri,
+      pickedOnly: pickedOnly,
+      includeMetadataJson: includeMetadataJson,
+      safWriter: safWriter,
+    );
+  }
+}

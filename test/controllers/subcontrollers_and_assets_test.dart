@@ -1,0 +1,109 @@
+import 'dart:io';
+
+import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
+import 'package:ai_studio_multiple_builder/models/app_settings.dart';
+import 'package:ai_studio_multiple_builder/services/ai_studio_js_bridge.dart';
+import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
+import 'package:ai_studio_multiple_builder/services/library_repository.dart';
+import 'package:ai_studio_multiple_builder/services/settings_service.dart';
+import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../test_helpers.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('Phase 2: JS asset bundle preload and fine-grained sub-controllers', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      LibraryRepository.ensureInitialized();
+      tempDir = await Directory.systemTemp.createTemp('phase2_test_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'phase2.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await deleteTempDirWithRetry(tempDir);
+    });
+
+    test('AiStudioJsBridge.preloadAssets loads all 4 external JS assets via rootBundle', () async {
+      AiStudioJsBridge.clearAssetCacheForTesting();
+      await AiStudioJsBridge.preloadAssets();
+
+      final broadcast = AiStudioJsBridge.buildBroadcastScript(
+        prompt: 'asset bundle test',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: true,
+      );
+      expect(broadcast, contains('aiStudioBroadcast'));
+      expect(broadcast, contains('asset bundle test'));
+
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 1,
+        selectors: SelectorConfig.defaults,
+      );
+      expect(observer, contains('aiStudioInstallImageObserver'));
+
+      final runSettings = AiStudioJsBridge.buildApplyRunSettingsScript(
+        selectors: SelectorConfig.defaults,
+        resolution: '2K',
+      );
+      expect(runSettings, contains('aiStudioApplyRunSettings'));
+
+      final statusCheck = AiStudioJsBridge.buildPaneStatusCheckFunctionBody(
+        selectors: SelectorConfig.defaults,
+      );
+      expect(statusCheck, contains('aiStudioCheckPaneStatus'));
+    });
+
+    test('LibraryController, HeadlessBatchController, and WebViewCoordinator fire isolated notifications', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      var libraryTicks = 0;
+      var headlessTicks = 0;
+      var webViewTicks = 0;
+      var workspaceTicks = 0;
+
+      controller.library.addListener(() => libraryTicks++);
+      controller.headlessBatch.addListener(() => headlessTicks++);
+      controller.webView.addListener(() => webViewTicks++);
+      controller.addListener(() => workspaceTicks++);
+
+      controller.setHeadlessAutoBatchTargetCount(16);
+      expect(headlessTicks, 1);
+      expect(libraryTicks, 0);
+      expect(webViewTicks, 0);
+      expect(workspaceTicks, 1);
+
+      controller.updateWebPaneLoading(0, true, url: 'https://aistudio.google.com/prompts/new_chat');
+      expect(webViewTicks, 1);
+      expect(headlessTicks, 1);
+      expect(libraryTicks, 0);
+      expect(workspaceTicks, 2);
+
+      await controller.setLibraryFilters(searchQuery: 'cyberpunk');
+      expect(libraryTicks, greaterThanOrEqualTo(1));
+      expect(headlessTicks, 1);
+      expect(webViewTicks, 1);
+    });
+  });
+}
