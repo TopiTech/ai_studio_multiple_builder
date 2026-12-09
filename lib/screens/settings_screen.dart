@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
+import '../widgets/api_advanced_params_dialog.dart';
+import '../widgets/api_cost_summary_card.dart';
 import '../widgets/library_storage_card.dart';
 import '../widgets/ui_helpers.dart';
 
@@ -601,10 +603,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                       ],
                     ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      key: const ValueKey('settings_auto_resize_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('API 送信前に参照画像を自動リサイズ／圧縮'),
+                      subtitle: const Text(
+                        '長辺 2048px 超や大容量画像を自動圧縮し、それでも 14MB を超える場合は Gemini Files API 経由で送信します。',
+                      ),
+                      value: settings.autoResizeReferenceImages,
+                      onChanged: (v) => runGuardedUiAction(
+                        context,
+                        () => ctrl.mutateSettings(
+                          (s) => s.copyWith(autoResizeReferenceImages: v),
+                        ),
+                        errorPrefix: '自動リサイズ設定の変更に失敗しました',
+                      ),
+                    ),
+                    if (settings.advancedMode) ...[
+                      const SizedBox(height: 4),
+                      ListTile(
+                        key: const ValueKey('settings_api_advanced_params_tile'),
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.tune_outlined),
+                        title: const Text(
+                          '詳細パラメータ (System Instruction / Temperature)',
+                        ),
+                        subtitle: Text(
+                          (settings.apiSystemInstruction.trim().isEmpty &&
+                                  settings.apiTemperature == null)
+                              ? '未設定（モデル既定）'
+                              : 'System: ${settings.apiSystemInstruction.trim().isEmpty ? "なし" : "設定済"}'
+                                ' / Temp: ${settings.apiTemperature?.toStringAsFixed(1) ?? "既定"}',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => showApiAdvancedParamsDialog(
+                          context,
+                          controller: ctrl,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ),
+            const SizedBox(height: 16),
+            ApiCostSummaryCard(controller: ctrl, autoLoad: false),
             const SizedBox(height: 20),
             Text('一斉送信・エラー対策設定', style: theme.textTheme.titleLarge),
             const SizedBox(height: 8),

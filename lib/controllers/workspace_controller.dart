@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/api_cost_models.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../models/prompt_models.dart';
@@ -17,15 +18,18 @@ import '../services/library_repository.dart';
 import '../services/settings_service.dart';
 import '../services/webview_profile_manager.dart';
 import '../utils/prompt_variation_utils.dart';
+import 'api_batch_controller.dart';
 import 'headless_batch_controller.dart';
 import 'library_controller.dart';
 import 'webview_coordinator.dart';
 
+export '../models/api_cost_models.dart';
 export '../models/prompt_models.dart';
 export '../services/image_platform_actions.dart'
     show ImagePlatformActionKind, ImagePlatformActions;
 export '../services/library_repository.dart' show LibraryStorageStats;
 export '../utils/prompt_variation_utils.dart';
+export 'api_batch_controller.dart';
 export 'headless_batch_controller.dart';
 export 'library_controller.dart';
 export 'webview_coordinator.dart';
@@ -99,6 +103,7 @@ class WorkspaceController extends ChangeNotifier {
       runCoalesced: _runCoalesced,
     );
     _headlessBatch = HeadlessBatchController();
+    _apiBatch = ApiBatchController();
     _webView = WebViewCoordinator(
       profileManager: _profileManager,
       libraryController: _library,
@@ -119,6 +124,7 @@ class WorkspaceController extends ChangeNotifier {
 
     _library.addListener(_onSubControllerChanged);
     _headlessBatch.addListener(_onSubControllerChanged);
+    _apiBatch.addListener(_onSubControllerChanged);
     _webView.addListener(_onSubControllerChanged);
   }
 
@@ -156,11 +162,13 @@ class WorkspaceController extends ChangeNotifier {
 
   late final LibraryController _library;
   late final HeadlessBatchController _headlessBatch;
+  late final ApiBatchController _apiBatch;
   late final WebViewCoordinator _webView;
 
   /// Fine-grained [Listenable] controllers for selective UI subscriptions.
   LibraryController get library => _library;
   HeadlessBatchController get headlessBatch => _headlessBatch;
+  ApiBatchController get apiBatch => _apiBatch;
   WebViewCoordinator get webView => _webView;
 
   int _coalesceDepth = 0;
@@ -295,6 +303,18 @@ class WorkspaceController extends ChangeNotifier {
   bool _isBroadcasting = false;
   bool get isBroadcasting => _isBroadcasting;
   Future<void>? _broadcastCompletion;
+  GeminiCancelToken? _activeApiBatchCancelToken;
+  final Map<int, GeminiCancelToken> _activePaneCancelTokens = {};
+
+  bool get canCancelApiGeneration =>
+      _mode == WorkspaceMode.api &&
+      (_isBroadcasting ||
+          _activePaneCancelTokens.isNotEmpty ||
+          _apiBatch.isRunning);
+
+  bool isPaneApiCancellable(int paneIndex) =>
+      _activePaneCancelTokens[paneIndex] != null &&
+      !_activePaneCancelTokens[paneIndex]!.isCancelled;
 
   static const int minHeadlessAutoBatchTarget =
       HeadlessBatchController.minTargetCount;
@@ -308,6 +328,14 @@ class WorkspaceController extends ChangeNotifier {
   int get headlessAutoBatchTargetCount => _headlessBatch.targetCount;
   int get headlessAutoBatchGeneratedCount => _headlessBatch.generatedCount;
   int get headlessAutoBatchRound => _headlessBatch.round;
+
+  bool get isApiAutoBatchRunning => _apiBatch.isRunning;
+  bool get apiAutoBatchStopRequested => _apiBatch.stopRequested;
+  int get apiAutoBatchTargetCount => _apiBatch.targetCount;
+  double? get apiAutoBatchMaxCostUsd => _apiBatch.maxCostUsd;
+  int get apiAutoBatchGeneratedCount => _apiBatch.generatedCount;
+  double get apiAutoBatchSpentUsd => _apiBatch.spentUsd;
+  int get apiAutoBatchRound => _apiBatch.round;
 
   bool get isSyncingWebviewSettings => _webView.isSyncingSettings;
   String? get activeWebviewSessionId => _webView.activeSessionId;
@@ -359,7 +387,14 @@ class WorkspaceController extends ChangeNotifier {
     _isDisposed = true;
     _library.removeListener(_onSubControllerChanged);
     _headlessBatch.removeListener(_onSubControllerChanged);
+    _apiBatch.removeListener(_onSubControllerChanged);
     _webView.removeListener(_onSubControllerChanged);
+    _activeApiBatchCancelToken?.cancel();
+    _activeApiBatchCancelToken = null;
+    for (final token in _activePaneCancelTokens.values.toList()) {
+      token.cancel();
+    }
+    _activePaneCancelTokens.clear();
     for (final timer in _activeTimers.toList()) {
       timer.cancel();
     }
@@ -369,6 +404,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     _cancelWaiters.clear();
     _headlessBatch.dispose();
+    _apiBatch.dispose();
     _webView.dispose();
     _library.dispose();
     _geminiApiService.dispose();
@@ -671,10 +707,14 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   bool _rejectIfBroadcasting(String actionLabel) {
-    if (!_isBroadcasting && !_headlessBatch.isRunning) return false;
+    if (!_isBroadcasting && !_headlessBatch.isRunning && !_apiBatch.isRunning) {
+      return false;
+    }
     _lastGlobalNotice = _headlessBatch.isRunning
         ? 'ヘッドレス自動生成中は$actionLabelはできません。停止後にもう一度お試しください。'
-        : '一斉送信中は$actionLabelはできません。完了後にもう一度お試しください。';
+        : (_apiBatch.isRunning
+              ? 'API 連続生成中は$actionLabelはできません。停止後にもう一度お試しください。'
+              : '一斉送信中は$actionLabelはできません。完了後にもう一度お試しください。');
     _safeNotifyListeners();
     return true;
   }
@@ -911,10 +951,12 @@ class WorkspaceController extends ChangeNotifier {
 
   void setMode(WorkspaceMode mode) {
     if (_mode == mode) return;
-    if (_isBroadcasting || _headlessBatch.isRunning) {
+    if (_isBroadcasting || _headlessBatch.isRunning || _apiBatch.isRunning) {
       _lastGlobalNotice = _headlessBatch.isRunning
           ? 'ヘッドレス自動生成中は WebView / API モードを切り替えられません。'
-          : '一斉送信中は WebView / API モードを切り替えられません。';
+          : (_apiBatch.isRunning
+                ? 'API 連続生成中は WebView / API モードを切り替えられません。'
+                : '一斉送信中は WebView / API モードを切り替えられません。');
       _safeNotifyListeners();
       return;
     }
@@ -952,10 +994,12 @@ class WorkspaceController extends ChangeNotifier {
 
   void setLayout(PaneLayout layout) {
     if (_layout == layout) return;
-    if (_isBroadcasting || _headlessBatch.isRunning) {
+    if (_isBroadcasting || _headlessBatch.isRunning || _apiBatch.isRunning) {
       _lastGlobalNotice = _headlessBatch.isRunning
           ? 'ヘッドレス自動生成中は画面レイアウトを変更できません。'
-          : '一斉送信中は画面レイアウトを変更できません。';
+          : (_apiBatch.isRunning
+                ? 'API 連続生成中は画面レイアウトを変更できません。'
+                : '一斉送信中は画面レイアウトを変更できません。');
       _safeNotifyListeners();
       return;
     }
@@ -1303,7 +1347,11 @@ class WorkspaceController extends ChangeNotifier {
     required String prompt,
     bool autoSubmitWebview = true,
   }) async {
-    if (_isBroadcasting || _headlessBatch.isRunning) return;
+    if (_isBroadcasting ||
+        _headlessBatch.isRunning ||
+        _apiBatch.isRunning) {
+      return;
+    }
 
     final trimmedPrompt = prompt.trim();
     if (trimmedPrompt.isEmpty && _referenceImages.isEmpty) {
@@ -1465,7 +1513,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setImageModelPreset(String modelId) async {
     final preset = GeminiImageModelPreset.findByModelId(modelId);
     if (_isDisposed || preset == null) return;
-    if (_headlessBatch.isRunning) {
+    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
       _rejectIfBroadcasting('画像モデルの変更');
       return;
     }
@@ -1489,7 +1537,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setImageResolution(ImageResolution resolution) async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning) {
+    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
       _rejectIfBroadcasting('解像度の変更');
       return;
     }
@@ -1510,7 +1558,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setThinkingLevel(ThinkingLevel level) async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning) {
+    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
       _rejectIfBroadcasting('思考強度の変更');
       return;
     }
@@ -1531,7 +1579,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setAspectRatio(String aspectRatio) async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning) {
+    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
       _rejectIfBroadcasting('アスペクト比の変更');
       return;
     }
@@ -1661,7 +1709,7 @@ class WorkspaceController extends ChangeNotifier {
     PaneGenerationOverride? override,
   ) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
-    if (_headlessBatch.isRunning) {
+    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
       _rejectIfBroadcasting('ペイン個別設定の変更');
       return;
     }
@@ -1693,7 +1741,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> clearAllPaneGenerationOverrides() async {
     if (_isDisposed) return;
-    if (_headlessBatch.isRunning) {
+    if (_headlessBatch.isRunning || _apiBatch.isRunning) {
       _rejectIfBroadcasting('ペイン個別設定のリセット');
       return;
     }
@@ -1754,7 +1802,156 @@ class WorkspaceController extends ChangeNotifier {
     crossPaneGapMs: crossPaneGapMs,
   );
 
-  Future<void> _broadcastToGeminiApi({
+  void setApiAutoBatchTargetCount(int count) {
+    _apiBatch.setTargetCount(count);
+  }
+
+  void setApiAutoBatchMaxCostUsd(double? limitUsd) {
+    _apiBatch.setMaxCostUsd(limitUsd);
+  }
+
+  void stopApiAutoBatch() {
+    _runCoalesced(() {
+      _apiBatch.requestStop(
+        onNotice: (notice) {
+          _lastGlobalNotice = notice;
+        },
+      );
+    });
+  }
+
+  void cancelApiGeneration() {
+    if (_mode != WorkspaceMode.api) return;
+    var triggered = false;
+    final batchToken = _activeApiBatchCancelToken;
+    if (batchToken != null && !batchToken.isCancelled) {
+      batchToken.cancel();
+      triggered = true;
+    }
+    for (final paneToken in _activePaneCancelTokens.values.toList()) {
+      if (!paneToken.isCancelled) {
+        paneToken.cancel();
+        triggered = true;
+      }
+    }
+    if (_apiBatch.isRunning && !_apiBatch.stopRequested) {
+      _apiBatch.requestStop();
+      triggered = true;
+    }
+    if (triggered) {
+      _lastGlobalNotice = 'Gemini API 生成の中止をリクエストしました。';
+      _safeNotifyListeners();
+    }
+  }
+
+  void cancelSingleApiPane(int paneIndex) {
+    final token = _activePaneCancelTokens[paneIndex];
+    if (token != null && !token.isCancelled) {
+      token.cancel();
+      _webView.setPaneStatusMessage(paneIndex, '中止中...');
+    }
+  }
+
+  ({int paneCount, double totalUsd, bool hasUnknownCustomModel})
+  estimatePendingApiCost() {
+    return _settings.estimateBatchCost(_selectedVisiblePaneIndices());
+  }
+
+  Future<ApiCostSummary> getApiCostSummary() =>
+      _libraryRepository.getApiCostSummary();
+
+  Future<void> clearApiCostLogs() async {
+    await _libraryRepository.clearApiCostLogs();
+    if (!_isDisposed) {
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<void> startApiAutoBatch({
+    required String prompt,
+    int? targetCount,
+    double? maxCostUsd,
+  }) async {
+    if (_isDisposed) return;
+    if (maxCostUsd != null || targetCount != null) {
+      if (targetCount != null) _apiBatch.setTargetCount(targetCount);
+      if (maxCostUsd != null) _apiBatch.setMaxCostUsd(maxCostUsd);
+    }
+    final trimmedPrompt = prompt.trim();
+    await _apiBatch.startAutoBatch(
+      targetCountOverride: targetCount,
+      isBroadcasting: () => _isBroadcasting,
+      isApiMode: () => _mode == WorkspaceMode.api,
+      selectedTargets: _selectedVisiblePaneIndices,
+      validateBeforeStart: () {
+        if (trimmedPrompt.isEmpty && _referenceImages.isEmpty) {
+          return 'プロンプトまたは参照画像を入力してください。';
+        }
+        final apiKey = _settings.geminiApiKey;
+        if (apiKey.trim().isEmpty) {
+          return 'Gemini API キーが未設定です。設定画面から入力してください。';
+        }
+        if (!AppSettings.isValidApiKey(apiKey)) {
+          return 'Gemini API キーに無効な制御文字が含まれているか、長すぎます。';
+        }
+        final targets = _selectedVisiblePaneIndices();
+        if (targets.any(
+          (i) =>
+              paneStates[i].isApiGenerating ||
+              _pendingSingleRegeneratePanes.contains(i),
+        )) {
+          return '選択された画面の中に現在生成中の画面があります。完了をお待ちください。';
+        }
+        return null;
+      },
+      estimateRoundCostUsd: (roundTargets) =>
+          _settings.estimateBatchCost(roundTargets).totalUsd,
+      runRound: (roundTargets) async {
+        final expanded = PromptVariationUtils.assignPromptsToPanes(
+          template: trimmedPrompt,
+          targets: roundTargets,
+          enabled: _promptVariationMode,
+        );
+        final perPanePrompts = PromptVariationUtils.hasDistinctPanePrompts(
+          expanded,
+        )
+            ? expanded
+            : null;
+        if (trimmedPrompt.isNotEmpty) {
+          unawaited(_recordPromptHistorySafe(trimmedPrompt));
+        }
+        final pendingSettings = _settingsMutationQueue;
+        _isBroadcasting = true;
+        final broadcastDone = Completer<void>();
+        _broadcastCompletion = broadcastDone.future;
+        _safeNotifyListeners();
+        try {
+          if (pendingSettings != null) {
+            await pendingSettings;
+          }
+          if (_isDisposed) {
+            return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
+          }
+          return await _broadcastToGeminiApi(
+            prompt: trimmedPrompt,
+            targets: roundTargets,
+            perPanePrompts: perPanePrompts,
+          );
+        } finally {
+          _isBroadcasting = false;
+          _broadcastCompletion = null;
+          if (!broadcastDone.isCompleted) {
+            broadcastDone.complete();
+          }
+          _safeNotifyListeners();
+        }
+      },
+      setGlobalNotice: _setGlobalNotice,
+    );
+  }
+
+  Future<({int successCount, double estimatedCostUsd, bool cancelled})>
+  _broadcastToGeminiApi({
     required String prompt,
     required List<int> targets,
     Map<int, String>? perPanePrompts,
@@ -1767,6 +1964,9 @@ class WorkspaceController extends ChangeNotifier {
     final perPaneImageSizes = <int, String?>{
       for (final i in targets)
         i: _settings.effectiveImageSizeApiValueForPane(i),
+    };
+    final perPaneResolutions = <int, ImageResolution>{
+      for (final i in targets) i: _settings.effectiveResolutionForPane(i),
     };
     final perPaneThinkingLevels = <int, String?>{
       for (final i in targets)
@@ -1801,7 +2001,7 @@ class WorkspaceController extends ChangeNotifier {
         _lastGlobalNotice = preflightError;
         _safeNotifyListeners();
       });
-      return;
+      return (successCount: 0, estimatedCostUsd: 0.0, cancelled: false);
     }
 
     final refsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
@@ -1809,6 +2009,10 @@ class WorkspaceController extends ChangeNotifier {
     final aspectRatio = _settings.aspectRatio;
     final imageSize = _settings.effectiveImageSizeApiValue;
     final thinkingLevel = _settings.effectiveThinkingLevelApiValue;
+    final systemInstruction = isAdvancedMode
+        ? _settings.apiSystemInstruction.trim()
+        : '';
+    final temperature = isAdvancedMode ? _settings.apiTemperature : null;
     final staggerIntervalMs =
         (targets.length > 1 && _settings.broadcastStaggerEnabled)
         ? _settings.broadcastStaggerIntervalMs.clamp(0, 60000)
@@ -1819,10 +2023,18 @@ class WorkspaceController extends ChangeNotifier {
       intervalMs: staggerIntervalMs,
     );
 
+    final batchCancelToken = GeminiCancelToken();
+    if (targets.length > 1 || _activeApiBatchCancelToken == null) {
+      _activeApiBatchCancelToken = batchCancelToken;
+    }
+    final perPaneCancelTokens = <int, GeminiCancelToken>{};
     final paneTokens = <int, int>{};
     for (final paneIndex in targets) {
       final delayMs = staggerDelays[paneIndex] ?? 0;
       paneTokens[paneIndex] = ++_apiGenerationSeq[paneIndex];
+      final pToken = GeminiCancelToken();
+      perPaneCancelTokens[paneIndex] = pToken;
+      _activePaneCancelTokens[paneIndex] = pToken;
       _webView.updatePaneState(
         paneIndex,
         (s) => s.copyWith(
@@ -1868,18 +2080,22 @@ class WorkspaceController extends ChangeNotifier {
     }
 
     var successCount = 0;
+    var cancelledCount = 0;
+    var roundCostUsd = 0.0;
     try {
       try {
         await ReferenceImageItem.validateMetadataList(
           refsSnapshot,
-          maxSingleBytes: GeminiApiService.maxSingleReferenceBytes,
-          maxTotalBytes: GeminiApiService.maxTotalReferenceBytes,
-          singleLimitLabel: 'サイズ上限 (14MB)',
-          totalLimitLabel: '上限 (14MB)',
-          isCancelled: () => _isDisposed,
+          maxSingleBytes: GeminiApiService.maxFilesApiSingleBytes,
+          maxTotalBytes: GeminiApiService.maxFilesApiTotalBytes,
+          singleLimitLabel: 'Files API 上限 (100MB)',
+          totalLimitLabel: 'Files API 合計上限 (250MB)',
+          isCancelled: () => _isDisposed || batchCancelToken.isCancelled,
         );
       } on FormatException catch (e) {
-        if (_isDisposed) return;
+        if (_isDisposed) {
+          return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
+        }
         final msg = e.message;
         for (final paneIndex in targets) {
           if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex]) {
@@ -1896,9 +2112,11 @@ class WorkspaceController extends ChangeNotifier {
         }
         _lastGlobalNotice = msg;
         _safeNotifyListeners();
-        return;
+        return (successCount: 0, estimatedCostUsd: 0.0, cancelled: false);
       }
-      if (_isDisposed) return;
+      if (_isDisposed) {
+        return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
+      }
 
       await _geminiApiService.generateParallel(
         paneIndices: targets,
@@ -1909,10 +2127,16 @@ class WorkspaceController extends ChangeNotifier {
         aspectRatio: aspectRatio,
         imageSize: imageSize,
         thinkingLevel: thinkingLevel,
+        systemInstruction: systemInstruction,
+        temperature: temperature,
+        autoResizeReferenceImages: _settings.autoResizeReferenceImages,
+        useFilesApiFallback: true,
         perPanePrompts: perPanePrompts,
         perPaneModelIds: perPaneModelIds,
         perPaneImageSizes: perPaneImageSizes,
         perPaneThinkingLevels: perPaneThinkingLevels,
+        cancelToken: batchCancelToken,
+        perPaneCancelTokens: perPaneCancelTokens,
         staggerIntervalMs: staggerIntervalMs,
         onPaneStarted: (paneIndex) {
           if (_isDisposed ||
@@ -1934,6 +2158,18 @@ class WorkspaceController extends ChangeNotifier {
                   _apiGenerationSeq[result.paneIndex]) {
             return;
           }
+          if (result.isCancelled) {
+            cancelledCount++;
+            _webView.updatePaneState(
+              result.paneIndex,
+              (s) => s.copyWith(
+                isApiGenerating: false,
+                clearApiError: true,
+                lastStatusMessage: '中止済み',
+              ),
+            );
+            return;
+          }
           if (result.isSuccess && result.imageBytes != null) {
             try {
               final session = await ensureApiSession();
@@ -1952,13 +2188,18 @@ class WorkspaceController extends ChangeNotifier {
                 }
                 return;
               }
+              final paneModelId =
+                  perPaneModelIds[result.paneIndex] ?? modelId;
+              final paneResolution =
+                  perPaneResolutions[result.paneIndex] ??
+                  _settings.effectiveResolutionForPane(result.paneIndex);
               final record = await _library.persistImageBytes(
                 sessionId: session.id,
                 paneIndex: result.paneIndex,
                 bytes: result.imageBytes!,
                 mimeType: result.mimeType,
                 sourceMode: WorkspaceMode.api,
-                modelId: perPaneModelIds[result.paneIndex] ?? modelId,
+                modelId: paneModelId,
                 durationMs: result.durationMs,
                 captionText: result.captionText,
               );
@@ -1976,6 +2217,24 @@ class WorkspaceController extends ChangeNotifier {
                     lastStatusMessage: 'セッション削除済み',
                   ),
                 );
+                return;
+              }
+              final paneUsd = GeminiImageModelPreset.estimateApproxUsdForModel(
+                modelId: paneModelId,
+                resolution: paneResolution,
+              );
+              roundCostUsd += paneUsd;
+              try {
+                await _libraryRepository.recordApiCostLog(
+                  modelId: paneModelId,
+                  resolution: paneResolution.apiValue,
+                  imageCount: 1,
+                  estimatedUsd: paneUsd,
+                );
+              } catch (_) {}
+              if (_isDisposed ||
+                  paneTokens[result.paneIndex] !=
+                      _apiGenerationSeq[result.paneIndex]) {
                 return;
               }
               successCount++;
@@ -2026,15 +2285,25 @@ class WorkspaceController extends ChangeNotifier {
         },
       );
     } finally {
+      if (identical(_activeApiBatchCancelToken, batchCancelToken)) {
+        _activeApiBatchCancelToken = null;
+      }
       for (final paneIndex in targets) {
+        if (identical(
+          _activePaneCancelTokens[paneIndex],
+          perPaneCancelTokens[paneIndex],
+        )) {
+          _activePaneCancelTokens.remove(paneIndex);
+        }
         if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex] &&
             paneStates[paneIndex].isApiGenerating) {
           _webView.updatePaneState(
             paneIndex,
             (s) => s.copyWith(
               isApiGenerating: false,
-              apiError: '生成処理が中断されました。',
-              lastStatusMessage: 'エラー',
+              apiError: batchCancelToken.isCancelled ? null : '生成処理が中断されました。',
+              clearApiError: batchCancelToken.isCancelled,
+              lastStatusMessage: batchCancelToken.isCancelled ? '中止済み' : 'エラー',
             ),
             notify: false,
           );
@@ -2042,10 +2311,25 @@ class WorkspaceController extends ChangeNotifier {
       }
     }
 
-    if (_isDisposed) return;
-    _lastGlobalNotice =
-        'Gemini API: ${targets.length} 枚中 $successCount 枚の画像を生成・保存しました。';
+    if (_isDisposed) {
+      return (
+        successCount: successCount,
+        estimatedCostUsd: roundCostUsd,
+        cancelled: true,
+      );
+    }
+    final wasCancelled = batchCancelToken.isCancelled || cancelledCount > 0;
+    if (!_apiBatch.isRunning) {
+      _lastGlobalNotice = wasCancelled
+          ? 'Gemini API: 生成を中止しました（${targets.length} 枚中 $successCount 枚保存済み）。'
+          : 'Gemini API: ${targets.length} 枚中 $successCount 枚の画像を生成・保存しました。';
+    }
     await _refreshLibraryAfterOperation();
+    return (
+      successCount: successCount,
+      estimatedCostUsd: roundCostUsd,
+      cancelled: wasCancelled,
+    );
   }
 
   Future<void> regenerateSingleApiPane({
@@ -2054,7 +2338,7 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     if (_isDisposed) return;
     if (_mode != WorkspaceMode.api) return;
-    if (_isBroadcasting) return;
+    if (_isBroadcasting || _apiBatch.isRunning) return;
     if (!_isValidPaneIndex(paneIndex)) return;
     if (paneStates[paneIndex].isApiGenerating ||
         _pendingSingleRegeneratePanes.contains(paneIndex)) {
@@ -2080,6 +2364,7 @@ class WorkspaceController extends ChangeNotifier {
       if (_isDisposed ||
           _mode != WorkspaceMode.api ||
           _isBroadcasting ||
+          _apiBatch.isRunning ||
           paneStates[paneIndex].isApiGenerating) {
         return;
       }

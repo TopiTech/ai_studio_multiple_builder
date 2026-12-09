@@ -184,8 +184,17 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final isApi = ctrl.mode == WorkspaceMode.api;
     final isAdvanced = ctrl.isAdvancedMode;
     final isCompact = MediaQuery.sizeOf(context).width < 600;
-    final isBusy = ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning;
+    final isBusy =
+        ctrl.isBroadcasting ||
+        ctrl.isHeadlessAutoBatchRunning ||
+        ctrl.isApiAutoBatchRunning;
     final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
+    final costEstimate = isApi ? ctrl.estimatePendingApiCost() : null;
+    final hasCustomApiParams =
+        isApi &&
+        isAdvanced &&
+        (ctrl.settings.apiSystemInstruction.trim().isNotEmpty ||
+            ctrl.settings.apiTemperature != null);
 
     final showTargetChips = ctrl.activePaneCount > 1;
     final showVariationChip =
@@ -311,6 +320,51 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       onPressed: widget.onOpenSettings,
                       child: const Text('設定を開く'),
                     ),
+                  ],
+                ),
+              ),
+            if (costEstimate != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.payments_outlined,
+                      size: 14,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        _formatPendingCostLabel(costEstimate),
+                        key: const ValueKey('api_cost_estimate_label'),
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (hasCustomApiParams) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.tertiaryContainer,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'System/Temp 適用中',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            color: theme.colorScheme.onTertiaryContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -796,7 +850,26 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                   ),
                 ),
                 SizedBox(width: isCompact ? 6 : 8),
-                if (isCompact)
+                if (isCompact) ...[
+                  if (ctrl.canCancelApiGeneration) ...[
+                    IconButton.filledTonal(
+                      key: const ValueKey('api_cancel_button'),
+                      tooltip: 'Gemini API 生成を中止',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 34,
+                        height: 34,
+                      ),
+                      padding: EdgeInsets.zero,
+                      style: IconButton.styleFrom(
+                        backgroundColor: theme.colorScheme.errorContainer,
+                        foregroundColor: theme.colorScheme.onErrorContainer,
+                      ),
+                      onPressed: ctrl.cancelApiGeneration,
+                      icon: const Icon(Icons.stop, size: 18),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   IconButton.filled(
                     tooltip: isApi ? '選択画面に並列生成' : '選択画面へ一斉送信',
                     visualDensity: VisualDensity.compact,
@@ -811,8 +884,21 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                             isApi ? Icons.auto_awesome : Icons.send,
                             size: 19,
                           ),
-                  )
-                else
+                  ),
+                ] else ...[
+                  if (ctrl.canCancelApiGeneration) ...[
+                    FilledButton.tonalIcon(
+                      key: const ValueKey('api_cancel_button'),
+                      onPressed: ctrl.cancelApiGeneration,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: theme.colorScheme.errorContainer,
+                        foregroundColor: theme.colorScheme.onErrorContainer,
+                      ),
+                      icon: const Icon(Icons.stop, size: 16),
+                      label: const Text('中止'),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   Tooltip(
                     message: isApi
                         ? '選択画面に並列生成 (Ctrl+Enter)'
@@ -829,6 +915,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       label: Text(isApi ? '並列生成' : '一斉送信'),
                     ),
                   ),
+                ],
               ],
             ),
           ],
@@ -836,5 +923,24 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       ),
     ),
   );
+  }
+
+  static String _formatPendingCostLabel(
+    ({int paneCount, double totalUsd, bool hasUnknownCustomModel}) estimate,
+  ) {
+    if (estimate.paneCount == 0) {
+      return '概算コスト: 送信対象 0 枚 (\$0.00)';
+    }
+    final totalStr = estimate.totalUsd >= 0.01 || estimate.totalUsd == 0
+        ? estimate.totalUsd.toStringAsFixed(2)
+        : estimate.totalUsd.toStringAsFixed(3);
+    if (estimate.hasUnknownCustomModel) {
+      if (estimate.totalUsd <= 0) {
+        return '概算コスト: カスタムモデルのため不明 (${estimate.paneCount}枚)';
+      }
+      return '概算コスト: ${estimate.paneCount}枚 ≒ 約 \$$totalStr + カスタム分';
+    }
+    final avgUnit = estimate.totalUsd / estimate.paneCount;
+    return '概算コスト: ${estimate.paneCount}枚 × 約 \$${avgUnit.toStringAsFixed(3)} ≒ \$$totalStr';
   }
 }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
+import 'api_advanced_params_dialog.dart';
 import 'ui_helpers.dart';
 
 /// One-touch image generation settings shared by every pane.
@@ -33,6 +34,7 @@ class GenerationSettingsBar extends StatelessWidget {
         final enabled =
             !controller.isBroadcasting &&
             !controller.isHeadlessAutoBatchRunning &&
+            !controller.isApiAutoBatchRunning &&
             !isSyncing;
         final aspectRatio =
             AppSettings.supportedAspectRatios.contains(settings.aspectRatio)
@@ -161,6 +163,51 @@ class GenerationSettingsBar extends StatelessWidget {
               ),
             ),
           ],
+          if (isApi && controller.isAdvancedMode)
+            Tooltip(
+              message: 'System Instruction / Temperature を設定',
+              child:
+                  (settings.apiSystemInstruction.trim().isNotEmpty ||
+                      settings.apiTemperature != null)
+                  ? FilledButton.tonalIcon(
+                      key: const ValueKey('api_advanced_params_button'),
+                      onPressed: enabled
+                          ? () => showApiAdvancedParamsDialog(
+                              context,
+                              controller: controller,
+                            )
+                          : null,
+                      icon: const Icon(Icons.tune, size: 15),
+                      label: Text(isCompact ? '詳細済' : '詳細設定済'),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                      ),
+                    )
+                  : OutlinedButton.icon(
+                      key: const ValueKey('api_advanced_params_button'),
+                      onPressed: enabled
+                          ? () => showApiAdvancedParamsDialog(
+                              context,
+                              controller: controller,
+                            )
+                          : null,
+                      icon: const Icon(Icons.tune, size: 15),
+                      label: Text(isCompact ? '詳細' : '詳細パラメータ'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                      ),
+                    ),
+            ),
           if (controller.isHeadlessActive && !isCompact)
             const _SettingBadge(
               icon: Icons.layers_outlined,

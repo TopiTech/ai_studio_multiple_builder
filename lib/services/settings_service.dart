@@ -90,6 +90,9 @@ class SettingsService {
   static const _kThinkingLevel = 'thinking_level';
   static const _kHeadlessMode = 'headless_mode';
   static const _kPaneGenerationOverrides = 'pane_generation_overrides_json';
+  static const _kAutoResizeReferenceImages = 'auto_resize_reference_images';
+  static const _kApiSystemInstruction = 'api_system_instruction';
+  static const _kApiTemperature = 'api_temperature';
 
   final SecureStorage _secureStorage;
 
@@ -238,7 +241,18 @@ class SettingsService {
       paneGenerationOverrides: AppSettings.decodePaneGenerationOverrides(
         _safeGetString(prefs, _kPaneGenerationOverrides),
       ),
+      autoResizeReferenceImages:
+          _safeGetBool(prefs, _kAutoResizeReferenceImages) ?? true,
+      apiSystemInstruction: _safeGetString(prefs, _kApiSystemInstruction) ?? '',
+      apiTemperature: AppSettings.normalizeApiTemperature(
+        _safeGetDouble(prefs, _kApiTemperature),
+      ),
     );
+  }
+
+  double? _safeGetDouble(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is num ? value.toDouble() : null;
   }
 
   Future<void> save(AppSettings settings) async {
@@ -326,6 +340,17 @@ class SettingsService {
           settings.paneGenerationOverrides,
         ),
       ),
+      prefs.setBool(
+        _kAutoResizeReferenceImages,
+        settings.autoResizeReferenceImages,
+      ),
+      prefs.setString(_kApiSystemInstruction, settings.apiSystemInstruction),
+      settings.apiTemperature == null
+          ? prefs.remove(_kApiTemperature)
+          : prefs.setDouble(
+              _kApiTemperature,
+              AppSettings.normalizeApiTemperature(settings.apiTemperature)!,
+            ),
     ]);
     if (writeResults.any((saved) => !saved)) {
       throw StateError('設定の一部を永続化できませんでした。');

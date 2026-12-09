@@ -264,8 +264,26 @@ class _ApiPaneCard extends StatelessWidget {
                         ),
                         regenerateEnabled:
                             !controller.isPaneApiBusy(paneIndex) &&
-                            !controller.isBroadcasting,
+                            !controller.isBroadcasting &&
+                            !controller.isApiAutoBatchRunning,
                         regenerateTooltip: 'この画面のみ再生成',
+                      ),
+                    if (controller.isPaneApiBusy(paneIndex) &&
+                        controller.isPaneApiCancellable(paneIndex))
+                      IconButton(
+                        key: ValueKey('api_pane_cancel_button_$paneIndex'),
+                        tooltip: 'この画面の生成を中止',
+                        iconSize: 18,
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        color: theme.colorScheme.error,
+                        icon: const Icon(Icons.stop_circle_outlined),
+                        onPressed: () =>
+                            controller.cancelSingleApiPane(paneIndex),
                       ),
                     if (record == null)
                       IconButton(
@@ -280,7 +298,8 @@ class _ApiPaneCard extends StatelessWidget {
                         icon: const Icon(Icons.refresh),
                         onPressed:
                             (controller.isPaneApiBusy(paneIndex) ||
-                                controller.isBroadcasting)
+                                controller.isBroadcasting ||
+                                controller.isApiAutoBatchRunning)
                             ? null
                             : () => runGuardedUiAction(
                                 context,
@@ -309,13 +328,22 @@ class _ApiPaneCard extends StatelessWidget {
   ) {
     final theme = Theme.of(context);
     if (controller.isPaneApiBusy(paneIndex)) {
-      return const Center(
+      final canCancel = controller.isPaneApiCancellable(paneIndex);
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 10),
-            Text('Gemini API で生成中...'),
+            const CircularProgressIndicator(),
+            const SizedBox(height: 10),
+            const Text('Gemini API で生成中...'),
+            if (canCancel) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: () => controller.cancelSingleApiPane(paneIndex),
+                icon: const Icon(Icons.stop, size: 16),
+                label: const Text('この画面を中止'),
+              ),
+            ],
           ],
         ),
       );

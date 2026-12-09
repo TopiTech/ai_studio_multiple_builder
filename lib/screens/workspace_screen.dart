@@ -212,10 +212,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     _buildWebviewArea(isCompactWidth, isFocusMode: isFocusMode)
                   else
                     const SizedBox.shrink(),
-                  ApiPaneGrid(
-                    controller: ctrl,
-                    promptController: _promptController,
-                    onInspectSession: _openSessionCompare,
+                  Column(
+                    children: [
+                      Expanded(
+                        child: ApiPaneGrid(
+                          controller: ctrl,
+                          promptController: _promptController,
+                          onInspectSession: _openSessionCompare,
+                        ),
+                      ),
+                      if (!isFocusMode) _buildApiContinuousBatchBar(ctrl),
+                    ],
                   ),
                 ],
               ),
@@ -784,7 +791,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
         label: const Text('ヘッドレス'),
         selected: ctrl.headlessMode,
-        onSelected: (ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning)
+        onSelected:
+            (ctrl.isBroadcasting ||
+                ctrl.isHeadlessAutoBatchRunning ||
+                ctrl.isApiAutoBatchRunning)
             ? null
             : (value) => runGuardedUiAction(
                 context,
@@ -1499,6 +1509,261 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       ),
                 icon: const Icon(Icons.play_arrow, size: 16),
                 label: const Text('指定枚数まで自動生成'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Continuous API generation bar shown in Gemini API mode with target
+  /// count, optional USD cost cap guard, progress display, and stop/abort.
+  Widget _buildApiContinuousBatchBar(WorkspaceController ctrl) {
+    final theme = Theme.of(context);
+    final running = ctrl.isApiAutoBatchRunning;
+    final target = ctrl.apiAutoBatchTargetCount;
+    final generated = ctrl.apiAutoBatchGeneratedCount;
+    final spent = ctrl.apiAutoBatchSpentUsd;
+    final maxCostUsd = ctrl.apiAutoBatchMaxCostUsd;
+    final busyOther = ctrl.isBroadcasting;
+    final selectedCostLimitCents = maxCostUsd == null
+        ? -1
+        : (maxCostUsd * 100).round();
+
+    return Container(
+      key: const ValueKey('api_auto_batch_bar'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: running
+            ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
+            : theme.colorScheme.surfaceContainerLow,
+        border: Border(
+          top: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            Icon(Icons.bolt, size: 16, color: theme.colorScheme.primary),
+            const SizedBox(width: 6),
+            Text(
+              'API 連続生成',
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: '目標枚数を1減らす',
+              icon: const Icon(Icons.remove_circle_outline, size: 18),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: (running || target <= ApiBatchController.minTargetCount)
+                  ? null
+                  : () => ctrl.setApiAutoBatchTargetCount(target - 1),
+            ),
+            PopupMenuButton<int>(
+              tooltip: '目標枚数を選択',
+              enabled: !running,
+              initialValue: target,
+              onSelected: ctrl.setApiAutoBatchTargetCount,
+              itemBuilder: (context) => [
+                for (final preset in ApiBatchController.presets)
+                  PopupMenuItem<int>(
+                    value: preset,
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 20,
+                          child: target == preset
+                              ? Icon(
+                                  Icons.check,
+                                  size: 16,
+                                  color: theme.colorScheme.primary,
+                                )
+                              : null,
+                        ),
+                        Text('$preset 枚'),
+                      ],
+                    ),
+                  ),
+              ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: theme.colorScheme.outlineVariant,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '目標 $target枚',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Icon(Icons.arrow_drop_down, size: 16),
+                  ],
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: '目標枚数を1増やす',
+              icon: const Icon(Icons.add_circle_outline, size: 18),
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: (running || target >= ApiBatchController.maxTargetCount)
+                  ? null
+                  : () => ctrl.setApiAutoBatchTargetCount(target + 1),
+            ),
+            const SizedBox(width: 6),
+            PopupMenuButton<int>(
+              key: const ValueKey('api_batch_cost_limit_button'),
+              tooltip: '連続生成のコスト上限を設定',
+              enabled: !running,
+              initialValue: selectedCostLimitCents,
+              onSelected: (cents) => ctrl.setApiAutoBatchMaxCostUsd(
+                cents < 0 ? null : cents / 100.0,
+              ),
+              itemBuilder: (context) => [
+                for (final preset in ApiBatchController.costLimitPresetsUsd)
+                  PopupMenuItem<int>(
+                    value: preset == null ? -1 : (preset * 100).round(),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 20,
+                          child:
+                              (preset == null
+                                  ? selectedCostLimitCents == -1
+                                  : selectedCostLimitCents ==
+                                        (preset * 100).round())
+                              ? Icon(
+                                  Icons.check,
+                                  size: 16,
+                                  color: theme.colorScheme.primary,
+                                )
+                              : null,
+                        ),
+                        Text(
+                          preset == null
+                              ? '上限なし'
+                              : '上限 \$${preset.toStringAsFixed(2)}',
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: maxCostUsd != null
+                      ? theme.colorScheme.secondaryContainer
+                      : theme.colorScheme.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: theme.colorScheme.outlineVariant,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.shield_outlined,
+                      size: 14,
+                      color: maxCostUsd != null
+                          ? theme.colorScheme.onSecondaryContainer
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      maxCostUsd == null
+                          ? '上限なし'
+                          : '上限 \$${maxCostUsd.toStringAsFixed(2)}',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: maxCostUsd != null
+                            ? theme.colorScheme.onSecondaryContainer
+                            : null,
+                      ),
+                    ),
+                    const Icon(Icons.arrow_drop_down, size: 16),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (running) ...[
+              SizedBox(
+                width: 72,
+                child: LinearProgressIndicator(
+                  value: target > 0 ? (generated / target).clamp(0.0, 1.0) : null,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '進捗: $generated/$target枚 (約 \$${spent.toStringAsFixed(2)})',
+                key: const ValueKey('api_batch_progress_label'),
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                key: const ValueKey('api_batch_stop_button'),
+                onPressed: ctrl.apiAutoBatchStopRequested
+                    ? null
+                    : ctrl.stopApiAutoBatch,
+                icon: const Icon(Icons.pause, size: 16),
+                label: Text(ctrl.apiAutoBatchStopRequested ? '停止中...' : '停止'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+              const SizedBox(width: 6),
+              FilledButton.tonalIcon(
+                key: const ValueKey('api_batch_abort_button'),
+                onPressed: ctrl.cancelApiGeneration,
+                icon: const Icon(Icons.stop, size: 16),
+                label: const Text('即中止'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: theme.colorScheme.errorContainer,
+                  foregroundColor: theme.colorScheme.onErrorContainer,
+                ),
+              ),
+            ] else
+              FilledButton.icon(
+                key: const ValueKey('api_batch_start_button'),
+                onPressed: busyOther
+                    ? null
+                    : () => runGuardedUiAction(
+                        context,
+                        () => ctrl.startApiAutoBatch(
+                          prompt: _promptController.text,
+                        ),
+                        errorPrefix: 'API 連続生成の開始に失敗しました',
+                      ),
+                icon: const Icon(Icons.play_arrow, size: 16),
+                label: const Text('開始'),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,

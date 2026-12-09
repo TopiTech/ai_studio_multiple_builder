@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/api_cost_models.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../models/prompt_models.dart';
@@ -168,7 +169,7 @@ class LibraryRepository {
 
     final factory = databaseFactoryOverride;
     final options = OpenDatabaseOptions(
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE sessions (
@@ -210,10 +211,14 @@ class LibraryRepository {
           'CREATE INDEX idx_sessions_created_at ON sessions(created_at DESC)',
         );
         await _createPromptTables(db);
+        await _createCostTables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await _createPromptTables(db);
+        }
+        if (oldVersion < 3) {
+          await _createCostTables(db);
         }
       },
       onConfigure: (db) async {
@@ -272,6 +277,23 @@ class LibraryRepository {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_prompt_history_used_at '
       'ON prompt_history(used_at DESC)',
+    );
+  }
+
+  static Future<void> _createCostTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS api_cost_logs (
+        id TEXT PRIMARY KEY,
+        model_id TEXT NOT NULL,
+        resolution TEXT NOT NULL,
+        image_count INTEGER NOT NULL,
+        estimated_usd REAL NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_api_cost_logs_created '
+      'ON api_cost_logs(created_at DESC)',
     );
   }
 
@@ -1336,6 +1358,71 @@ class LibraryRepository {
   Future<void> clearPromptHistory() async {
     final db = await _getDb();
     await db.delete('prompt_history');
+  }
+
+  Future<void> recordApiCostLog({
+    required String modelId,
+    required String resolution,
+    required int imageCount,
+    required double estimatedUsd,
+    DateTime? createdAt,
+  }) async {
+    if (imageCount <= 0) return;
+    final db = await _getDb();
+    final entry = ApiCostLogEntry(
+      id: _uuid.v4(),
+      modelId: modelId.trim(),
+      resolution: resolution.trim().isEmpty ? '1K' : resolution.trim(),
+      imageCount: imageCount,
+      estimatedUsd: estimatedUsd < 0 ? 0.0 : estimatedUsd,
+      createdAt: createdAt ?? DateTime.now(),
+    );
+    await db.insert('api_cost_logs', entry.toMap());
+  }
+
+  Future<ApiCostSummary> getApiCostSummary({DateTime? now}) async {
+    final db = await _getDb();
+    final ref = now ?? DateTime.now();
+    final todayStartMs = DateTime(ref.year, ref.month, ref.day)
+        .millisecondsSinceEpoch;
+    final monthStartMs = DateTime(ref.year, ref.month, 1)
+        .millisecondsSinceEpoch;
+
+    Future<({double usd, int images})> querySince(int? sinceMs) async {
+      final rows = await db.rawQuery(
+        sinceMs == null
+            ? 'SELECT COALESCE(SUM(estimated_usd), 0.0) AS usd, '
+                  'COALESCE(SUM(image_count), 0) AS imgs '
+                  'FROM api_cost_logs'
+            : 'SELECT COALESCE(SUM(estimated_usd), 0.0) AS usd, '
+                  'COALESCE(SUM(image_count), 0) AS imgs '
+                  'FROM api_cost_logs WHERE created_at >= ?',
+        sinceMs == null ? null : [sinceMs],
+      );
+      if (rows.isEmpty) return (usd: 0.0, images: 0);
+      final row = rows.first;
+      return (
+        usd: (row['usd'] as num?)?.toDouble() ?? 0.0,
+        images: (row['imgs'] as num?)?.toInt() ?? 0,
+      );
+    }
+
+    final today = await querySince(todayStartMs);
+    final month = await querySince(monthStartMs);
+    final total = await querySince(null);
+    return ApiCostSummary(
+      todayUsd: today.usd,
+      todayImages: today.images,
+      monthUsd: month.usd,
+      monthImages: month.images,
+      totalUsd: total.usd,
+      totalImages: total.images,
+    );
+  }
+
+  Future<void> clearApiCostLogs() async {
+    final db = await _getDb();
+    await db.delete('api_cost_logs');
   }
 
   Future<void> close() async {

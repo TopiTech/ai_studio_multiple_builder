@@ -212,6 +212,7 @@ class GeminiImageModelPreset {
     required this.approxUsdPer1kImage,
     required this.supportedResolutions,
     required this.supportedThinkingLevels,
+    this.approxUsdByResolution = const {},
     this.thinkingAdjustable = true,
   });
 
@@ -220,12 +221,27 @@ class GeminiImageModelPreset {
   final String shortLabel;
   final String description;
   final double approxUsdPer1kImage;
+  final Map<ImageResolution, double> approxUsdByResolution;
   final List<ImageResolution> supportedResolutions;
   final List<ThinkingLevel> supportedThinkingLevels;
   final bool thinkingAdjustable;
 
   bool get supportsThinking =>
       thinkingAdjustable && supportedThinkingLevels.isNotEmpty;
+
+  double approxUsdForResolution(ImageResolution resolution) {
+    final normalized = normalizeResolution(resolution);
+    return approxUsdByResolution[normalized] ?? approxUsdPer1kImage;
+  }
+
+  static double estimateApproxUsdForModel({
+    required String modelId,
+    required ImageResolution resolution,
+  }) {
+    final preset = findByModelId(modelId);
+    if (preset == null) return 0.0;
+    return preset.approxUsdForResolution(resolution);
+  }
 
   ImageResolution normalizeResolution(ImageResolution value) {
     if (supportedResolutions.isEmpty) return ImageResolution.oneK;
@@ -261,6 +277,12 @@ class GeminiImageModelPreset {
       shortLabel: 'Nano Banana 3',
       description: '最新の画像生成/編集モデル（8K・透過・レイヤー分解・参照画像最大14枚）',
       approxUsdPer1kImage: 0.0336,
+      approxUsdByResolution: {
+        ImageResolution.oneK: 0.0336,
+        ImageResolution.twoK: 0.0504,
+        ImageResolution.fourK: 0.075,
+        ImageResolution.eightK: 0.134,
+      },
       supportedResolutions: [
         ImageResolution.oneK,
         ImageResolution.twoK,
@@ -279,6 +301,11 @@ class GeminiImageModelPreset {
       shortLabel: 'Nano Banana 2.1',
       description: '前世代・高効率の画像生成/編集モデル（参照画像最大14枚）',
       approxUsdPer1kImage: 0.0336,
+      approxUsdByResolution: {
+        ImageResolution.oneK: 0.0336,
+        ImageResolution.twoK: 0.0504,
+        ImageResolution.fourK: 0.075,
+      },
       supportedResolutions: [
         ImageResolution.oneK,
         ImageResolution.twoK,
@@ -296,6 +323,11 @@ class GeminiImageModelPreset {
       shortLabel: 'Nano Banana Pro',
       description: '高精度な推論・文字描画向けの上位モデル',
       approxUsdPer1kImage: 0.134,
+      approxUsdByResolution: {
+        ImageResolution.oneK: 0.134,
+        ImageResolution.twoK: 0.134,
+        ImageResolution.fourK: 0.240,
+      },
       supportedResolutions: [
         ImageResolution.oneK,
         ImageResolution.twoK,
@@ -310,6 +342,11 @@ class GeminiImageModelPreset {
       shortLabel: 'Nano Banana 2',
       description: '前世代の高効率マルチモーダル画像生成モデル',
       approxUsdPer1kImage: 0.067,
+      approxUsdByResolution: {
+        ImageResolution.oneK: 0.067,
+        ImageResolution.twoK: 0.100,
+        ImageResolution.fourK: 0.150,
+      },
       supportedResolutions: [
         ImageResolution.oneK,
         ImageResolution.twoK,
@@ -323,6 +360,7 @@ class GeminiImageModelPreset {
       shortLabel: 'Gemini 2.5 Flash',
       description: '互換用途の旧世代画像生成モデル',
       approxUsdPer1kImage: 0.039,
+      approxUsdByResolution: {ImageResolution.oneK: 0.039},
       supportedResolutions: [ImageResolution.oneK],
       supportedThinkingLevels: [],
       thinkingAdjustable: false,
@@ -902,6 +940,12 @@ class AppSettings {
     return jsonEncode([for (final item in normalized) item?.toMap()]);
   }
 
+  static double? normalizeApiTemperature(double? raw) {
+    if (raw == null || !raw.isFinite) return null;
+    final clamped = raw.clamp(0.0, 2.0).toDouble();
+    return (clamped * 100).round() / 100;
+  }
+
   const AppSettings({
     this.defaultMode = WorkspaceMode.webview,
     this.defaultWebViewContentMode = WebViewContentMode.text,
@@ -929,6 +973,9 @@ class AppSettings {
     this.thinkingLevel = ThinkingLevel.medium,
     this.headlessMode = false,
     this.paneGenerationOverrides = defaultPaneGenerationOverrides,
+    this.autoResizeReferenceImages = true,
+    this.apiSystemInstruction = '',
+    this.apiTemperature,
   });
 
   final WorkspaceMode defaultMode;
@@ -957,6 +1004,9 @@ class AppSettings {
   final ThinkingLevel thinkingLevel;
   final bool headlessMode;
   final List<PaneGenerationOverride?> paneGenerationOverrides;
+  final bool autoResizeReferenceImages;
+  final String apiSystemInstruction;
+  final double? apiTemperature;
 
   String get effectiveApiModelId {
     final custom = normalizeModelId(customApiModelId);
@@ -1089,6 +1139,34 @@ class AppSettings {
     };
   }
 
+  double estimateCostForPane(int paneIndex) {
+    final modelId = effectiveModelIdForPane(paneIndex);
+    final res = effectiveResolutionForPane(paneIndex);
+    return GeminiImageModelPreset.estimateApproxUsdForModel(
+      modelId: modelId,
+      resolution: res,
+    );
+  }
+
+  ({int paneCount, double totalUsd, bool hasUnknownCustomModel})
+  estimateBatchCost(List<int> targetPanes) {
+    var total = 0.0;
+    var hasUnknown = false;
+    for (final pane in targetPanes) {
+      final modelId = effectiveModelIdForPane(pane);
+      if (GeminiImageModelPreset.findByModelId(modelId) == null) {
+        hasUnknown = true;
+      } else {
+        total += estimateCostForPane(pane);
+      }
+    }
+    return (
+      paneCount: targetPanes.length,
+      totalUsd: total,
+      hasUnknownCustomModel: hasUnknown,
+    );
+  }
+
   AppSettings copyWith({
     WorkspaceMode? defaultMode,
     WebViewContentMode? defaultWebViewContentMode,
@@ -1116,6 +1194,10 @@ class AppSettings {
     ThinkingLevel? thinkingLevel,
     bool? headlessMode,
     List<PaneGenerationOverride?>? paneGenerationOverrides,
+    bool? autoResizeReferenceImages,
+    String? apiSystemInstruction,
+    double? apiTemperature,
+    bool clearApiTemperature = false,
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
@@ -1150,6 +1232,12 @@ class AppSettings {
       headlessMode: headlessMode ?? this.headlessMode,
       paneGenerationOverrides:
           paneGenerationOverrides ?? this.paneGenerationOverrides,
+      autoResizeReferenceImages:
+          autoResizeReferenceImages ?? this.autoResizeReferenceImages,
+      apiSystemInstruction: apiSystemInstruction ?? this.apiSystemInstruction,
+      apiTemperature: clearApiTemperature
+          ? null
+          : normalizeApiTemperature(apiTemperature ?? this.apiTemperature),
     );
   }
 
@@ -1182,7 +1270,10 @@ class AppSettings {
         imageResolution == other.imageResolution &&
         thinkingLevel == other.thinkingLevel &&
         headlessMode == other.headlessMode &&
-        listEquals(paneGenerationOverrides, other.paneGenerationOverrides);
+        listEquals(paneGenerationOverrides, other.paneGenerationOverrides) &&
+        autoResizeReferenceImages == other.autoResizeReferenceImages &&
+        apiSystemInstruction == other.apiSystemInstruction &&
+        apiTemperature == other.apiTemperature;
   }
 
   @override
@@ -1213,5 +1304,8 @@ class AppSettings {
     thinkingLevel,
     headlessMode,
     Object.hashAll(paneGenerationOverrides),
+    autoResizeReferenceImages,
+    apiSystemInstruction,
+    apiTemperature,
   ]);
 }

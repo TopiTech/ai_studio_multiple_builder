@@ -9,6 +9,7 @@ import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../services/library_repository.dart';
+import '../widgets/api_cost_summary_card.dart';
 import '../widgets/library_storage_card.dart';
 import '../widgets/safe_file_image.dart';
 import '../widgets/synchronized_compare_view.dart';
@@ -171,6 +172,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
           constraints: const BoxConstraints(maxWidth: 520),
           child: SingleChildScrollView(
             child: LibraryStorageCard(controller: widget.controller),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('閉じる'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openApiCostDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('API コスト集計'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: SingleChildScrollView(
+            child: ApiCostSummaryCard(controller: widget.controller),
           ),
         ),
         actions: [
@@ -402,6 +424,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             child: Text('現在のフィルタ結果の全画像を一括書き出し'),
                           ),
                         ],
+                      ),
+                      IconButton(
+                        key: const ValueKey('library_api_cost_button'),
+                        tooltip: 'API コスト集計',
+                        icon: const Icon(Icons.payments_outlined),
+                        onPressed: _openApiCostDialog,
                       ),
                       IconButton(
                         tooltip: 'ストレージ使用量と整理',
