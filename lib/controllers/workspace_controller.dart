@@ -307,6 +307,15 @@ class WorkspaceController extends ChangeNotifier {
   GeminiCancelToken? _activeApiBatchCancelToken;
   final Map<int, GeminiCancelToken> _activePaneCancelTokens = {};
 
+  bool get isAnyBatchOrBroadcastRunning =>
+      _isBroadcasting || _headlessBatch.isRunning || _apiBatch.isRunning;
+
+  bool get hasActiveApiGeneration =>
+      _apiBatch.isRunning ||
+      _activePaneCancelTokens.isNotEmpty ||
+      _pendingSingleRegeneratePanes.isNotEmpty ||
+      paneStates.any((s) => s.isApiGenerating);
+
   bool get canCancelApiGeneration =>
       _mode == WorkspaceMode.api &&
       (_isBroadcasting ||
@@ -802,13 +811,13 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> setWebViewAccountMode(WebViewAccountMode accountMode) {
-    if (_headlessBatch.isRunning) {
+    if (isAnyBatchOrBroadcastRunning) {
       _rejectIfBroadcasting('アカウントモードの切替');
       return Future<void>.value();
     }
     return _enqueueSettingsMutation(() async {
       if (_isDisposed) return;
-      if (_isBroadcasting || _headlessBatch.isRunning) {
+      if (isAnyBatchOrBroadcastRunning) {
         _rejectIfBroadcasting('アカウントモードの切替');
         return;
       }
@@ -865,7 +874,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> togglePaneAccount(int paneIndex) {
-    if (_headlessBatch.isRunning) {
+    if (isAnyBatchOrBroadcastRunning) {
       _rejectIfBroadcasting('アカウント切替');
       return Future<void>.value();
     }
@@ -880,13 +889,13 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> setPaneAccount(int paneIndex, int accountIndex) {
-    if (_headlessBatch.isRunning) {
+    if (isAnyBatchOrBroadcastRunning) {
       _rejectIfBroadcasting('アカウント切替');
       return Future<void>.value();
     }
     return _enqueueSettingsMutation(() async {
       if (_isDisposed) return;
-      if (_isBroadcasting || _headlessBatch.isRunning) {
+      if (isAnyBatchOrBroadcastRunning) {
         _rejectIfBroadcasting('アカウント切替');
         return;
       }
@@ -923,13 +932,13 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> setPaneAccountAssignments(List<int> assignments) {
-    if (_headlessBatch.isRunning) {
+    if (isAnyBatchOrBroadcastRunning) {
       _rejectIfBroadcasting('アカウント配置の変更');
       return Future<void>.value();
     }
     return _enqueueSettingsMutation(() async {
       if (_isDisposed) return;
-      if (_isBroadcasting || _headlessBatch.isRunning) {
+      if (isAnyBatchOrBroadcastRunning) {
         _rejectIfBroadcasting('アカウント配置の変更');
         return;
       }
@@ -964,12 +973,14 @@ class WorkspaceController extends ChangeNotifier {
 
   void setMode(WorkspaceMode mode) {
     if (_mode == mode) return;
-    if (_isBroadcasting || _headlessBatch.isRunning || _apiBatch.isRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _lastGlobalNotice = _headlessBatch.isRunning
           ? 'ヘッドレス自動生成中は WebView / API モードを切り替えられません。'
           : (_apiBatch.isRunning
                 ? 'API 連続生成中は WebView / API モードを切り替えられません。'
-                : '一斉送信中は WebView / API モードを切り替えられません。');
+                : (_isBroadcasting
+                      ? '一斉送信中は WebView / API モードを切り替えられません。'
+                      : 'Gemini API 生成中は WebView / API モードを切り替えられません。'));
       _safeNotifyListeners();
       return;
     }
@@ -989,10 +1000,12 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setWebViewContentMode(WebViewContentMode nextMode) async {
     if (_isDisposed) return;
     if (_webViewContentMode == nextMode) return;
-    if (_isBroadcasting || _headlessBatch.isRunning) {
+    if (isAnyBatchOrBroadcastRunning) {
       _lastGlobalNotice = _headlessBatch.isRunning
           ? 'ヘッドレス自動生成中はテキスト/画像モードを切り替えられません。'
-          : '一斉送信中はテキスト/画像モードを切り替えられません。';
+          : (_apiBatch.isRunning
+                ? 'API 連続生成中はテキスト/画像モードを切り替えられません。'
+                : '一斉送信中はテキスト/画像モードを切り替えられません。');
       _safeNotifyListeners();
       return;
     }
@@ -1028,7 +1041,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void toggleForceGridOnCompact() {
-    if (_isBroadcasting || _headlessBatch.isRunning) {
+    if (isAnyBatchOrBroadcastRunning) {
       _rejectIfBroadcasting('表示形式の切替');
       return;
     }
@@ -1043,15 +1056,18 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   int addReferenceImages(List<ReferenceImageItem> items) {
-    final existingPaths = _referenceImages.map((e) => e.filePath).toSet();
+    final existingPaths = _referenceImages
+        .map((e) => _normalizePathForCompare(e.filePath))
+        .toSet();
     var added = 0;
     for (final item in items) {
       if (_referenceImages.length >= GeminiApiService.maxReferenceImageCount) {
         break;
       }
-      if (!existingPaths.contains(item.filePath)) {
+      final normalizedPath = _normalizePathForCompare(item.filePath);
+      if (!existingPaths.contains(normalizedPath)) {
         _referenceImages.add(item);
-        existingPaths.add(item.filePath);
+        existingPaths.add(normalizedPath);
         added++;
       }
     }
@@ -1726,8 +1742,9 @@ class WorkspaceController extends ChangeNotifier {
       _rejectIfBroadcasting('ペイン個別設定の変更');
       return;
     }
-    final previousModelUrl = _webView.targetUrlForPane(paneIndex);
+    var previousModelUrl = _webView.targetUrlForPane(paneIndex);
     await mutateSettings((current) {
+      previousModelUrl = _webView.targetUrlForPane(paneIndex);
       final list = AppSettings.normalizePaneGenerationOverrides(
         current.paneGenerationOverrides,
       ).toList();
@@ -1858,6 +1875,11 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void cancelSingleApiPane(int paneIndex) {
+    if (_isDisposed ||
+        _mode != WorkspaceMode.api ||
+        !_isValidPaneIndex(paneIndex)) {
+      return;
+    }
     final token = _activePaneCancelTokens[paneIndex];
     if (token != null && !token.isCancelled) {
       token.cancel();
@@ -1885,7 +1907,7 @@ class WorkspaceController extends ChangeNotifier {
     int? targetCount,
     double? maxCostUsd,
   }) async {
-    if (_isDisposed) return;
+    if (_isDisposed || isAnyBatchOrBroadcastRunning) return;
     if (maxCostUsd != null || targetCount != null) {
       if (targetCount != null) _apiBatch.setTargetCount(targetCount);
       if (maxCostUsd != null) _apiBatch.setMaxCostUsd(maxCostUsd);
@@ -1893,7 +1915,7 @@ class WorkspaceController extends ChangeNotifier {
     final trimmedPrompt = prompt.trim();
     await _apiBatch.startAutoBatch(
       targetCountOverride: targetCount,
-      isBroadcasting: () => _isBroadcasting,
+      isBroadcasting: () => _isBroadcasting || _headlessBatch.isRunning,
       isApiMode: () => _mode == WorkspaceMode.api,
       selectedTargets: _selectedVisiblePaneIndices,
       validateBeforeStart: () {
@@ -2331,9 +2353,10 @@ class WorkspaceController extends ChangeNotifier {
         cancelled: true,
       );
     }
-    final wasCancelled = batchCancelToken.isCancelled || cancelledCount > 0;
+    final batchCancelled = batchCancelToken.isCancelled;
+    final anyCancelled = batchCancelled || cancelledCount > 0;
     if (!_apiBatch.isRunning) {
-      _lastGlobalNotice = wasCancelled
+      _lastGlobalNotice = anyCancelled
           ? 'Gemini API: 生成を中止しました（${targets.length} 枚中 $successCount 枚保存済み）。'
           : 'Gemini API: ${targets.length} 枚中 $successCount 枚の画像を生成・保存しました。';
     }
@@ -2341,7 +2364,7 @@ class WorkspaceController extends ChangeNotifier {
     return (
       successCount: successCount,
       estimatedCostUsd: roundCostUsd,
-      cancelled: wasCancelled,
+      cancelled: batchCancelled,
     );
   }
 
@@ -2652,9 +2675,13 @@ class WorkspaceController extends ChangeNotifier {
       if (_isDisposed) return null;
     }
 
+    final previousRefPaths = _referenceImages
+        .map((e) => e.filePath)
+        .toList(growable: false);
     _referenceImages
       ..clear()
       ..addAll(restoredRefs);
+    _cleanupUnreferencedTempFiles(previousRefPaths);
     _lastRestoredPrompt = session.prompt;
     _promptRestoreSeq++;
     _workspaceNavigationSeq++;

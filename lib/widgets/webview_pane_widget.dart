@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -263,7 +261,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                           } else if (value == 'capture') {
                             capture();
                           } else if (value == 'override') {
-                            unawaited(
+                            safeUnawaited(
                               showPaneOverrideDialog(
                                 context,
                                 controller: ctrl,
@@ -350,7 +348,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                                 ? theme.colorScheme.primary
                                 : null,
                           ),
-                          onPressed: () => unawaited(
+                          onPressed: () => safeUnawaited(
                             showPaneOverrideDialog(
                               context,
                               controller: ctrl,

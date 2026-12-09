@@ -9,6 +9,7 @@ import 'services/gemini_api_service.dart';
 import 'services/library_repository.dart';
 import 'services/settings_service.dart';
 import 'services/webview_profile_manager.dart';
+import 'widgets/ui_helpers.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -34,8 +35,16 @@ Future<void> main() async {
       controller: controller,
       onDispose: () async {
         await Future.wait([
-          profileManager.dispose(),
-          libraryRepository.close(),
+          () async {
+            try {
+              await profileManager.dispose();
+            } catch (_) {}
+          }(),
+          () async {
+            try {
+              await libraryRepository.close();
+            } catch (_) {}
+          }(),
         ]);
       },
     ),
@@ -85,7 +94,7 @@ class _AiStudioMultipleBuilderAppState
   @override
   void dispose() {
     _lifecycleListener.dispose();
-    unawaited(_disposeResources());
+    safeUnawaited(_disposeResources());
     super.dispose();
   }
 

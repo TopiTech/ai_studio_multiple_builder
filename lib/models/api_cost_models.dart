@@ -28,14 +28,20 @@ class ApiCostLogEntry {
   }
 
   factory ApiCostLogEntry.fromMap(Map<String, Object?> map) {
-    final rawCreated = map['created_at'] as int? ?? 0;
+    final rawCreated = map['created_at'];
+    final rawImageCount = map['image_count'];
+    final rawEstimated = (map['estimated_usd'] as num?)?.toDouble() ?? 0.0;
+    final safeEstimated =
+        (!rawEstimated.isFinite || rawEstimated < 0) ? 0.0 : rawEstimated;
     return ApiCostLogEntry(
       id: map['id'] as String? ?? '',
       modelId: map['model_id'] as String? ?? '',
       resolution: map['resolution'] as String? ?? '1K',
-      imageCount: map['image_count'] as int? ?? 0,
-      estimatedUsd: (map['estimated_usd'] as num?)?.toDouble() ?? 0.0,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(rawCreated),
+      imageCount: rawImageCount is num ? rawImageCount.toInt() : 0,
+      estimatedUsd: safeEstimated,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        rawCreated is num ? rawCreated.toInt() : 0,
+      ),
     );
   }
 }

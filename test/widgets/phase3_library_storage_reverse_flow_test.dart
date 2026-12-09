@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -10,6 +11,7 @@ import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:ai_studio_multiple_builder/widgets/library_storage_card.dart';
 import 'package:ai_studio_multiple_builder/widgets/synchronized_compare_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -622,5 +624,136 @@ void main() {
       expect(ctrl.sessions.first.id, s1.id);
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets(
+      'LibraryStorageCard reloads and discards stale stats when controller changes',
+      (tester) async {
+        final gate1 = Completer<LibraryStorageStats>();
+        late Directory d;
+        late _StubStorageRepo repo1;
+        late _StubStorageRepo repo2;
+        late WorkspaceController c1;
+        late WorkspaceController c2;
+
+        await tester.runAsync(() async {
+          d = await Directory.systemTemp.createTemp('p3_storage_swap_');
+          repo1 = _StubStorageRepo(
+            databasePathOverride: p.join(d.path, 'r1.db'),
+            storageDirOverride: Directory(p.join(d.path, 'i1')),
+            onComputeStats: () => gate1.future,
+          );
+          repo2 = _StubStorageRepo(
+            databasePathOverride: p.join(d.path, 'r2.db'),
+            storageDirOverride: Directory(p.join(d.path, 'i2')),
+            onComputeStats: () async => const LibraryStorageStats(
+              totalBytes: 3072,
+              totalImageCount: 3,
+              sessionCount: 1,
+              rejectedImageCount: 0,
+              rejectedBytes: 0,
+              orphanFileCount: 0,
+              orphanBytes: 0,
+              emptyDirectoryCount: 0,
+            ),
+          );
+          c1 = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo1,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          c2 = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo2,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await c1.initialize();
+          await c2.initialize();
+        });
+        addTearDown(() async {
+          if (!gate1.isCompleted) {
+            gate1.complete(
+              const LibraryStorageStats(
+                totalBytes: 0,
+                totalImageCount: 0,
+                sessionCount: 0,
+                rejectedImageCount: 0,
+                rejectedBytes: 0,
+                orphanFileCount: 0,
+                orphanBytes: 0,
+                emptyDirectoryCount: 0,
+              ),
+            );
+          }
+          c1.dispose();
+          c2.dispose();
+          await tester.runAsync(() async {
+            await repo1.close();
+            await repo2.close();
+            await deleteTempDirWithRetry(d);
+          });
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: LibraryStorageCard(controller: c1)),
+          ),
+        );
+        await tester.pump();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: LibraryStorageCard(controller: c2)),
+          ),
+        );
+        for (var i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+          if (find.textContaining('3枚').evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        expect(find.textContaining('3枚'), findsWidgets);
+
+        gate1.complete(
+          const LibraryStorageStats(
+            totalBytes: 88000,
+            totalImageCount: 88,
+            sessionCount: 10,
+            rejectedImageCount: 5,
+            rejectedBytes: 5000,
+            orphanFileCount: 0,
+            orphanBytes: 0,
+            emptyDirectoryCount: 0,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('88枚'), findsNothing);
+        expect(find.textContaining('3枚'), findsWidgets);
+      },
+    );
   });
+}
+
+class _StubStorageRepo extends LibraryRepository {
+  _StubStorageRepo({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+    required this.onComputeStats,
+  });
+
+  final Future<LibraryStorageStats> Function() onComputeStats;
+
+  @override
+  Future<LibraryStorageStats> computeStorageStats({
+    Set<String> protectedSessionIds = const {},
+  }) =>
+      onComputeStats();
 }

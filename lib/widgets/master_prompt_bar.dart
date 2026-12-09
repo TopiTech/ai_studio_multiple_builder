@@ -70,8 +70,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
     if (event is KeyDownEvent &&
-        !widget.controller.isBroadcasting &&
-        !widget.controller.isHeadlessAutoBatchRunning) {
+        !widget.controller.isAnyBatchOrBroadcastRunning) {
       safeUnawaited(_send());
     }
     return KeyEventResult.handled;
@@ -655,11 +654,13 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: widget.promptController,
                   builder: (context, value, _) {
-                    final expandedMap = ctrl.previewExpandedPrompts(value.text);
                     final hasSyntax =
                         PromptVariationUtils.containsVariationSyntax(
                           value.text,
                         );
+                    final expandedMap = hasSyntax
+                        ? ctrl.previewExpandedPrompts(value.text)
+                        : const <int, String>{};
                     return Container(
                       margin: const EdgeInsets.only(bottom: 6),
                       padding: const EdgeInsets.symmetric(

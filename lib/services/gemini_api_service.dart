@@ -364,10 +364,14 @@ class GeminiApiService {
       maxTotalBytes: preReadMaxTotal,
       singleLimitLabel: useFilesApiFallback
           ? 'Files API 上限 (100MB)'
-          : 'サイズ上限 (14MB)',
+          : (autoResizeReferenceImages
+                ? 'リサイズ前サイズ上限 (50MB)'
+                : 'サイズ上限 (14MB)'),
       totalLimitLabel: useFilesApiFallback
           ? 'Files API 合計上限 (250MB)'
-          : '上限 (14MB)',
+          : (autoResizeReferenceImages
+                ? 'リサイズ前合計上限 (150MB)'
+                : '上限 (14MB)'),
       isCancelled: () => _isCancelled(cancelToken, secondaryToken),
     );
     if (_isCancelled(cancelToken, secondaryToken)) {
@@ -545,9 +549,17 @@ class GeminiApiService {
     }
     final rawUploadUrl = startResp.headers['x-goog-upload-url']?.trim() ?? '';
     final uploadUri = Uri.tryParse(rawUploadUrl);
+    final uploadHost = uploadUri == null
+        ? ''
+        : AppSettings.canonicalHost(uploadUri.host);
+    final isAllowedUploadHost =
+        uploadHost == 'generativelanguage.googleapis.com' ||
+        uploadHost.endsWith('.googleapis.com');
     if (uploadUri == null ||
         uploadUri.scheme.toLowerCase() != 'https' ||
-        uploadUri.host.isEmpty) {
+        uploadUri.userInfo.isNotEmpty ||
+        (uploadUri.hasPort && uploadUri.port != 443) ||
+        !isAllowedUploadHost) {
       throw const FormatException('Files API から有効なアップロード URI を取得できませんでした。');
     }
 
@@ -1374,16 +1386,48 @@ class GeminiApiService {
     List<Map<String, dynamic>> preEncodedReferenceParts = const [];
     final uploadedFileNames = <String>[];
     if (referenceImages.isNotEmpty) {
+      final activePrepPanes = [
+        for (final p in paneIndices)
+          if (!paneValidationErrors.containsKey(p)) p,
+      ];
+      final prepCancelToken = GeminiCancelToken();
+      void Function()? rootCancelListener;
+      if (cancelToken != null) {
+        rootCancelListener = prepCancelToken.cancel;
+        cancelToken.addListener(rootCancelListener);
+      }
+      final perPanePrepListeners = <GeminiCancelToken, void Function()>{};
+      if (perPaneCancelTokens != null &&
+          activePrepPanes.isNotEmpty &&
+          activePrepPanes.every((p) => perPaneCancelTokens[p] != null)) {
+        for (final pane in activePrepPanes) {
+          final pToken = perPaneCancelTokens[pane]!;
+          void checkAllCancelled() {
+            if (activePrepPanes.every(
+              (p) => perPaneCancelTokens[p]!.isCancelled,
+            )) {
+              prepCancelToken.cancel();
+            }
+          }
+
+          perPanePrepListeners[pToken] = checkAllCancelled;
+          pToken.addListener(checkAllCancelled);
+        }
+      }
       try {
         final prepared = await _prepareReferenceParts(
           referenceImages: referenceImages,
           apiKey: apiKey,
           autoResizeReferenceImages: autoResizeReferenceImages,
           useFilesApiFallback: useFilesApiFallback,
-          cancelToken: cancelToken,
+          cancelToken: prepCancelToken,
           onStatusUpdate: onPaneStatusUpdate == null
               ? null
-              : (status) => onPaneStatusUpdate(paneIndices.first, status),
+              : (status) {
+                  for (final pane in activePrepPanes) {
+                    onPaneStatusUpdate(pane, status);
+                  }
+                },
         );
         preEncodedReferenceParts = prepared.parts;
         uploadedFileNames.addAll(prepared.uploadedFileNames);
@@ -1401,7 +1445,7 @@ class GeminiApiService {
         }
         return results;
       } on FormatException catch (e) {
-        final cancelled = _isCancelled(cancelToken);
+        final cancelled = _isCancelled(cancelToken, prepCancelToken);
         final msg = cancelled ? '処理がキャンセルされました。' : e.message;
         final results = <GeminiImageGenerationResult>[];
         for (final paneIndex in paneIndices) {
@@ -1416,7 +1460,7 @@ class GeminiApiService {
         }
         return results;
       } catch (e) {
-        final cancelled = _isCancelled(cancelToken);
+        final cancelled = _isCancelled(cancelToken, prepCancelToken);
         final msg = cancelled ? '処理がキャンセルされました。' : '参照画像の読み込みに失敗しました: $e';
         final results = <GeminiImageGenerationResult>[];
         for (final paneIndex in paneIndices) {
@@ -1430,6 +1474,13 @@ class GeminiApiService {
           results.add(result);
         }
         return results;
+      } finally {
+        if (rootCancelListener != null) {
+          cancelToken?.removeListener(rootCancelListener);
+        }
+        for (final entry in perPanePrepListeners.entries) {
+          entry.key.removeListener(entry.value);
+        }
       }
     }
 
@@ -1451,15 +1502,7 @@ class GeminiApiService {
 
       final basePrompt = prompt.trim();
       final baseModelId = AppSettings.normalizeModelId(modelId);
-      final sharedEncodedBody = _buildRequestBodyJson(
-        prompt: basePrompt,
-        referenceParts: preEncodedReferenceParts,
-        aspectRatio: aspectRatio,
-        imageSize: imageSize,
-        thinkingLevel: thinkingLevel,
-        systemInstruction: systemInstruction,
-        temperature: temperature,
-      );
+      String? sharedEncodedBody;
 
       final safeStaggerMs = staggerIntervalMs < 0 ? 0 : staggerIntervalMs;
       final futures = <Future<GeminiImageGenerationResult>>[];
@@ -1515,7 +1558,15 @@ class GeminiApiService {
               paneImageSize == imageSize &&
               paneThinkingLevel == thinkingLevel;
           final bodyForPane = matchesSharedBody
-              ? sharedEncodedBody
+              ? (sharedEncodedBody ??= _buildRequestBodyJson(
+                  prompt: basePrompt,
+                  referenceParts: preEncodedReferenceParts,
+                  aspectRatio: aspectRatio,
+                  imageSize: imageSize,
+                  thinkingLevel: thinkingLevel,
+                  systemInstruction: systemInstruction,
+                  temperature: temperature,
+                ))
               : _buildRequestBodyJson(
                   prompt: panePrompt,
                   referenceParts: preEncodedReferenceParts,

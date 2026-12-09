@@ -356,9 +356,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Future<void> Function() action, {
     required String errorPrefix,
   }) async {
-    final wasBusy =
-        widget.controller.isBroadcasting ||
-        widget.controller.isHeadlessAutoBatchRunning;
+    final wasBusy = widget.controller.isAnyBatchOrBroadcastRunning;
     await runGuardedUiAction(context, action, errorPrefix: errorPrefix);
     if (!mounted || !wasBusy) return;
     final notice = widget.controller.lastGlobalNotice;
@@ -378,8 +376,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final String message;
       if (ok) {
         message = '$label からログアウトしました。';
-      } else if (widget.controller.isBroadcasting ||
-          widget.controller.isHeadlessAutoBatchRunning) {
+      } else if (widget.controller.isAnyBatchOrBroadcastRunning) {
         message =
             widget.controller.lastGlobalNotice ?? '$label のログアウトを実行できませんでした。';
       } else {

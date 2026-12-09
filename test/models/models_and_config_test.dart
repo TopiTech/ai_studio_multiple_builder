@@ -781,5 +781,45 @@ void main() {
         contains('window.__aiStudioMultiLastSubmitAt = null;'),
       );
     });
+
+    test('Model fromMap factories handle numeric doubles and invalid estimatedUsd safely', () {
+      final costEntry = ApiCostLogEntry.fromMap({
+        'id': 'c1',
+        'model_id': 'gemini-nano-banana-3',
+        'resolution': '2K',
+        'image_count': 3.0,
+        'estimated_usd': double.nan,
+        'created_at': 1700000000000.0,
+      });
+      expect(costEntry.imageCount, 3);
+      expect(costEntry.estimatedUsd, 0.0);
+      expect(costEntry.createdAt.millisecondsSinceEpoch, 1700000000000);
+
+      final negCostEntry = ApiCostLogEntry.fromMap({
+        'id': 'c2',
+        'model_id': 'gemini-nano-banana-3',
+        'resolution': '1K',
+        'image_count': 1,
+        'estimated_usd': -0.5,
+        'created_at': 1700000000001,
+      });
+      expect(negCostEntry.estimatedUsd, 0.0);
+
+      final tpl = PromptTemplate.fromMap({
+        'id': 't1',
+        'title': 'Title',
+        'content': 'Content',
+        'category': 'Cat',
+        'updated_at': 1700000000002.0,
+      });
+      expect(tpl.updatedAt.millisecondsSinceEpoch, 1700000000002);
+
+      final hist = PromptHistoryEntry.fromMap({
+        'id': 'h1',
+        'prompt': 'Prompt',
+        'used_at': 1700000000003.0,
+      });
+      expect(hist.usedAt.millisecondsSinceEpoch, 1700000000003);
+    });
   });
 }

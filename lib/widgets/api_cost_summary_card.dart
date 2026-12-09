@@ -24,6 +24,7 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
   bool _isLoading = false;
   bool _isClearing = false;
   String? _error;
+  int _loadSeq = 0;
 
   @override
   void initState() {
@@ -33,24 +34,42 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant ApiCostSummaryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _loadSeq++;
+      _summary = null;
+      _error = null;
+      _isLoading = false;
+      if (widget.autoLoad) {
+        safeUnawaited(_refreshSummary());
+      }
+    }
+  }
+
   Future<void> _refreshSummary() async {
     if (_isLoading) return;
+    final seq = ++_loadSeq;
+    final controller = widget.controller;
     setState(() {
       _isLoading = true;
       _error = null;
     });
     try {
-      final summary = await widget.controller.getApiCostSummary();
-      if (mounted) {
+      final summary = await controller.getApiCostSummary();
+      if (mounted && seq == _loadSeq) {
         setState(() => _summary = summary);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && seq == _loadSeq) {
         setState(() => _error = '集計エラー: $e');
       }
     } finally {
-      if (mounted) {
+      if (mounted && seq == _loadSeq) {
         setState(() => _isLoading = false);
+      } else if (seq == _loadSeq) {
+        _isLoading = false;
       }
     }
   }

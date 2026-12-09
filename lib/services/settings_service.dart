@@ -269,14 +269,18 @@ class SettingsService {
         ? normalizedCustomModelId
         : '';
 
-    if (settings.geminiApiKey.isEmpty) {
+    final trimmedApiKey = settings.geminiApiKey.trim();
+    if (trimmedApiKey.isEmpty) {
       await _secureStorage.delete(key: _kGeminiApiKey);
     } else {
       await _secureStorage.write(
         key: _kGeminiApiKey,
-        value: settings.geminiApiKey,
+        value: trimmedApiKey,
       );
     }
+    final normalizedTemperature = AppSettings.normalizeApiTemperature(
+      settings.apiTemperature,
+    );
     if (prefs.containsKey(_kGeminiApiKey)) {
       final removed = await prefs.remove(_kGeminiApiKey);
       if (!removed) {
@@ -345,12 +349,9 @@ class SettingsService {
         settings.autoResizeReferenceImages,
       ),
       prefs.setString(_kApiSystemInstruction, settings.apiSystemInstruction),
-      settings.apiTemperature == null
+      normalizedTemperature == null
           ? prefs.remove(_kApiTemperature)
-          : prefs.setDouble(
-              _kApiTemperature,
-              AppSettings.normalizeApiTemperature(settings.apiTemperature)!,
-            ),
+          : prefs.setDouble(_kApiTemperature, normalizedTemperature),
     ]);
     if (writeResults.any((saved) => !saved)) {
       throw StateError('設定の一部を永続化できませんでした。');

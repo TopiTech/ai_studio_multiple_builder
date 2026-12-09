@@ -22,6 +22,7 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
   bool _isLoading = false;
   bool _isMutating = false;
   String? _error;
+  int _loadSeq = 0;
 
   @override
   void initState() {
@@ -31,24 +32,42 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
     }
   }
 
+  @override
+  void didUpdateWidget(covariant LibraryStorageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _loadSeq++;
+      _stats = null;
+      _error = null;
+      _isLoading = false;
+      if (widget.autoLoad) {
+        safeUnawaited(_refreshStats());
+      }
+    }
+  }
+
   Future<void> _refreshStats() async {
     if (_isLoading) return;
+    final seq = ++_loadSeq;
+    final controller = widget.controller;
     setState(() {
       _isLoading = true;
       _error = null;
     });
     try {
-      final stats = await widget.controller.getLibraryStorageStats();
-      if (mounted) {
+      final stats = await controller.getLibraryStorageStats();
+      if (mounted && seq == _loadSeq) {
         setState(() => _stats = stats);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && seq == _loadSeq) {
         setState(() => _error = '集計エラー: $e');
       }
     } finally {
-      if (mounted) {
+      if (mounted && seq == _loadSeq) {
         setState(() => _isLoading = false);
+      } else if (seq == _loadSeq) {
+        _isLoading = false;
       }
     }
   }

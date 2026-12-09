@@ -950,10 +950,12 @@ class HeadlessBatchController extends ChangeNotifier {
                   webAdapter.installObserverOnPane(i, forceConfigUpdate: true),
             ]);
           } catch (_) {}
-          _safeNotifyListeners();
-          try {
-            await refreshLibrary();
-          } catch (_) {}
+          if (!_isDisposed && currentRunSeq == _runSeq) {
+            _safeNotifyListeners();
+            try {
+              await refreshLibrary();
+            } catch (_) {}
+          }
         }
       }
     }

@@ -41,13 +41,15 @@ class PromptTemplate {
   }
 
   factory PromptTemplate.fromMap(Map<String, Object?> map) {
-    final rawUpdated = map['updated_at'] as int? ?? 0;
+    final rawUpdated = map['updated_at'];
     return PromptTemplate(
       id: map['id'] as String? ?? '',
       title: map['title'] as String? ?? '',
       content: map['content'] as String? ?? '',
       category: map['category'] as String? ?? '',
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(rawUpdated),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(
+        rawUpdated is num ? rawUpdated.toInt() : 0,
+      ),
     );
   }
 }
@@ -73,11 +75,13 @@ class PromptHistoryEntry {
   }
 
   factory PromptHistoryEntry.fromMap(Map<String, Object?> map) {
-    final rawUsed = map['used_at'] as int? ?? 0;
+    final rawUsed = map['used_at'];
     return PromptHistoryEntry(
       id: map['id'] as String? ?? '',
       prompt: map['prompt'] as String? ?? '',
-      usedAt: DateTime.fromMillisecondsSinceEpoch(rawUsed),
+      usedAt: DateTime.fromMillisecondsSinceEpoch(
+        rawUsed is num ? rawUsed.toInt() : 0,
+      ),
     );
   }
 }

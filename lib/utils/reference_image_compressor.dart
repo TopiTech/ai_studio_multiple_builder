@@ -29,7 +29,7 @@ class ReferenceImageCompressor {
     int maxDimension = defaultMaxDimension,
     int jpegQuality = defaultJpegQuality,
   }) async {
-    if (bytes.isEmpty) {
+    if (bytes.isEmpty || maxDimension < 1) {
       return CompressedReferencePayload(
         bytes: bytes,
         mimeType: mimeType,
@@ -55,91 +55,110 @@ class ReferenceImageCompressor {
     return _compressInIsolate(args);
   }
 
+  static bool _hasEffectiveTransparency(img.Image image) {
+    if (!image.hasAlpha) return false;
+    final maxAlpha = image.maxChannelValue;
+    for (final pixel in image) {
+      if (pixel.a < maxAlpha) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static CompressedReferencePayload _compressInIsolate(_CompressArgs args) {
-    final decoded = img.decodeImage(args.bytes);
-    if (decoded == null) {
-      return CompressedReferencePayload(
-        bytes: args.bytes,
-        mimeType: args.mimeType,
-        wasModified: false,
-      );
-    }
-
-    var current = img.bakeOrientation(decoded);
-    final longestSide = current.width > current.height
-        ? current.width
-        : current.height;
-    final needsResize = longestSide > args.maxDimension;
-    final needsSizeReduction = args.bytes.length > _recompressThresholdBytes;
-
-    if (!needsResize && !needsSizeReduction) {
-      return CompressedReferencePayload(
-        bytes: args.bytes,
-        mimeType: args.mimeType,
-        wasModified: false,
-      );
-    }
-
-    if (needsResize) {
-      if (current.width >= current.height) {
-        current = img.copyResize(
-          current,
-          width: args.maxDimension,
-          interpolation: img.Interpolation.average,
-        );
-      } else {
-        current = img.copyResize(
-          current,
-          height: args.maxDimension,
-          interpolation: img.Interpolation.average,
-        );
-      }
-    }
-
-    final hasAlpha = current.hasAlpha;
-    if (!hasAlpha) {
-      final jpgBytes = Uint8List.fromList(
-        img.encodeJpg(current, quality: args.jpegQuality.clamp(40, 100)),
-      );
-      if (jpgBytes.length < args.bytes.length) {
+    try {
+      final decoded = img.decodeImage(args.bytes);
+      if (decoded == null) {
         return CompressedReferencePayload(
-          bytes: jpgBytes,
-          mimeType: 'image/jpeg',
-          wasModified: true,
+          bytes: args.bytes,
+          mimeType: args.mimeType,
+          wasModified: false,
         );
       }
+
+      var current = img.bakeOrientation(decoded);
+      final longestSide = current.width > current.height
+          ? current.width
+          : current.height;
+      final needsResize = longestSide > args.maxDimension;
+      final needsSizeReduction = args.bytes.length > _recompressThresholdBytes;
+
+      if (!needsResize && !needsSizeReduction) {
+        return CompressedReferencePayload(
+          bytes: args.bytes,
+          mimeType: args.mimeType,
+          wasModified: false,
+        );
+      }
+
       if (needsResize) {
-        // Avoid bloating flat/synthetic PNGs into huge JPEGs when resizing.
+        if (current.width >= current.height) {
+          current = img.copyResize(
+            current,
+            width: args.maxDimension,
+            interpolation: img.Interpolation.average,
+          );
+        } else {
+          current = img.copyResize(
+            current,
+            height: args.maxDimension,
+            interpolation: img.Interpolation.average,
+          );
+        }
+      }
+
+      final hasAlpha = _hasEffectiveTransparency(current);
+      if (!hasAlpha) {
+        final jpgBytes = Uint8List.fromList(
+          img.encodeJpg(current, quality: args.jpegQuality.clamp(40, 100)),
+        );
+        if (jpgBytes.length < args.bytes.length) {
+          return CompressedReferencePayload(
+            bytes: jpgBytes,
+            mimeType: 'image/jpeg',
+            wasModified: true,
+          );
+        }
+        if (needsResize) {
+          // Avoid bloating flat/synthetic PNGs into huge JPEGs when resizing.
+          final pngBytes = Uint8List.fromList(img.encodePng(current, level: 6));
+          if (pngBytes.length <= jpgBytes.length) {
+            return CompressedReferencePayload(
+              bytes: pngBytes,
+              mimeType: 'image/png',
+              wasModified: true,
+            );
+          }
+          return CompressedReferencePayload(
+            bytes: jpgBytes,
+            mimeType: 'image/jpeg',
+            wasModified: true,
+          );
+        }
+      } else if (needsResize) {
         final pngBytes = Uint8List.fromList(img.encodePng(current, level: 6));
-        if (pngBytes.length <= jpgBytes.length) {
+        if (pngBytes.length < args.bytes.length) {
           return CompressedReferencePayload(
             bytes: pngBytes,
             mimeType: 'image/png',
             wasModified: true,
           );
         }
-        return CompressedReferencePayload(
-          bytes: jpgBytes,
-          mimeType: 'image/jpeg',
-          wasModified: true,
-        );
       }
-    } else if (needsResize) {
-      final pngBytes = Uint8List.fromList(img.encodePng(current, level: 6));
-      if (pngBytes.length < args.bytes.length) {
-        return CompressedReferencePayload(
-          bytes: pngBytes,
-          mimeType: 'image/png',
-          wasModified: true,
-        );
-      }
-    }
 
-    return CompressedReferencePayload(
-      bytes: args.bytes,
-      mimeType: args.mimeType,
-      wasModified: false,
-    );
+      return CompressedReferencePayload(
+        bytes: args.bytes,
+        mimeType: args.mimeType,
+        wasModified: false,
+      );
+    } catch (_) {
+      return CompressedReferencePayload(
+        bytes: args.bytes,
+        mimeType: args.mimeType,
+        wasModified: false,
+      );
+    }
   }
 }
 

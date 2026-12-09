@@ -135,6 +135,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             !HardwareKeyboard.instance.isShiftPressed &&
             !HardwareKeyboard.instance.isMetaPressed &&
             event.logicalKey == LogicalKeyboardKey.keyV &&
+            (ModalRoute.of(context)?.isCurrent ?? true) &&
             FocusManager.instance.primaryFocus?.debugLabel !=
                 'master_prompt_input') {
           safeUnawaited(
@@ -463,8 +464,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             final accountMode = ctrl.settings.webViewAccountMode;
             final isMultiAccount = accountMode.isMultiAccount;
             final accountCount = accountMode.maxAccountCount;
-            final isBusy =
-                ctrl.isBroadcasting || ctrl.isHeadlessAutoBatchRunning;
+            final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
 
             void runSheetAction(
               Future<void> Function() action, {

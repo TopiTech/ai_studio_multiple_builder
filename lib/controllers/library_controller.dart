@@ -547,6 +547,9 @@ class LibraryController extends ChangeNotifier {
                 .toList();
             if (kept.isEmpty) {
               _sessionsById.remove(session.id);
+              if (_latestSession?.id == session.id) {
+                _latestSession = null;
+              }
             } else {
               _replaceSessionInMemoryLists(session.copyWith(images: kept));
             }

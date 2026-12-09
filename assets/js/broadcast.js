@@ -2,7 +2,7 @@ async function aiStudioBroadcast(payload) {
   const sel = payload.selectors;
 
   function isVisible(el) {
-    if (!el) return false;
+    if (!el || !el.isConnected) return false;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
       return false;
@@ -621,6 +621,9 @@ async function aiStudioBroadcast(payload) {
           report.rateLimited = true;
           report.rateLimitText = postRateLimit;
         }
+      }
+      if (!report.submitted) {
+        window.__aiStudioMultiLastSubmitAt = null;
       }
     }
   } catch (e) {

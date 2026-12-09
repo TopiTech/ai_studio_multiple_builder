@@ -104,5 +104,28 @@ void main() {
         contains('Chrome/${UserAgentPreset.chromeSpoofVersion}'),
       );
     });
+
+    test('save trims whitespace-only geminiApiKey and handles non-finite apiTemperature safely', () async {
+      final secure = InMemorySecureStorage({'gemini_api_key': 'AIzaExisting'});
+      final service = SettingsService(secureStorage: secure);
+
+      await service.save(
+        const AppSettings(
+          geminiApiKey: '   ',
+          apiTemperature: double.nan,
+        ),
+      );
+      expect(secure.values.containsKey('gemini_api_key'), isFalse);
+
+      await service.save(
+        const AppSettings(
+          geminiApiKey: '  AIzaTrimmed  ',
+          apiTemperature: double.infinity,
+        ),
+      );
+      expect(secure.values['gemini_api_key'], 'AIzaTrimmed');
+      final loaded = await service.load();
+      expect(loaded.apiTemperature, isNull);
+    });
   });
 }

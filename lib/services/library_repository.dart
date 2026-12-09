@@ -97,6 +97,7 @@ class LibraryRepository {
   @visibleForTesting
   final DatabaseFactory? databaseFactoryOverride;
   final _uuid = const Uuid();
+  final Set<String> _inFlightSavePaths = {};
   Database? _db;
   Future<Database>? _openingDb;
   int _openEpoch = 0;
@@ -298,7 +299,7 @@ class LibraryRepository {
     );
   }
 
-  static final RegExp _invalidSessionIdChars = RegExp(r'[\x00-\x1F\x7F:]');
+  static final RegExp _invalidSessionIdChars = RegExp(r'[\x00-\x1F\x7F:<>\"|?*]');
 
   Directory _resolveSessionDir(Directory rootDir, String sessionId) {
     final trimmed = sessionId.trim();
@@ -309,7 +310,8 @@ class LibraryRepository {
         _invalidSessionIdChars.hasMatch(trimmed) ||
         trimmed == '.' ||
         trimmed == '..' ||
-        trimmed.endsWith('.')) {
+        trimmed.endsWith('.') ||
+        trimmed.endsWith(' ')) {
       throw ArgumentError.value(sessionId, 'sessionId', 'Invalid session id');
     }
     final rootCanonical = p.normalize(rootDir.absolute.path);
@@ -419,6 +421,8 @@ class LibraryRepository {
     );
 
     bool dirExistedBefore = false;
+    final canonicalPath = _canonicalPathKey(filePath);
+    _inFlightSavePaths.add(canonicalPath);
     try {
       dirExistedBefore = await sessionDir.exists();
       await sessionDir.create(recursive: true);
@@ -449,6 +453,8 @@ class LibraryRepository {
         }
       } catch (_) {}
       rethrow;
+    } finally {
+      _inFlightSavePaths.remove(canonicalPath);
     }
     return record;
   }
@@ -873,8 +879,10 @@ class LibraryRepository {
           final key = _canonicalPathKey(entity.path);
           final status = dbPathStatus[key];
           if (status == null) {
-            orphanFileCount++;
-            orphanBytes += size;
+            if (!_inFlightSavePaths.contains(key)) {
+              orphanFileCount++;
+              orphanBytes += size;
+            }
           } else if (status == ReviewStatus.rejected.name) {
             rejectedBytes += size;
           }
@@ -918,48 +926,54 @@ class LibraryRepository {
     final rootDir = await _getImagesRootDir();
     final rootCanonical = p.normalize(rootDir.absolute.path);
 
-    final rejectedRows = await db.query(
-      'images',
-      columns: ['id', 'session_id', 'file_path'],
-      where: 'status = ?',
-      whereArgs: [ReviewStatus.rejected.name],
-    );
-    if (rejectedRows.isEmpty) {
-      return (
-        deletedImages: 0,
-        deletedSessions: 0,
-        freedBytes: 0,
-        deletedSessionIds: const <String>[],
-      );
-    }
-
-    final affectedSessionIds = <String>{};
-    var freedBytes = 0;
-    for (final row in rejectedRows) {
-      final sessionId = row['session_id'] as String?;
-      if (sessionId != null && sessionId.isNotEmpty) {
-        affectedSessionIds.add(sessionId);
-      }
-      final filePath = row['file_path'] as String?;
-      if (filePath == null || filePath.isEmpty) continue;
-      final candidate = p.normalize(File(filePath).absolute.path);
-      if (!p.isWithin(rootCanonical, candidate)) continue;
-      final file = File(candidate);
-      try {
-        if (await file.exists()) {
-          freedBytes += await file.length();
-          await file.delete();
-        }
-      } catch (_) {}
-    }
-
-    final deletedSessionIds = <String>[];
-    final deletedImages = await db.transaction((txn) async {
-      final removedCount = await txn.delete(
+    final txnResult = await db.transaction((txn) async {
+      final rejectedRows = await txn.query(
         'images',
+        columns: ['id', 'session_id', 'file_path'],
         where: 'status = ?',
         whereArgs: [ReviewStatus.rejected.name],
       );
+      if (rejectedRows.isEmpty) {
+        return (
+          deletedImages: 0,
+          deletedSessionIds: const <String>[],
+          candidateFilePaths: const <String>[],
+          affectedSessionIds: const <String>{},
+        );
+      }
+
+      final idsToDelete = <String>[];
+      final affectedSessionIds = <String>{};
+      final candidateFilePaths = <String>[];
+      for (final row in rejectedRows) {
+        final id = row['id'] as String?;
+        if (id != null && id.isNotEmpty) {
+          idsToDelete.add(id);
+        }
+        final sessionId = row['session_id'] as String?;
+        if (sessionId != null && sessionId.isNotEmpty) {
+          affectedSessionIds.add(sessionId);
+        }
+        final filePath = row['file_path'] as String?;
+        if (filePath != null && filePath.isNotEmpty) {
+          candidateFilePaths.add(filePath);
+        }
+      }
+
+      var removedCount = 0;
+      const chunkSize = 500;
+      for (var start = 0; start < idsToDelete.length; start += chunkSize) {
+        final end = (start + chunkSize).clamp(0, idsToDelete.length);
+        final chunk = idsToDelete.sublist(start, end);
+        final placeholders = List.filled(chunk.length, '?').join(', ');
+        removedCount += await txn.delete(
+          'images',
+          where: 'id IN ($placeholders)',
+          whereArgs: chunk,
+        );
+      }
+
+      final deletedSessionIds = <String>[];
       for (final sessionId in affectedSessionIds) {
         if (protectedSessionIds.contains(sessionId)) continue;
         final remaining = await txn.query(
@@ -980,10 +994,38 @@ class LibraryRepository {
           }
         }
       }
-      return removedCount;
+
+      return (
+        deletedImages: removedCount,
+        deletedSessionIds: deletedSessionIds,
+        candidateFilePaths: candidateFilePaths,
+        affectedSessionIds: affectedSessionIds,
+      );
     });
 
-    for (final sessionId in affectedSessionIds) {
+    if (txnResult.deletedImages == 0 && txnResult.candidateFilePaths.isEmpty) {
+      return (
+        deletedImages: 0,
+        deletedSessions: 0,
+        freedBytes: 0,
+        deletedSessionIds: const <String>[],
+      );
+    }
+
+    var freedBytes = 0;
+    for (final filePath in txnResult.candidateFilePaths) {
+      final candidate = p.normalize(File(filePath).absolute.path);
+      if (!p.isWithin(rootCanonical, candidate)) continue;
+      final file = File(candidate);
+      try {
+        if (await file.exists()) {
+          freedBytes += await file.length();
+          await file.delete();
+        }
+      } catch (_) {}
+    }
+
+    for (final sessionId in txnResult.affectedSessionIds) {
       if (protectedSessionIds.contains(sessionId)) continue;
       try {
         final dir = _resolveSessionDir(rootDir, sessionId);
@@ -994,10 +1036,10 @@ class LibraryRepository {
     }
 
     return (
-      deletedImages: deletedImages,
-      deletedSessions: deletedSessionIds.length,
+      deletedImages: txnResult.deletedImages,
+      deletedSessions: txnResult.deletedSessionIds.length,
       freedBytes: freedBytes,
-      deletedSessionIds: deletedSessionIds,
+      deletedSessionIds: txnResult.deletedSessionIds,
     );
   }
 
@@ -1028,6 +1070,14 @@ class LibraryRepository {
     )) {
       if (entity is File) {
         final key = _canonicalPathKey(entity.path);
+        if (_inFlightSavePaths.contains(key)) {
+          continue;
+        }
+        final relParts = p.split(p.relative(entity.path, from: rootDir.path));
+        if (relParts.length >= 2 &&
+            protectedSessionIds.contains(relParts.first)) {
+          continue;
+        }
         if (!validPaths.contains(key)) {
           try {
             final size = await entity.length();
@@ -1342,6 +1392,7 @@ class LibraryRepository {
   Future<List<PromptHistoryEntry>> listPromptHistory({
     int limit = defaultMaxPromptHistory,
   }) async {
+    if (limit <= 0) return const [];
     final db = await _getDb();
     final rows = await db.query(
       'prompt_history',
@@ -1370,12 +1421,14 @@ class LibraryRepository {
   }) async {
     if (imageCount <= 0) return;
     final db = await _getDb();
+    final safeUsd =
+        (!estimatedUsd.isFinite || estimatedUsd < 0) ? 0.0 : estimatedUsd;
     final entry = ApiCostLogEntry(
       id: _uuid.v4(),
       modelId: modelId.trim(),
       resolution: resolution.trim().isEmpty ? '1K' : resolution.trim(),
       imageCount: imageCount,
-      estimatedUsd: estimatedUsd < 0 ? 0.0 : estimatedUsd,
+      estimatedUsd: safeUsd,
       createdAt: createdAt ?? DateTime.now(),
     );
     await db.insert('api_cost_logs', entry.toMap());
@@ -1389,35 +1442,26 @@ class LibraryRepository {
     final monthStartMs = DateTime(ref.year, ref.month, 1)
         .millisecondsSinceEpoch;
 
-    Future<({double usd, int images})> querySince(int? sinceMs) async {
-      final rows = await db.rawQuery(
-        sinceMs == null
-            ? 'SELECT COALESCE(SUM(estimated_usd), 0.0) AS usd, '
-                  'COALESCE(SUM(image_count), 0) AS imgs '
-                  'FROM api_cost_logs'
-            : 'SELECT COALESCE(SUM(estimated_usd), 0.0) AS usd, '
-                  'COALESCE(SUM(image_count), 0) AS imgs '
-                  'FROM api_cost_logs WHERE created_at >= ?',
-        sinceMs == null ? null : [sinceMs],
-      );
-      if (rows.isEmpty) return (usd: 0.0, images: 0);
-      final row = rows.first;
-      return (
-        usd: (row['usd'] as num?)?.toDouble() ?? 0.0,
-        images: (row['imgs'] as num?)?.toInt() ?? 0,
-      );
-    }
-
-    final today = await querySince(todayStartMs);
-    final month = await querySince(monthStartMs);
-    final total = await querySince(null);
+    final rows = await db.rawQuery(
+      'SELECT '
+      'COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_usd ELSE 0.0 END), 0.0) AS today_usd, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? THEN image_count ELSE 0 END), 0) AS today_imgs, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_usd ELSE 0.0 END), 0.0) AS month_usd, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? THEN image_count ELSE 0 END), 0) AS month_imgs, '
+      'COALESCE(SUM(estimated_usd), 0.0) AS total_usd, '
+      'COALESCE(SUM(image_count), 0) AS total_imgs '
+      'FROM api_cost_logs',
+      [todayStartMs, todayStartMs, monthStartMs, monthStartMs],
+    );
+    if (rows.isEmpty) return ApiCostSummary.empty;
+    final row = rows.first;
     return ApiCostSummary(
-      todayUsd: today.usd,
-      todayImages: today.images,
-      monthUsd: month.usd,
-      monthImages: month.images,
-      totalUsd: total.usd,
-      totalImages: total.images,
+      todayUsd: (row['today_usd'] as num?)?.toDouble() ?? 0.0,
+      todayImages: (row['today_imgs'] as num?)?.toInt() ?? 0,
+      monthUsd: (row['month_usd'] as num?)?.toDouble() ?? 0.0,
+      monthImages: (row['month_imgs'] as num?)?.toInt() ?? 0,
+      totalUsd: (row['total_usd'] as num?)?.toDouble() ?? 0.0,
+      totalImages: (row['total_imgs'] as num?)?.toInt() ?? 0,
     );
   }
 

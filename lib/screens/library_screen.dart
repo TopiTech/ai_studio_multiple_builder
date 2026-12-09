@@ -218,6 +218,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
     required bool pickedOnly,
   }) async {
     if (_isBulkExporting) return;
+    setState(() => _isBulkExporting = true);
+    try {
+      await _performBulkExport(targetSessions, pickedOnly: pickedOnly);
+    } finally {
+      if (mounted) {
+        setState(() => _isBulkExporting = false);
+      } else {
+        _isBulkExporting = false;
+      }
+    }
+  }
+
+  Future<void> _performBulkExport(
+    List<GenerationSession> targetSessions, {
+    required bool pickedOnly,
+  }) async {
     final eligibleImageCount = targetSessions.fold<int>(
       0,
       (sum, s) => sum + (pickedOnly ? s.pickedCount : s.images.length),
@@ -235,7 +251,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
       return;
     }
 
-    setState(() => _isBulkExporting = true);
     try {
       final dirUri = await _pickTargetDirectory(
         pickedOnly ? '一括書き出し（採用画像）の出力先を選択' : '一括書き出し（全画像）の出力先を選択',
@@ -283,27 +298,31 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(SnackBar(content: Text('一括書き出しに失敗しました: $e')));
+    }
+  }
+
+  Future<void> _exportFilteredResults({required bool pickedOnly}) async {
+    if (_isBulkExporting) return;
+    setState(() => _isBulkExporting = true);
+    try {
+      final List<GenerationSession> allFiltered;
+      try {
+        allFiltered = await widget.controller.listAllFilteredLibrarySessions();
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(SnackBar(content: Text('対象セッションの取得に失敗しました: $e')));
+        return;
+      }
+      if (!mounted) return;
+      await _performBulkExport(allFiltered, pickedOnly: pickedOnly);
     } finally {
       if (mounted) {
         setState(() => _isBulkExporting = false);
       } else {
         _isBulkExporting = false;
       }
-    }
-  }
-
-  Future<void> _exportFilteredResults({required bool pickedOnly}) async {
-    if (_isBulkExporting) return;
-    try {
-      final allFiltered =
-          await widget.controller.listAllFilteredLibrarySessions();
-      if (!mounted) return;
-      await _exportSessionsList(allFiltered, pickedOnly: pickedOnly);
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text('対象セッションの取得に失敗しました: $e')));
     }
   }
 
@@ -473,7 +492,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             ),
                           ),
                           TextButton(
-                            onPressed: sessions.isEmpty
+                            onPressed: (_isBulkExporting || sessions.isEmpty)
                                 ? null
                                 : () => setState(() {
                                     for (final s in sessions) {
@@ -483,7 +502,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             child: const Text('すべて選択'),
                           ),
                           TextButton(
-                            onPressed: _selectedSessionIds.isEmpty
+                            onPressed:
+                                (_isBulkExporting || _selectedSessionIds.isEmpty)
                                 ? null
                                 : () => setState(_selectedSessionIds.clear),
                             child: const Text('選択解除'),

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
 import '../models/app_settings.dart';
+import 'ui_helpers.dart';
 
 Future<void> showPaneOverrideDialog(
   BuildContext context, {
@@ -21,13 +22,20 @@ Future<void> showPaneOverrideDialog(
     context: context,
     builder: (dialogContext) {
       return StatefulBuilder(
-        builder: (context, setDialogState) {
+        builder: (builderContext, setDialogState) {
           final effectiveModelId = selectedModel ?? baseModelPreset.id;
           final effectivePreset =
               GeminiImageModelPreset.findByModelId(effectiveModelId) ??
               baseModelPreset;
+          final hasCustomSelectedModel =
+              selectedModel != null &&
+              selectedModel!.isNotEmpty &&
+              GeminiImageModelPreset.findByModelId(selectedModel!) == null;
           final availableResolutions = effectivePreset.supportedResolutions;
           final availableThinking = effectivePreset.supportedThinkingLevels;
+          final thinkingLocked =
+              !effectivePreset.supportsThinking ||
+              availableThinking.length <= 1;
           final safeRes =
               (selectedRes != null &&
                   availableResolutions.contains(selectedRes))
@@ -50,7 +58,7 @@ Future<void> showPaneOverrideDialog(
                     controller.mode == WorkspaceMode.api
                         ? 'API 並列生成時に、この画面だけ別のモデル・解像度・思考強度を指定できます。'
                         : 'WebView 画像生成モードで、この画面だけ別の設定（モデルURL / Run Settings）を適用します。',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    style: Theme.of(builderContext).textTheme.bodySmall,
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String?>(
@@ -74,6 +82,14 @@ Future<void> showPaneOverrideDialog(
                           value: preset.id,
                           child: Text(
                             preset.displayName,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      if (hasCustomSelectedModel)
+                        DropdownMenuItem<String?>(
+                          value: selectedModel,
+                          child: Text(
+                            '$selectedModel (カスタム)',
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -134,7 +150,7 @@ Future<void> showPaneOverrideDialog(
                     decoration: InputDecoration(
                       labelText: '思考強度 (Thinking)',
                       border: const OutlineInputBorder(),
-                      helperText: availableThinking.length <= 1
+                      helperText: thinkingLocked
                           ? 'このモデルの思考強度は固定です'
                           : null,
                     ),
@@ -151,7 +167,7 @@ Future<void> showPaneOverrideDialog(
                           child: Text(level.label),
                         ),
                     ],
-                    onChanged: availableThinking.length <= 1
+                    onChanged: thinkingLocked
                         ? null
                         : (value) => setDialogState(() => selectedThink = value),
                   ),
@@ -160,9 +176,18 @@ Future<void> showPaneOverrideDialog(
             ),
             actions: [
               TextButton(
-                onPressed: () async {
+                onPressed: () {
                   Navigator.of(dialogContext).pop();
-                  await controller.setPaneGenerationOverride(paneIndex, null);
+                  safeUnawaited(
+                    runGuardedUiAction(
+                      context,
+                      () => controller.setPaneGenerationOverride(
+                        paneIndex,
+                        null,
+                      ),
+                      errorPrefix: 'ペイン個別設定の更新に失敗しました',
+                    ),
+                  );
                 },
                 child: const Text('共通に戻す'),
               ),
@@ -171,14 +196,20 @@ Future<void> showPaneOverrideDialog(
                 child: const Text('キャンセル'),
               ),
               FilledButton(
-                onPressed: () async {
+                onPressed: () {
                   Navigator.of(dialogContext).pop();
-                  await controller.setPaneGenerationOverride(
-                    paneIndex,
-                    PaneGenerationOverride(
-                      modelId: selectedModel,
-                      imageResolution: safeRes,
-                      thinkingLevel: safeThink,
+                  safeUnawaited(
+                    runGuardedUiAction(
+                      context,
+                      () => controller.setPaneGenerationOverride(
+                        paneIndex,
+                        PaneGenerationOverride(
+                          modelId: selectedModel,
+                          imageResolution: safeRes,
+                          thinkingLevel: safeThink,
+                        ),
+                      ),
+                      errorPrefix: 'ペイン個別設定の更新に失敗しました',
                     ),
                   );
                 },

@@ -66,6 +66,36 @@ void main() {
       expect(statusCheck, contains('aiStudioCheckPaneStatus'));
     });
 
+    test('JS bridge assets enforce visibility, disabled, mime, and post-submit reset guards', () async {
+      AiStudioJsBridge.clearAssetCacheForTesting();
+      await AiStudioJsBridge.preloadAssets();
+
+      final broadcast = AiStudioJsBridge.buildBroadcastFunctionBody(
+        prompt: 'guard check',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: true,
+      );
+      expect(broadcast, contains('if (!el || !el.isConnected) return false;'));
+      expect(broadcast, contains('if (!report.submitted) {\n        window.__aiStudioMultiLastSubmitAt = null;\n      }'));
+
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+      );
+      expect(observer, contains('blob.size === 0 || blob.size > 50 * 1024 * 1024'));
+      expect(observer, contains('prunePendingLoads()'));
+
+      final runSettings = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
+        selectors: SelectorConfig.defaults,
+        resolution: '2K',
+      );
+      expect(
+        runSettings,
+        contains("if (tag === 'MAT-BUTTON-TOGGLE-GROUP' || role === 'radiogroup') {\n      if (isControlDisabled(ctrl)) return { status: 'disabled' };"),
+      );
+    });
+
     test('LibraryController, HeadlessBatchController, and WebViewCoordinator fire isolated notifications', () async {
       final controller = WorkspaceController(
         settingsService: SettingsService(),

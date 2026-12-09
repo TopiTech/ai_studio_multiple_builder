@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -118,7 +117,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     final seq = ++_loadSeq;
     if (widget.controller.findSessionById(widget.sessionId) == null) {
       _isLoadingSession = true;
-      unawaited(_loadSessionAsync(seq));
+      safeUnawaited(_loadSessionAsync(seq));
     } else {
       _isLoadingSession = false;
     }
@@ -318,11 +317,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     GeneratedImageRecord record, {
     String? promptText,
   }) async {
+    final resolvedPrompt =
+        promptText ?? widget.controller.findSessionById(widget.sessionId)?.prompt;
     final usesShare = widget.controller.imagePlatformActions.usesShareSheet;
     await runGuardedUiAction(context, () async {
       await widget.controller.copyOrShareGeneratedImage(
         record,
-        promptText: promptText,
+        promptText: resolvedPrompt,
       );
       if (!usesShare && mounted) {
         ScaffoldMessenger.maybeOf(

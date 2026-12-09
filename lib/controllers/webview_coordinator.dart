@@ -757,16 +757,16 @@ class WebViewCoordinator extends ChangeNotifier {
     if (isConfiguredAiStudioDestination(effectiveUrl) &&
         _paneWasOnLoginPage[paneIndex]) {
       _paneWasOnLoginPage[paneIndex] = false;
-      if (_needsImageModelRedirectAfterLogin(effectiveUrl)) {
-        unawaited(_navigatePaneToActiveUrl(paneIndex));
+      if (_needsImageModelRedirectAfterLogin(paneIndex, effectiveUrl)) {
+        safeUnawaited(_navigatePaneToActiveUrl(paneIndex));
       }
-      unawaited(_syncSiblingLoginPanes(sourcePaneIndex: paneIndex));
+      safeUnawaited(_syncSiblingLoginPanes(sourcePaneIndex: paneIndex));
     }
   }
 
-  bool _needsImageModelRedirectAfterLogin(String url) {
+  bool _needsImageModelRedirectAfterLogin(int paneIndex, String url) {
     if (_webViewContentMode() != WebViewContentMode.image) return false;
-    final targetUri = Uri.tryParse(_activeAiStudioUrl());
+    final targetUri = Uri.tryParse(targetUrlForPane(paneIndex));
     final currentUri = Uri.tryParse(url);
     if (targetUri == null || currentUri == null) return false;
     final desiredModel = targetUri.queryParameters['model'];
@@ -869,9 +869,10 @@ class WebViewCoordinator extends ChangeNotifier {
       );
       return;
     }
+    final targetPane = targetPanes.first;
     final loginUrl =
-        'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(_activeAiStudioUrl())}';
-    await openUrlInPane(targetPanes.first, loginUrl);
+        'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(targetUrlForPane(targetPane))}';
+    await openUrlInPane(targetPane, loginUrl);
     if (_isDisposed) return;
     if (_isBroadcasting() || _headlessBatch.isRunning) {
       return;
@@ -1830,13 +1831,7 @@ class WebViewCoordinator extends ChangeNotifier {
         ),
     };
 
-    final sharedBroadcastFunctionBody = AiStudioJsBridge.buildBroadcastFunctionBody(
-      prompt: prompt,
-      referenceFiles: refPayloads,
-      selectors: current.selectorConfig,
-      autoSubmit: autoSubmit,
-      extraSubmitDelayMs: 0,
-    );
+    String? sharedBroadcastFunctionBody;
 
     for (final paneIndex in activeTargets) {
       final delayMs = staggerDelays[paneIndex] ?? 0;
@@ -1892,7 +1887,14 @@ class WebViewCoordinator extends ChangeNotifier {
           }
           final panePrompt = perPanePrompts?[paneIndex] ?? prompt;
           final bodyForPane = panePrompt == prompt
-              ? sharedBroadcastFunctionBody
+              ? (sharedBroadcastFunctionBody ??=
+                  AiStudioJsBridge.buildBroadcastFunctionBody(
+                    prompt: prompt,
+                    referenceFiles: refPayloads,
+                    selectors: current.selectorConfig,
+                    autoSubmit: autoSubmit,
+                    extraSubmitDelayMs: 0,
+                  ))
               : AiStudioJsBridge.buildBroadcastFunctionBody(
                   prompt: panePrompt,
                   referenceFiles: refPayloads,

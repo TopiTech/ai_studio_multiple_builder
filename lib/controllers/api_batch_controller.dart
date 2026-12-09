@@ -53,6 +53,7 @@ class ApiBatchController extends ChangeNotifier {
   }
 
   void setTargetCount(int count) {
+    if (_isRunning) return;
     final normalized = count.clamp(minTargetCount, maxTargetCount);
     if (_targetCount == normalized) return;
     _targetCount = normalized;
@@ -60,6 +61,7 @@ class ApiBatchController extends ChangeNotifier {
   }
 
   void setMaxCostUsd(double? limitUsd) {
+    if (_isRunning) return;
     final normalized = (limitUsd != null && limitUsd > 0 && limitUsd.isFinite)
         ? limitUsd
         : null;
@@ -135,28 +137,24 @@ class ApiBatchController extends ChangeNotifier {
         final budget = _maxCostUsd;
         if (budget != null) {
           final nextRoundCost = estimateRoundCostUsd(roundTargets);
-          if (_spentUsd + nextRoundCost > budget + 1e-9) {
-            if (_generatedCount == 0 && nextRoundCost > budget) {
-              final fitted = <int>[];
-              var runningCost = 0.0;
-              for (final pane in roundTargets) {
-                final oneCost = estimateRoundCostUsd([pane]);
-                if (runningCost + oneCost <= budget + 1e-9) {
-                  fitted.add(pane);
-                  runningCost += oneCost;
-                }
+          final remainingBudget = budget - _spentUsd;
+          if (nextRoundCost > remainingBudget + 1e-9) {
+            final fitted = <int>[];
+            var runningCost = 0.0;
+            for (final pane in roundTargets) {
+              final oneCost = estimateRoundCostUsd([pane]);
+              if (runningCost + oneCost <= remainingBudget + 1e-9) {
+                fitted.add(pane);
+                runningCost += oneCost;
               }
-              if (fitted.isEmpty) {
-                stopReason =
-                    '1回の推定コスト (\$$nextRoundCost) が上限 (\$${budget.toStringAsFixed(2)}) を超えているため開始できませんでした。';
-                break;
-              }
-              roundTargets = fitted;
-            } else {
-              stopReason =
-                  'コスト上限 (\$${budget.toStringAsFixed(2)}) に到達するため停止しました（確定累計 約 \$${_spentUsd.toStringAsFixed(3)}）。';
+            }
+            if (fitted.isEmpty) {
+              stopReason = _generatedCount == 0
+                  ? '1回の推定コスト (\$${nextRoundCost.toStringAsFixed(3)}) が上限 (\$${budget.toStringAsFixed(2)}) を超えているため開始できませんでした。'
+                  : 'コスト上限 (\$${budget.toStringAsFixed(2)}) に到達するため停止しました（確定累計 約 \$${_spentUsd.toStringAsFixed(3)}）。';
               break;
             }
+            roundTargets = fitted;
           }
         }
 
@@ -181,6 +179,10 @@ class ApiBatchController extends ChangeNotifier {
           stopReason = 'このラウンドで画像を生成できなかったため自動停止しました。';
           break;
         }
+      }
+    } catch (e) {
+      if (stopReason.isEmpty) {
+        stopReason = 'エラーが発生しました: $e';
       }
     } finally {
       _isRunning = false;

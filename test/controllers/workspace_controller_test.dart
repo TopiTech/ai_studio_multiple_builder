@@ -3446,5 +3446,153 @@ void main() {
       expect(apiController.paneStates[1].apiError, isNull);
       expect(apiController.paneStates[1].lastStatusMessage, 'セッション削除済み');
     });
+
+    test(
+      'Unit 4: purgeRejectedImages clears latestSession, mode/cancel guards, and restore cleans temp refs',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final tempDir = await Directory.systemTemp.createTemp('unit4_wc_');
+        addTearDown(() => deleteTempDirWithRetry(tempDir));
+        final repo = LibraryRepository(
+          databasePathOverride: p.join(tempDir.path, 'wc.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        addTearDown(repo.close);
+
+        final gate = Completer<void>();
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => MockClient((_) async {
+            await gate.future;
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(service.dispose);
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+          imagePlatformActions: ImagePlatformActions(
+            clipboardFilesReader: () async => const [],
+            clipboardImageReader: () async => valid1x1Png,
+          ),
+          tempDirectoryProvider: () => tempDir,
+        );
+        addTearDown(() async {
+          if (!gate.isCompleted) gate.complete();
+          controller.dispose();
+        });
+        await controller.initialize();
+        await controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'AIzaTestKey123'),
+        );
+
+        // 1) purgeRejectedLibraryImages clears latestSession when all its images are purged.
+        final s1 = await repo.createSession(
+          prompt: 'to purge',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-3',
+          aspectRatio: '1:1',
+        );
+        final savedImg = await repo.saveImageBytes(
+          sessionId: s1.id,
+          paneIndex: 0,
+          bytes: Uint8List.fromList(valid1x1Png),
+          mimeType: 'image/png',
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-3',
+          durationMs: 10,
+        );
+        await repo.updateImageReview(
+          imageId: savedImg.id,
+          status: ReviewStatus.rejected,
+        );
+        await controller.refreshLibrary();
+        expect(controller.latestSession?.id, s1.id);
+        await controller.purgeRejectedLibraryImages();
+        expect(controller.latestSession, isNull);
+
+        // 2) cancelSingleApiPane is ignored outside API mode or invalid pane indices.
+        controller.cancelSingleApiPane(-1);
+        controller.cancelSingleApiPane(99);
+        controller.cancelSingleApiPane(0);
+
+        // 3) restoreSessionToWorkspace cleans up stale clipboard temp refs and deduplicates paths.
+        final pasted = await controller.pasteReferenceImagesFromClipboard();
+        expect(pasted.addedCount, 1);
+        final tempFilePath = controller.referenceImages.single.filePath;
+        expect(File(tempFilePath).existsSync(), isTrue);
+
+        // Normalized path dedup in addReferenceImages (relative dot segment variation).
+        final refOnDisk = File(p.join(tempDir.path, 'disk_ref.png'));
+        await refOnDisk.writeAsBytes(valid1x1Png);
+        final dedupAdded = controller.addReferenceImages([
+          ReferenceImageItem(
+            filePath: refOnDisk.path,
+            fileName: 'd1.png',
+            mimeType: 'image/png',
+          ),
+          ReferenceImageItem(
+            filePath:
+                '${tempDir.path}${p.separator}.${p.separator}disk_ref.png',
+            fileName: 'd2.png',
+            mimeType: 'image/png',
+          ),
+        ]);
+        expect(dedupAdded, 1);
+
+        final emptySession = GenerationSession(
+          id: 'restore_clean_s',
+          prompt: 'restored prompt',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-3',
+          aspectRatio: '1:1',
+          createdAt: DateTime.now(),
+        );
+        await controller.restoreSessionToWorkspace(emptySession);
+        expect(File(tempFilePath).existsSync(), isFalse);
+
+        // 4) setMode blocks switching while single-pane API regeneration is in flight.
+        controller.setMode(WorkspaceMode.api);
+        final regenFuture = controller.regenerateSingleApiPane(
+          paneIndex: 0,
+          prompt: 'single pane lock',
+        );
+        for (var i = 0; i < 40 && !controller.hasActiveApiGeneration; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(controller.hasActiveApiGeneration, isTrue);
+        controller.setMode(WorkspaceMode.webview);
+        expect(controller.mode, WorkspaceMode.api);
+
+        gate.complete();
+        await regenFuture;
+        expect(controller.hasActiveApiGeneration, isFalse);
+      },
+    );
   });
 }

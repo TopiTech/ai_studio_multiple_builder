@@ -366,6 +366,7 @@ async function aiStudioApplyRunSettings(payload) {
 
     // 2. トグルグループ / ラジオグループ
     if (tag === 'MAT-BUTTON-TOGGLE-GROUP' || role === 'radiogroup') {
+      if (isControlDisabled(ctrl)) return { status: 'disabled' };
       const rawItems = Array.from(
         ctrl.querySelectorAll('mat-button-toggle, [role="radio"], button')
       ).filter((el) => isVisible(el));

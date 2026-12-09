@@ -198,7 +198,7 @@ function aiStudioInstallImageObserver(config) {
       const resp = await fetch(img.src, fetchOpts);
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const blob = await resp.blob();
-      if (blob.size > 50 * 1024 * 1024) {
+      if (blob.size === 0 || blob.size > 50 * 1024 * 1024) {
         return null;
       }
       const blobType = (blob.type || '').trim().toLowerCase();
@@ -214,9 +214,11 @@ function aiStudioInstallImageObserver(config) {
       const text = String(dataUrl || '');
       const idx = text.indexOf(',');
       if (idx === -1) return null;
+      const dataMimeMatch = text.substring(0, idx).match(/data:(image\/[^;]+)/i);
+      const resolvedMime = blob.type || (dataMimeMatch ? dataMimeMatch[1] : 'image/png');
       return {
         base64: text.substring(idx + 1),
-        mimeType: blob.type || 'image/png',
+        mimeType: resolvedMime,
         width: w,
         height: h
       };
@@ -512,7 +514,19 @@ function aiStudioInstallImageObserver(config) {
     return sent;
   }
 
+  function prunePendingLoads() {
+    const pendingLoads = window.__aiStudioMultiPendingLoadSet;
+    if (!pendingLoads) return null;
+    for (const img of Array.from(pendingLoads)) {
+      if (!img || !img.isConnected || img.complete) {
+        pendingLoads.delete(img);
+      }
+    }
+    return pendingLoads;
+  }
+
   async function scanAndReportInternal(forceAll) {
+    prunePendingLoads();
     const cfg = window.__aiStudioMultiConfig;
     if (!cfg || !Array.isArray(cfg.selectors)) return 0;
 
@@ -583,14 +597,7 @@ function aiStudioInstallImageObserver(config) {
   window.__aiStudioMultiManualScan = () => enqueueScan(true);
   window.__aiStudioMultiAutoScan = () => enqueueScan(false);
   window.__aiStudioMultiGetCaptureStatus = () => {
-    const pendingLoads = window.__aiStudioMultiPendingLoadSet;
-    if (pendingLoads) {
-      for (const img of Array.from(pendingLoads)) {
-        if (!img || !img.isConnected || img.complete) {
-          pendingLoads.delete(img);
-        }
-      }
-    }
+    const pendingLoads = prunePendingLoads();
     const cfg = window.__aiStudioMultiConfig || {};
     const postSubmitReady = !cfg.requirePostSubmit || Boolean(window.__aiStudioMultiLastSubmitAt);
     const candidates = postSubmitReady ? collectAutoCandidates() : [];

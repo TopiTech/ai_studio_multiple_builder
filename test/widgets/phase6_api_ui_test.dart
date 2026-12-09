@@ -11,6 +11,8 @@ import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:ai_studio_multiple_builder/widgets/api_cost_summary_card.dart';
+import 'package:ai_studio_multiple_builder/widgets/pane_override_dialog.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -447,5 +449,196 @@ void main() {
         expect(find.text('Gemini API 概算コスト集計'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'showPaneOverrideDialog renders custom model override without crashing and applies update',
+      (tester) async {
+        late Directory tempDir;
+        late LibraryRepository repo;
+        late WorkspaceController controller;
+
+        await tester.runAsync(() async {
+          tempDir = await Directory.systemTemp.createTemp('p6_override_ui_');
+          repo = LibraryRepository(
+            databasePathOverride: p.join(tempDir.path, 'override.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+          );
+          final settingsService = SettingsService();
+          await settingsService.save(
+            const AppSettings(
+              defaultMode: WorkspaceMode.api,
+              paneGenerationOverrides: [
+                PaneGenerationOverride(modelId: 'custom-experimental-img'),
+                null,
+                null,
+                null,
+              ],
+            ),
+          );
+          controller = WorkspaceController(
+            settingsService: settingsService,
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await controller.initialize();
+        });
+        addTearDown(() async {
+          controller.dispose();
+          await tester.runAsync(() async {
+            await repo.close();
+            await deleteTempDirWithRetry(tempDir);
+          });
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () => showPaneOverrideDialog(
+                    context,
+                    controller: controller,
+                    paneIndex: 0,
+                  ),
+                  child: const Text('Open Override'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Override'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('custom-experimental-img (カスタム)'), findsOneWidget);
+        await tester.tap(find.text('共通に戻す'));
+        await _pumpUntilIdle(
+          tester,
+          () => controller.paneOverrideForPane(0) == null,
+        );
+        expect(controller.paneOverrideForPane(0), isNull);
+      },
+    );
+
+    testWidgets(
+      'ApiCostSummaryCard reloads and discards stale results when controller changes',
+      (tester) async {
+        final gate1 = Completer<ApiCostSummary>();
+        late Directory tempDir;
+        late _StubCostRepo repo1;
+        late _StubCostRepo repo2;
+        late WorkspaceController c1;
+        late WorkspaceController c2;
+
+        await tester.runAsync(() async {
+          tempDir = await Directory.systemTemp.createTemp('p6_cost_card_swap_');
+          repo1 = _StubCostRepo(
+            databasePathOverride: p.join(tempDir.path, 'r1.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'i1')),
+            onGetSummary: () => gate1.future,
+          );
+          repo2 = _StubCostRepo(
+            databasePathOverride: p.join(tempDir.path, 'r2.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'i2')),
+            onGetSummary: () async => const ApiCostSummary(
+              todayImages: 2,
+              todayUsd: 0.05,
+              monthImages: 2,
+              monthUsd: 0.05,
+              totalImages: 2,
+              totalUsd: 0.05,
+            ),
+          );
+          c1 = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo1,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          c2 = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo2,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await c1.initialize();
+          await c2.initialize();
+        });
+        addTearDown(() async {
+          if (!gate1.isCompleted) {
+            gate1.complete(
+              const ApiCostSummary(
+                todayImages: 0,
+                todayUsd: 0,
+                monthImages: 0,
+                monthUsd: 0,
+                totalImages: 0,
+                totalUsd: 0,
+              ),
+            );
+          }
+          c1.dispose();
+          c2.dispose();
+          await tester.runAsync(() async {
+            await repo1.close();
+            await repo2.close();
+            await deleteTempDirWithRetry(tempDir);
+          });
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ApiCostSummaryCard(controller: c1)),
+          ),
+        );
+        await tester.pump();
+
+        // Swap controller before c1 completes.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ApiCostSummaryCard(controller: c2)),
+          ),
+        );
+        await _pumpUntilIdle(
+          tester,
+          () => find.textContaining('2枚').evaluate().isNotEmpty,
+        );
+        expect(find.textContaining('2枚'), findsWidgets);
+
+        // Completing stale c1 with 99 images must not overwrite c2's 2 images.
+        gate1.complete(
+          const ApiCostSummary(
+            todayImages: 99,
+            todayUsd: 9.9,
+            monthImages: 99,
+            monthUsd: 9.9,
+            totalImages: 99,
+            totalUsd: 9.9,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('99枚'), findsNothing);
+        expect(find.textContaining('2枚'), findsWidgets);
+      },
+    );
   });
+}
+
+class _StubCostRepo extends LibraryRepository {
+  _StubCostRepo({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+    required this.onGetSummary,
+  });
+
+  final Future<ApiCostSummary> Function() onGetSummary;
+
+  @override
+  Future<ApiCostSummary> getApiCostSummary({DateTime? now}) => onGetSummary();
 }

@@ -22,6 +22,7 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../test_helpers.dart';
 
@@ -1522,6 +1523,96 @@ void main() {
       );
       expect(statusCheck, contains('ms-progress-spinner'));
       expect(statusCheck, contains('findTargetTurn'));
+    });
+
+    test('LibraryRepository.purgeRejectedImages is atomic and cleanupOrphanFiles respects protectedSessionIds and limits', () async {
+      final dbPath = p.join(tempDir.path, 'unit2_atomic.db');
+      final storageDir = Directory(p.join(tempDir.path, 'unit2_images'));
+      final localRepo = LibraryRepository(
+        databasePathOverride: dbPath,
+        storageDirOverride: storageDir,
+      );
+      addTearDown(localRepo.close);
+
+      final s1 = await localRepo.createSession(
+        prompt: 'atomic purge',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: AppSettings.defaultApiModelId,
+        aspectRatio: '1:1',
+      );
+      final rec1 = await localRepo.saveImageBytes(
+        sessionId: s1.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: AppSettings.defaultApiModelId,
+      );
+      await localRepo.updateImageReview(
+        imageId: rec1.id,
+        status: ReviewStatus.rejected,
+      );
+
+      // Force DB trigger failure on delete to verify file is NOT deleted when DB txn fails.
+      final rawDb = await databaseFactoryFfi.openDatabase(dbPath);
+      await rawDb.execute(
+        "CREATE TRIGGER abort_img_del BEFORE DELETE ON images BEGIN SELECT RAISE(ABORT, 'db_fail'); END;",
+      );
+      await rawDb.close();
+
+      await expectLater(localRepo.purgeRejectedImages(), throwsException);
+      expect(await File(rec1.filePath).exists(), isTrue);
+
+      // Drop trigger and create a protected session with an orphan file inside it.
+      final rawDb2 = await databaseFactoryFfi.openDatabase(dbPath);
+      await rawDb2.execute('DROP TRIGGER abort_img_del');
+      await rawDb2.close();
+
+      final sProtected = await localRepo.createSession(
+        prompt: 'protected',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.webview,
+        modelId: 'ai-studio-web',
+        aspectRatio: '1:1',
+      );
+      final protectedDir = Directory(p.join(storageDir.path, sProtected.id));
+      await protectedDir.create(recursive: true);
+      final protectedOrphan = File(p.join(protectedDir.path, 'in_flight.png'));
+      await protectedOrphan.writeAsBytes(valid1x1Png);
+
+      final cleanupRes = await localRepo.cleanupOrphanFiles(
+        protectedSessionIds: {sProtected.id},
+      );
+      expect(cleanupRes.deletedFiles, 0);
+      expect(await protectedOrphan.exists(), isTrue);
+
+      // listPromptHistory(limit: 0) returns empty cleanly.
+      await localRepo.recordPromptHistory('keep me');
+      expect(await localRepo.listPromptHistory(limit: 0), isEmpty);
+
+      // recordApiCostLog sanitizes NaN/negative values and getApiCostSummary sums atomically.
+      await localRepo.recordApiCostLog(
+        modelId: 'gemini-nano-banana-3',
+        resolution: '1K',
+        imageCount: 2,
+        estimatedUsd: double.nan,
+      );
+      await localRepo.recordApiCostLog(
+        modelId: 'gemini-nano-banana-3',
+        resolution: '1K',
+        imageCount: 1,
+        estimatedUsd: -1.0,
+      );
+      await localRepo.recordApiCostLog(
+        modelId: 'gemini-nano-banana-3',
+        resolution: '1K',
+        imageCount: 1,
+        estimatedUsd: 0.05,
+      );
+      final costSummary = await localRepo.getApiCostSummary();
+      expect(costSummary.totalImages, 4);
+      expect(costSummary.totalUsd, closeTo(0.05, 1e-9));
     });
   });
 }

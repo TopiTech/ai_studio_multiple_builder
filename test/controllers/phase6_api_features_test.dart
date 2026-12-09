@@ -416,6 +416,74 @@ void main() {
         );
         expect(passthrough.wasModified, isFalse);
         expect(passthrough.mimeType, 'image/heic');
+
+        // Zero or negative maxDimension returns payload unmodified safely.
+        final badDim = await ReferenceImageCompressor.maybeCompress(
+          bytes: largePng,
+          mimeType: 'image/png',
+          maxDimension: 0,
+        );
+        expect(badDim.wasModified, isFalse);
+        expect(badDim.bytes, same(largePng));
+
+        // Corrupt/truncated PNG header must not crash isolate compute.
+        final corruptPng = Uint8List.fromList([
+          137, 80, 78, 71, 13, 10, 26, 10,
+          ...List<int>.filled(40000, 0xAB),
+        ]);
+        final corruptRes = await ReferenceImageCompressor.maybeCompress(
+          bytes: corruptPng,
+          mimeType: 'image/png',
+        );
+        expect(corruptRes.wasModified, isFalse);
+        expect(corruptRes.bytes, same(corruptPng));
+
+        // Opaque 4-channel RGBA PNG > 1MB should be JPEG-compressed since no pixel is transparent.
+        final opaqueRgba = img.Image(width: 800, height: 800, numChannels: 4);
+        for (var y = 0; y < 800; y++) {
+          for (var x = 0; x < 800; x++) {
+            opaqueRgba.setPixelRgba(x, y, x % 256, y % 256, (x + y) % 256, 255);
+          }
+        }
+        final opaqueRgbaPng = Uint8List.fromList(
+          img.encodePng(opaqueRgba, level: 0),
+        );
+        expect(opaqueRgbaPng.length, greaterThan(1024 * 1024));
+        final opaqueCompressed = await ReferenceImageCompressor.maybeCompress(
+          bytes: opaqueRgbaPng,
+          mimeType: 'image/png',
+        );
+        expect(opaqueCompressed.wasModified, isTrue);
+        expect(opaqueCompressed.mimeType, 'image/jpeg');
+        expect(opaqueCompressed.bytes.length, lessThan(opaqueRgbaPng.length));
+
+        // Transparent RGBA PNG > 2048px must preserve PNG alpha channel.
+        final transparentRgba = img.Image(width: 2200, height: 600, numChannels: 4);
+        for (var y = 0; y < 600; y++) {
+          for (var x = 0; x < 2200; x++) {
+            transparentRgba.setPixelRgba(
+              x,
+              y,
+              x % 256,
+              y % 256,
+              (x + y) % 256,
+              x == 0 && y == 0 ? 128 : 255,
+            );
+          }
+        }
+        final transparentPng = Uint8List.fromList(
+          img.encodePng(transparentRgba, level: 0),
+        );
+        final transparentRes = await ReferenceImageCompressor.maybeCompress(
+          bytes: transparentPng,
+          mimeType: 'image/png',
+        );
+        expect(transparentRes.wasModified, isTrue);
+        expect(transparentRes.mimeType, 'image/png');
+        final decodedTrans = img.decodeImage(transparentRes.bytes);
+        expect(decodedTrans, isNotNull);
+        expect(decodedTrans!.hasAlpha, isTrue);
+        expect(decodedTrans.width, 2048);
       },
     );
 
@@ -531,6 +599,83 @@ void main() {
         expect(deletedUrls, [
           'https://generativelanguage.googleapis.com/v1beta/files/ref-123',
         ]);
+      },
+    );
+
+    test(
+      'Files API rejects non-Google upload URI hosts and perPaneCancelTokens abort _prepareReferenceParts',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('p6_ssrf_prep_');
+        addTearDown(() => deleteTempDirWithRetry(tempDir));
+        final bigFile = File(p.join(tempDir.path, 'big.png'));
+        await bigFile.writeAsBytes(Uint8List(15 * 1024 * 1024));
+
+        var evilHostCalled = false;
+        final ssrfClient = _FullMethodMockClient(
+          onRequest: (request) async {
+            if (request.url.host == 'evil.example') {
+              evilHostCalled = true;
+              return http.Response('{}', 200);
+            }
+            return http.Response(
+              '{}',
+              200,
+              headers: const {'x-goog-upload-url': 'https://evil.example/upload'},
+            );
+          },
+        );
+        final ssrfService = GeminiApiService(httpClient: ssrfClient, maxRetries: 0);
+        addTearDown(ssrfService.dispose);
+
+        final ref = ReferenceImageItem(
+          filePath: bigFile.path,
+          fileName: 'big.png',
+          mimeType: 'image/png',
+        );
+        final ssrfResults = await ssrfService.generateParallel(
+          paneIndices: const [0],
+          apiKey: 'AIzaTestKey',
+          modelId: 'gemini-nano-banana-3',
+          prompt: 'ssrf check',
+          referenceImages: [ref],
+          aspectRatio: '1:1',
+          useFilesApiFallback: true,
+        );
+        expect(ssrfResults.single.isSuccess, isFalse);
+        expect(evilHostCalled, isFalse);
+        expect(ssrfResults.single.errorMessage, contains('アップロード URI'));
+
+        // Cancelling the only pane's perPaneCancelToken aborts in-flight Files API upload.
+        final uploadStarted = Completer<void>();
+        final hangUpload = Completer<http.Response>();
+        final slowService = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => _ClosingMockClient(
+            onPost: (request) async {
+              if (!uploadStarted.isCompleted) uploadStarted.complete();
+              return hangUpload.future;
+            },
+          ),
+        );
+        addTearDown(slowService.dispose);
+
+        final pane0Token = GeminiCancelToken();
+        final cancelFuture = slowService.generateParallel(
+          paneIndices: const [0],
+          apiKey: 'AIzaTestKey',
+          modelId: 'gemini-nano-banana-3',
+          prompt: 'cancel prep',
+          referenceImages: [ref],
+          aspectRatio: '1:1',
+          useFilesApiFallback: true,
+          perPaneCancelTokens: {0: pane0Token},
+        );
+        await uploadStarted.future;
+        pane0Token.cancel();
+        final cancelResults = await cancelFuture.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(cancelResults.single.isCancelled, isTrue);
       },
     );
   });
@@ -679,6 +824,131 @@ void main() {
       batch.setMaxCostUsd(2.5);
       expect(batch.maxCostUsd, 2.5);
     });
+
+    test(
+      'ApiBatchController fits subsequent rounds to remainingBudget, locks settings while running, and handles runRound exceptions',
+      () async {
+        final batch = ApiBatchController();
+        addTearDown(batch.dispose);
+
+        String? lastNotice;
+        var roundNum = 0;
+        batch.setMaxCostUsd(0.12);
+        await batch.startAutoBatch(
+          targetCountOverride: 4,
+          isBroadcasting: () => false,
+          isApiMode: () => true,
+          selectedTargets: () => [0, 1],
+          validateBeforeStart: () => null,
+          estimateRoundCostUsd: (targets) => targets.length * 0.04,
+          setGlobalNotice: (notice, {notify = true}) {
+            lastNotice = notice;
+          },
+          runRound: (roundTargets) async {
+            roundNum++;
+            batch.setTargetCount(99);
+            batch.setMaxCostUsd(9.9);
+            if (roundNum == 2) {
+              expect(roundTargets, [0]);
+            }
+            return (
+              successCount: roundTargets.length,
+              estimatedCostUsd: roundTargets.length * 0.04,
+              cancelled: false,
+            );
+          },
+        );
+        expect(batch.targetCount, 4);
+        expect(batch.maxCostUsd, 0.12);
+        expect(batch.generatedCount, 3);
+        expect(lastNotice, contains('コスト上限'));
+
+        // Exception inside runRound stops batch cleanly without getting stuck isRunning.
+        await batch.startAutoBatch(
+          targetCountOverride: 2,
+          isBroadcasting: () => false,
+          isApiMode: () => true,
+          selectedTargets: () => [0],
+          validateBeforeStart: () => null,
+          estimateRoundCostUsd: (_) => 0.01,
+          setGlobalNotice: (notice, {notify = true}) {
+            lastNotice = notice;
+          },
+          runRound: (_) async => throw StateError('boom round'),
+        );
+        expect(batch.isRunning, isFalse);
+        expect(lastNotice, contains('エラーが発生しました'));
+      },
+    );
+
+    test(
+      'WorkspaceController.startApiAutoBatch continues when only a single pane is cancelled',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('p6_single_cancel_');
+        final repo = LibraryRepository(
+          databasePathOverride: p.join(tempDir.path, 'repo.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        final settingsService = SettingsService();
+        await settingsService.save(
+          const AppSettings(
+            defaultMode: WorkspaceMode.api,
+            defaultLayout: PaneLayout.dual,
+            geminiApiKey: 'AIzaTestKey',
+            apiModelId: 'gemini-nano-banana-3',
+            imageResolution: ImageResolution.oneK,
+          ),
+        );
+
+        late WorkspaceController controller;
+        final pane0Gate = Completer<void>();
+        var roundOneDone = false;
+        var reqCount = 0;
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => MockClient((_) async {
+            reqCount++;
+            if (reqCount == 1) {
+              await pane0Gate.future;
+              return _okImageResponse();
+            }
+            return _okImageResponse();
+          }),
+        );
+
+        controller = WorkspaceController(
+          settingsService: settingsService,
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(() async {
+          if (!pane0Gate.isCompleted) pane0Gate.complete();
+          controller.dispose();
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+        await controller.initialize();
+
+        final batchFuture = controller.startApiAutoBatch(
+          prompt: 'partial cancel batch',
+          targetCount: 2,
+        );
+        // Wait for pane 0 to acquire its cancel token, then cancel only pane 0.
+        for (var i = 0; i < 40 && !controller.isPaneApiCancellable(0); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(controller.isPaneApiCancellable(0), isTrue);
+        controller.cancelSingleApiPane(0);
+        pane0Gate.complete();
+        await batchFuture;
+        roundOneDone = controller.apiAutoBatchGeneratedCount >= 2;
+        expect(roundOneDone, isTrue);
+        expect(controller.apiAutoBatchGeneratedCount, 2);
+      },
+    );
   });
 }
 
