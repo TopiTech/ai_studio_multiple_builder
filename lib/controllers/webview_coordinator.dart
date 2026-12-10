@@ -1447,6 +1447,11 @@ class WebViewCoordinator extends ChangeNotifier {
       return true;
     } catch (e) {
       if (_isDisposed) return false;
+      final activeSessionId = _activeSessionId;
+      if (activeSessionId != null &&
+          _library.isSessionDeleted(activeSessionId)) {
+        return true;
+      }
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
         lastStatusMessage: '画像保存エラー: $e',
       );
@@ -1471,8 +1476,7 @@ class WebViewCoordinator extends ChangeNotifier {
     if (controller == null) return;
     final rejection = await checkPaneOriginRejection(paneIndex, controller);
     if (_isDisposed || rejection != null) return;
-    final forcedByReload = _pendingRunSettingsSyncOnLoad[paneIndex];
-    _pendingRunSettingsSyncOnLoad[paneIndex] = false;
+    final forcedAtLoadComplete = _pendingRunSettingsSyncOnLoad[paneIndex];
     final shouldProceed = await _delayCancellable(700);
     if (!shouldProceed ||
         _isDisposed ||
@@ -1483,6 +1487,9 @@ class WebViewCoordinator extends ChangeNotifier {
       return;
     }
     if (!identical(_webControllers[paneIndex], controller)) return;
+    final forcedByReload =
+        forcedAtLoadComplete || _pendingRunSettingsSyncOnLoad[paneIndex];
+    _pendingRunSettingsSyncOnLoad[paneIndex] = false;
     final applied = await applyRunSettingsToPane(
       paneIndex,
       silent: !forcedByReload,

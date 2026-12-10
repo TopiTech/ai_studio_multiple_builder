@@ -308,13 +308,21 @@ async function aiStudioApplyRunSettings(payload) {
     return results;
   }
 
+  function hasVisibleBackdrop() {
+    const backdrops = document.querySelectorAll('.cdk-overlay-backdrop');
+    for (const el of backdrops) {
+      if (isVisible(el)) return el;
+    }
+    return null;
+  }
+
   async function dismissOverlay() {
     try {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
       await sleep(60);
-      if (collectOverlayOptions().length > 0) {
-        const backdrop = document.querySelector('.cdk-overlay-backdrop');
-        if (backdrop && isVisible(backdrop)) backdrop.click();
+      const backdrop = hasVisibleBackdrop();
+      if (collectOverlayOptions().length > 0 || backdrop) {
+        if (backdrop) backdrop.click();
         await sleep(60);
       }
     } catch (_) {}
@@ -415,6 +423,9 @@ async function aiStudioApplyRunSettings(payload) {
       try {
         ctrl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       } catch (_) {}
+      if (collectOverlayOptions().length > 0 || hasVisibleBackdrop()) {
+        await dismissOverlay();
+      }
       ctrl.click();
 
       let options = [];
@@ -456,7 +467,10 @@ async function aiStudioApplyRunSettings(payload) {
       const closeStart = Date.now();
       while (Date.now() - closeStart < 700) {
         await sleep(60);
-        if (collectOverlayOptions().length === 0) break;
+        if (collectOverlayOptions().length === 0 && !hasVisibleBackdrop()) break;
+      }
+      if (collectOverlayOptions().length > 0 || hasVisibleBackdrop()) {
+        await dismissOverlay();
       }
       return { status: 'applied', selected: selectedText };
     }

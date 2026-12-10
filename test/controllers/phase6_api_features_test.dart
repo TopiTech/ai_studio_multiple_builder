@@ -1100,6 +1100,72 @@ void main() {
         expect(lastNotice, contains('停止しました'));
       },
     );
+
+    test(
+      'WorkspaceController.startApiAutoBatch aborts remaining rounds when the only active pane is cancelled individually',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('p6_all_pane_cancel_');
+        final repo = LibraryRepository(
+          databasePathOverride: p.join(tempDir.path, 'repo.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+        );
+        final settingsService = SettingsService();
+        await settingsService.save(
+          const AppSettings(
+            defaultMode: WorkspaceMode.api,
+            defaultLayout: PaneLayout.single,
+            geminiApiKey: 'AIzaTestKey',
+            apiModelId: 'gemini-nano-banana-3',
+            imageResolution: ImageResolution.oneK,
+          ),
+        );
+
+        final pane0Gate = Completer<void>();
+        var reqCount = 0;
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => MockClient((_) async {
+            reqCount++;
+            if (reqCount == 1) {
+              await pane0Gate.future;
+            }
+            return _okImageResponse();
+          }),
+        );
+
+        final controller = WorkspaceController(
+          settingsService: settingsService,
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(() async {
+          if (!pane0Gate.isCompleted) pane0Gate.complete();
+          controller.dispose();
+          await repo.close();
+          await deleteTempDirWithRetry(tempDir);
+        });
+        await controller.initialize();
+
+        final batchFuture = controller.startApiAutoBatch(
+          prompt: 'single pane individual cancel',
+          targetCount: 3,
+        );
+        for (var i = 0; i < 40 && !controller.isPaneApiCancellable(0); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(controller.isPaneApiCancellable(0), isTrue);
+        controller.cancelSingleApiPane(0);
+        pane0Gate.complete();
+        await batchFuture;
+
+        expect(reqCount, 1);
+        expect(controller.apiAutoBatchGeneratedCount, 0);
+        expect(controller.isApiAutoBatchRunning, isFalse);
+      },
+    );
   });
 }
 

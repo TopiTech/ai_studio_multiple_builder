@@ -324,6 +324,7 @@ class HeadlessBatchController extends ChangeNotifier {
         await webAdapter.installObserverOnPane(
           paneIndex,
           forceConfigUpdate: true,
+          resetPostSubmit: true,
         );
         if (_isDisposed || _stopRequested || runSeq != _runSeq) {
           return;

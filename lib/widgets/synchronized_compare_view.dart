@@ -1257,7 +1257,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               maxScale: 8.0,
               child: Center(
                 child: Image(
-                  image: SafeFileImage(File(record.filePath)),
+                  image: _compareImageProvider(record.filePath),
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) =>
                       const Icon(Icons.broken_image, size: 40),

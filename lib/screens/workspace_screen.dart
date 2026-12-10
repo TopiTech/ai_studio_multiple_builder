@@ -574,6 +574,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             final isMultiAccount = accountMode.isMultiAccount;
             final accountCount = accountMode.maxAccountCount;
             final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
+            final isLayoutBusy = isBusy || ctrl.hasActiveApiGeneration;
 
             void runSheetAction(
               Future<void> Function() action, {
@@ -615,7 +616,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           )
                           .toList(),
                       selected: {ctrl.layout},
-                      onSelectionChanged: isBusy
+                      onSelectionChanged: isLayoutBusy
                           ? null
                           : (set) {
                               if (ctrl.headlessMode) {

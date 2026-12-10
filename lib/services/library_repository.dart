@@ -98,6 +98,8 @@ class LibraryRepository {
   final DatabaseFactory? databaseFactoryOverride;
   final _uuid = const Uuid();
   final Set<String> _inFlightSavePaths = {};
+  final Map<String, int> _inFlightSaveSessionCounts = {};
+  int _completedSaveSeq = 0;
   Database? _db;
   Future<Database>? _openingDb;
   int _openEpoch = 0;
@@ -387,76 +389,92 @@ class LibraryRepository {
     final rootDir = await _getImagesRootDir();
     final sessionDir = _resolveSessionDir(rootDir, sessionId);
 
-    final existingSession = await db.query(
-      'sessions',
-      columns: ['id'],
-      where: 'id = ?',
-      whereArgs: [sessionId],
-      limit: 1,
-    );
-    if (existingSession.isEmpty) {
-      throw StateError('Session not found: $sessionId');
-    }
-
-    final safeMimeType = ImageMediaUtils.sanitizeMimeType(mimeType);
-    final id = _uuid.v4();
-    final ext = ImageMediaUtils.extensionForMime(safeMimeType);
-    final filePath = p.join(sessionDir.path, 'pane_${paneIndex + 1}_$id$ext');
-    final file = File(filePath);
-
-    final record = GeneratedImageRecord(
-      id: id,
-      sessionId: sessionId,
-      paneIndex: paneIndex,
-      filePath: filePath,
-      mimeType: safeMimeType,
-      status: ReviewStatus.unreviewed,
-      isFavorite: false,
-      note: '',
-      sourceMode: sourceMode,
-      modelId: modelId,
-      createdAt: DateTime.now(),
-      durationMs: durationMs,
-      captionText: captionText,
-    );
-
-    bool dirExistedBefore = false;
-    final canonicalPath = _canonicalPathKey(filePath);
-    _inFlightSavePaths.add(canonicalPath);
+    _inFlightSaveSessionCounts[sessionId] =
+        (_inFlightSaveSessionCounts[sessionId] ?? 0) + 1;
+    var pathRegistered = false;
+    late final String canonicalPath;
     try {
-      dirExistedBefore = await sessionDir.exists();
-      await sessionDir.create(recursive: true);
-      await file.writeAsBytes(bytes, flush: true);
-      await db.insert('images', record.toDbMap());
-    } catch (_) {
+      final existingSession = await db.query(
+        'sessions',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [sessionId],
+        limit: 1,
+      );
+      if (existingSession.isEmpty) {
+        throw StateError('Session not found: $sessionId');
+      }
+
+      final safeMimeType = ImageMediaUtils.sanitizeMimeType(mimeType);
+      final id = _uuid.v4();
+      final ext = ImageMediaUtils.extensionForMime(safeMimeType);
+      final filePath = p.join(sessionDir.path, 'pane_${paneIndex + 1}_$id$ext');
+      final file = File(filePath);
+
+      final record = GeneratedImageRecord(
+        id: id,
+        sessionId: sessionId,
+        paneIndex: paneIndex,
+        filePath: filePath,
+        mimeType: safeMimeType,
+        status: ReviewStatus.unreviewed,
+        isFavorite: false,
+        note: '',
+        sourceMode: sourceMode,
+        modelId: modelId,
+        createdAt: DateTime.now(),
+        durationMs: durationMs,
+        captionText: captionText,
+      );
+
+      bool dirExistedBefore = false;
+      canonicalPath = _canonicalPathKey(filePath);
+      _inFlightSavePaths.add(canonicalPath);
+      pathRegistered = true;
       try {
-        if (await file.exists()) {
-          await file.delete();
-        }
-        if (await sessionDir.exists() && await sessionDir.list().isEmpty) {
-          var shouldDeleteDir = !dirExistedBefore;
-          if (!shouldDeleteDir && !_isClosed && db.isOpen) {
-            try {
-              final stillExists = await db.query(
-                'sessions',
-                columns: ['id'],
-                where: 'id = ?',
-                whereArgs: [sessionId],
-                limit: 1,
-              );
-              shouldDeleteDir = stillExists.isEmpty;
-            } catch (_) {}
+        dirExistedBefore = await sessionDir.exists();
+        await sessionDir.create(recursive: true);
+        await file.writeAsBytes(bytes, flush: true);
+        await db.insert('images', record.toDbMap());
+        _completedSaveSeq++;
+      } catch (_) {
+        try {
+          if (await file.exists()) {
+            await file.delete();
           }
-          if (shouldDeleteDir) {
-            await sessionDir.delete();
+          if (await sessionDir.exists() && await sessionDir.list().isEmpty) {
+            var shouldDeleteDir = !dirExistedBefore;
+            if (!shouldDeleteDir && !_isClosed && db.isOpen) {
+              try {
+                final stillExists = await db.query(
+                  'sessions',
+                  columns: ['id'],
+                  where: 'id = ?',
+                  whereArgs: [sessionId],
+                  limit: 1,
+                );
+                shouldDeleteDir = stillExists.isEmpty;
+              } catch (_) {}
+            }
+            if (shouldDeleteDir) {
+              await sessionDir.delete();
+            }
           }
-        }
-      } catch (_) {}
-      rethrow;
+        } catch (_) {}
+        rethrow;
+      }
+      return record;
     } finally {
-      _inFlightSavePaths.remove(canonicalPath);
+      if (pathRegistered) {
+        _inFlightSavePaths.remove(canonicalPath);
+      }
+      final remaining = (_inFlightSaveSessionCounts[sessionId] ?? 0) - 1;
+      if (remaining <= 0) {
+        _inFlightSaveSessionCounts.remove(sessionId);
+      } else {
+        _inFlightSaveSessionCounts[sessionId] = remaining;
+      }
     }
-    return record;
   }
 
   Future<List<GenerationSession>> listSessions({
@@ -886,15 +904,98 @@ class LibraryRepository {
         : normalized;
   }
 
+  Set<String> _effectiveProtectedSessionIds(Set<String> protectedSessionIds) {
+    if (_inFlightSaveSessionCounts.isEmpty) return protectedSessionIds;
+    return <String>{...protectedSessionIds, ..._inFlightSaveSessionCounts.keys};
+  }
+
+  String? _topLevelRelativeSessionId(String targetPath, Directory rootDir) {
+    final relPath = p.relative(targetPath, from: rootDir.path);
+    if (relPath == '.' || p.isAbsolute(relPath)) return null;
+    final relParts = p.split(relPath);
+    if (relParts.isEmpty || relParts.first == '..') return null;
+    return relParts.first;
+  }
+
+  bool _isProtectedSessionMatch(
+    String sessionId,
+    Set<String> protectedSessionIds,
+  ) {
+    if (protectedSessionIds.isEmpty) return false;
+    if (protectedSessionIds.contains(sessionId)) return true;
+    if (!kIsWeb && Platform.isWindows) {
+      final lower = sessionId.toLowerCase();
+      return protectedSessionIds.any((id) => id.toLowerCase() == lower);
+    }
+    return false;
+  }
+
   bool _isInsideProtectedSessionDir(
     String filePath,
     Directory rootDir,
     Set<String> protectedSessionIds,
   ) {
-    if (protectedSessionIds.isEmpty) return false;
-    final relParts = p.split(p.relative(filePath, from: rootDir.path));
+    final effectiveProtected = _effectiveProtectedSessionIds(
+      protectedSessionIds,
+    );
+    if (effectiveProtected.isEmpty) return false;
+    final relPath = p.relative(filePath, from: rootDir.path);
+    if (relPath == '.' || p.isAbsolute(relPath)) return false;
+    final relParts = p.split(relPath);
     return relParts.length >= 2 &&
-        protectedSessionIds.contains(relParts.first);
+        relParts.first != '..' &&
+        _isProtectedSessionMatch(relParts.first, effectiveProtected);
+  }
+
+  bool _isProtectedDirectory(
+    String dirPath,
+    Directory rootDir,
+    Set<String> protectedSessionIds,
+  ) {
+    final effectiveProtected = _effectiveProtectedSessionIds(
+      protectedSessionIds,
+    );
+    final topSessionId = _topLevelRelativeSessionId(dirPath, rootDir);
+    return topSessionId != null &&
+        _isProtectedSessionMatch(topSessionId, effectiveProtected);
+  }
+
+  Future<({
+    Map<String, String> pathStatus,
+    int totalImageCount,
+    int rejectedImageCount,
+  })> _queryDbImagePathStatus(Database db) async {
+    final imageRows = await db.query(
+      'images',
+      columns: ['id', 'file_path', 'status'],
+    );
+    final pathStatus = <String, String>{};
+    var rejectedImageCount = 0;
+    for (final row in imageRows) {
+      final path = row['file_path'] as String?;
+      final status = (row['status'] as String?) ?? '';
+      if (status == ReviewStatus.rejected.name) {
+        rejectedImageCount++;
+      }
+      if (path != null && path.isNotEmpty) {
+        pathStatus[_canonicalPathKey(path)] = status;
+      }
+    }
+    return (
+      pathStatus: pathStatus,
+      totalImageCount: imageRows.length,
+      rejectedImageCount: rejectedImageCount,
+    );
+  }
+
+  Future<Set<String>> _queryDbImagePaths(Database db) async {
+    final imageRows = await db.query('images', columns: ['file_path']);
+    return <String>{
+      for (final row in imageRows)
+        if (row['file_path'] is String &&
+            (row['file_path'] as String).isNotEmpty)
+          _canonicalPathKey(row['file_path'] as String),
+    };
   }
 
   Future<LibraryStorageStats> computeStorageStats({
@@ -908,22 +1009,8 @@ class LibraryRepository {
     final sessionCount =
         (sessionCountRow.first['cnt'] as num?)?.toInt() ?? 0;
 
-    final imageRows = await db.query(
-      'images',
-      columns: ['id', 'file_path', 'status'],
-    );
-    final dbPathStatus = <String, String>{};
-    var rejectedImageCount = 0;
-    for (final row in imageRows) {
-      final path = row['file_path'] as String?;
-      final status = (row['status'] as String?) ?? '';
-      if (status == ReviewStatus.rejected.name) {
-        rejectedImageCount++;
-      }
-      if (path != null && path.isNotEmpty) {
-        dbPathStatus[_canonicalPathKey(path)] = status;
-      }
-    }
+    var observedSaveSeq = _completedSaveSeq;
+    var imageSnapshot = await _queryDbImagePathStatus(db);
 
     var totalBytes = 0;
     var rejectedBytes = 0;
@@ -944,7 +1031,20 @@ class LibraryRepository {
           } catch (_) {}
           totalBytes += size;
           final key = _canonicalPathKey(entity.path);
-          final status = dbPathStatus[key];
+          var status = imageSnapshot.pathStatus[key];
+          if (status == null &&
+              !_inFlightSavePaths.contains(key) &&
+              !_isInsideProtectedSessionDir(
+                entity.path,
+                rootDir,
+                protectedSessionIds,
+              )) {
+            if (_completedSaveSeq != observedSaveSeq) {
+              observedSaveSeq = _completedSaveSeq;
+              imageSnapshot = await _queryDbImagePathStatus(db);
+              status = imageSnapshot.pathStatus[key];
+            }
+          }
           if (status == null) {
             if (!_inFlightSavePaths.contains(key) &&
                 !_isInsideProtectedSessionDir(
@@ -964,10 +1064,16 @@ class LibraryRepository {
       }
 
       for (final dir in allDirs) {
-        final name = p.basename(dir.path);
-        if (protectedSessionIds.contains(name)) continue;
+        if (_isProtectedDirectory(dir.path, rootDir, protectedSessionIds)) {
+          continue;
+        }
         try {
-          if (await dir.list(followLinks: false).isEmpty) {
+          if (await dir.list(followLinks: false).isEmpty &&
+              !_isProtectedDirectory(
+                dir.path,
+                rootDir,
+                protectedSessionIds,
+              )) {
             emptyDirectoryCount++;
           }
         } catch (_) {}
@@ -976,9 +1082,9 @@ class LibraryRepository {
 
     return LibraryStorageStats(
       totalBytes: totalBytes,
-      totalImageCount: imageRows.length,
+      totalImageCount: imageSnapshot.totalImageCount,
       sessionCount: sessionCount,
-      rejectedImageCount: rejectedImageCount,
+      rejectedImageCount: imageSnapshot.rejectedImageCount,
       rejectedBytes: rejectedBytes,
       orphanFileCount: orphanFileCount,
       orphanBytes: orphanBytes,
@@ -1046,8 +1152,11 @@ class LibraryRepository {
       }
 
       final deletedSessionIds = <String>[];
+      final effectiveProtected = _effectiveProtectedSessionIds(
+        protectedSessionIds,
+      );
       for (final sessionId in affectedSessionIds) {
-        if (protectedSessionIds.contains(sessionId)) continue;
+        if (_isProtectedSessionMatch(sessionId, effectiveProtected)) continue;
         final remaining = await txn.query(
           'images',
           columns: ['id'],
@@ -1099,7 +1208,12 @@ class LibraryRepository {
     }
 
     for (final sessionId in txnResult.affectedSessionIds) {
-      if (protectedSessionIds.contains(sessionId)) continue;
+      if (_isProtectedSessionMatch(
+        sessionId,
+        _effectiveProtectedSessionIds(protectedSessionIds),
+      )) {
+        continue;
+      }
       try {
         final dir = _resolveSessionDir(rootDir, sessionId);
         if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
@@ -1126,12 +1240,8 @@ class LibraryRepository {
       return (deletedFiles: 0, deletedDirectories: 0, freedBytes: 0);
     }
 
-    final imageRows = await db.query('images', columns: ['file_path']);
-    final validPaths = <String>{
-      for (final row in imageRows)
-        if (row['file_path'] is String && (row['file_path'] as String).isNotEmpty)
-          _canonicalPathKey(row['file_path'] as String),
-    };
+    var observedSaveSeq = _completedSaveSeq;
+    var validPaths = await _queryDbImagePaths(db);
 
     var deletedFiles = 0;
     var freedBytes = 0;
@@ -1152,6 +1262,19 @@ class LibraryRepository {
           continue;
         }
         if (!validPaths.contains(key)) {
+          if (_completedSaveSeq != observedSaveSeq) {
+            observedSaveSeq = _completedSaveSeq;
+            validPaths = await _queryDbImagePaths(db);
+          }
+          if (_inFlightSavePaths.contains(key) ||
+              _isInsideProtectedSessionDir(
+                entity.path,
+                rootDir,
+                protectedSessionIds,
+              ) ||
+              validPaths.contains(key)) {
+            continue;
+          }
           try {
             final size = await entity.length();
             await entity.delete();
@@ -1168,10 +1291,13 @@ class LibraryRepository {
     directories.sort((a, b) => b.path.length.compareTo(a.path.length));
     var deletedDirectories = 0;
     for (final dir in directories) {
-      final name = p.basename(dir.path);
-      if (protectedSessionIds.contains(name)) continue;
+      if (_isProtectedDirectory(dir.path, rootDir, protectedSessionIds)) {
+        continue;
+      }
       try {
-        if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
+        if (await dir.exists() &&
+            await dir.list(followLinks: false).isEmpty &&
+            !_isProtectedDirectory(dir.path, rootDir, protectedSessionIds)) {
           await dir.delete();
           deletedDirectories++;
         }

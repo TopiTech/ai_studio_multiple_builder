@@ -992,7 +992,7 @@ class WorkspaceController extends ChangeNotifier {
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _lastGlobalNotice = _isHeadlessBusy
           ? 'ヘッドレス自動生成中は WebView / API モードを切り替えられません。'
-          : (_apiBatch.isRunning
+          : ((_apiBatch.isRunning || _apiBatch.isStarting)
                 ? 'API 連続生成中は WebView / API モードを切り替えられません。'
                 : (_isBroadcasting
                       ? '一斉送信中は WebView / API モードを切り替えられません。'
@@ -1019,7 +1019,7 @@ class WorkspaceController extends ChangeNotifier {
     if (isAnyBatchOrBroadcastRunning) {
       _lastGlobalNotice = _isHeadlessBusy
           ? 'ヘッドレス自動生成中はテキスト/画像モードを切り替えられません。'
-          : (_apiBatch.isRunning
+          : ((_apiBatch.isRunning || _apiBatch.isStarting)
                 ? 'API 連続生成中はテキスト/画像モードを切り替えられません。'
                 : '一斉送信中はテキスト/画像モードを切り替えられません。');
       _safeNotifyListeners();
@@ -1426,10 +1426,7 @@ class WorkspaceController extends ChangeNotifier {
     required String prompt,
     bool autoSubmitWebview = true,
   }) async {
-    if (_isDisposed ||
-        _isBroadcasting ||
-        _isHeadlessBusy ||
-        _apiBatch.isRunning) {
+    if (_isDisposed || isAnyBatchOrBroadcastRunning) {
       return;
     }
 
@@ -1543,7 +1540,7 @@ class WorkspaceController extends ChangeNotifier {
     if (_rejectIfBroadcasting('ヘッドレスモードの切替')) return;
     await _enqueueSettingsMutation(() async {
       if (_isDisposed || _settings.headlessMode == enabled) return;
-      if (_isBroadcasting || _headlessBatch.isRunning) {
+      if (isAnyBatchOrBroadcastRunning) {
         _rejectIfBroadcasting('ヘッドレスモードの切替');
         return;
       }
@@ -1581,6 +1578,7 @@ class WorkspaceController extends ChangeNotifier {
     int roundTimeoutMs = 120000,
     int postResetDelayMs = 1200,
   }) async {
+    if (_isDisposed || isAnyBatchOrBroadcastRunning) return;
     final refHolds = _acquireTempRefHolds(
       _referenceImages.map((e) => e.filePath),
     );
@@ -1591,14 +1589,32 @@ class WorkspaceController extends ChangeNotifier {
         pollIntervalMs: pollIntervalMs,
         roundTimeoutMs: roundTimeoutMs,
         postResetDelayMs: postResetDelayMs,
-        isBroadcasting: () => _isBroadcasting,
+        isBroadcasting: () =>
+            _isBroadcasting || _apiBatch.isRunning || _apiBatch.isStarting,
         isHeadlessActive: () => isHeadlessActive,
         isWebViewImageMode: () => isWebViewImageMode,
         activeAiStudioUrl: () => activeAiStudioUrl,
         currentSettings: () => _settings,
         currentReferenceImages: () => _referenceImages,
         selectedVisiblePaneIndices: _selectedVisiblePaneIndices,
-        pendingSettingsMutation: () => _settingsMutationQueue,
+        pendingSettingsMutation: () async {
+          final pending = _settingsMutationQueue;
+          if (pending != null) {
+            try {
+              await pending;
+            } catch (_) {}
+          }
+          if (!_isDisposed) {
+            final extraHolds = _acquireTempRefHolds(
+              _referenceImages
+                  .map((e) => e.filePath)
+                  .where(
+                    (path) => !refHolds.contains(_normalizePathForCompare(path)),
+                  ),
+            );
+            refHolds.addAll(extraHolds);
+          }
+        },
         setGlobalNotice: _setGlobalNotice,
         refreshLibrary: _library.refreshLibrary,
         webAdapter: _webView.createHeadlessBatchAdapter(),
@@ -1611,7 +1627,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setImageModelPreset(String modelId) async {
     final preset = GeminiImageModelPreset.findByModelId(modelId);
     if (_isDisposed || preset == null) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
       _rejectIfBroadcasting('画像モデルの変更');
       return;
     }
@@ -1635,7 +1651,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setImageResolution(ImageResolution resolution) async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
       _rejectIfBroadcasting('解像度の変更');
       return;
     }
@@ -1656,7 +1672,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setThinkingLevel(ThinkingLevel level) async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
       _rejectIfBroadcasting('思考強度の変更');
       return;
     }
@@ -1677,7 +1693,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setAspectRatio(String aspectRatio) async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
       _rejectIfBroadcasting('アスペクト比の変更');
       return;
     }
@@ -1833,7 +1849,7 @@ class WorkspaceController extends ChangeNotifier {
     PaneGenerationOverride? override,
   ) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
       _rejectIfBroadcasting('ペイン個別設定の変更');
       return;
     }
@@ -1866,7 +1882,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> clearAllPaneGenerationOverrides() async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning) {
+    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
       _rejectIfBroadcasting('ペイン個別設定のリセット');
       return;
     }
@@ -2273,7 +2289,7 @@ class WorkspaceController extends ChangeNotifier {
           return (
             successCount: 0,
             estimatedCostUsd: 0.0,
-            cancelled: _isDisposed || batchCancelToken.isCancelled,
+            cancelled: true,
           );
         }
         final msg = e.message;
@@ -2298,7 +2314,7 @@ class WorkspaceController extends ChangeNotifier {
         return (
           successCount: 0,
           estimatedCostUsd: 0.0,
-          cancelled: _isDisposed || batchCancelToken.isCancelled,
+          cancelled: true,
         );
       }
 
@@ -2447,6 +2463,19 @@ class WorkspaceController extends ChangeNotifier {
                       _apiGenerationSeq[result.paneIndex]) {
                 return;
               }
+              final activeCreatedSession = createdSession;
+              if (activeCreatedSession != null &&
+                  _library.isSessionDeleted(activeCreatedSession.id)) {
+                _webView.updatePaneState(
+                  result.paneIndex,
+                  (s) => s.copyWith(
+                    isApiGenerating: false,
+                    clearApiError: true,
+                    lastStatusMessage: 'セッション削除済み',
+                  ),
+                );
+                return;
+              }
               _webView.updatePaneState(
                 result.paneIndex,
                 (s) => s.copyWith(
@@ -2524,7 +2553,7 @@ class WorkspaceController extends ChangeNotifier {
     return (
       successCount: successCount,
       estimatedCostUsd: roundCostUsd,
-      cancelled: batchCancelled,
+      cancelled: batchCancelled || allPanesCancelled,
     );
   }
 
@@ -2534,7 +2563,7 @@ class WorkspaceController extends ChangeNotifier {
   }) async {
     if (_isDisposed) return;
     if (_mode != WorkspaceMode.api) return;
-    if (_isBroadcasting || _apiBatch.isRunning) return;
+    if (isAnyBatchOrBroadcastRunning) return;
     if (!_isValidPaneIndex(paneIndex)) return;
     if (paneStates[paneIndex].isApiGenerating ||
         _pendingSingleRegeneratePanes.contains(paneIndex)) {
@@ -2562,8 +2591,7 @@ class WorkspaceController extends ChangeNotifier {
       }
       if (_isDisposed ||
           _mode != WorkspaceMode.api ||
-          _isBroadcasting ||
-          _apiBatch.isRunning ||
+          isAnyBatchOrBroadcastRunning ||
           paneStates[paneIndex].isApiGenerating) {
         return;
       }

@@ -1531,7 +1531,14 @@ void main() {
       expect(runSettings, contains('const task = (window.__aiStudioRunSettingsQueue || Promise.resolve())'));
       expect(runSettings, contains('window.__aiStudioRunSettingsQueue = task;'));
       expect(runSettings, contains('return await task;'));
-      expect(runSettings, contains('if (collectOverlayOptions().length > 0)'));
+      expect(
+        runSettings,
+        contains('if (collectOverlayOptions().length > 0 || backdrop)'),
+      );
+      expect(
+        runSettings,
+        contains('if (collectOverlayOptions().length > 0 || hasVisibleBackdrop())'),
+      );
 
       final statusCheck = AiStudioJsBridge.buildPaneStatusCheckFunctionBody(
         selectors: SelectorConfig.defaults,
@@ -1753,6 +1760,212 @@ void main() {
       // verifying no error / clean state ensures listener cleanup succeeded.
       sharedToken.cancel();
       expect(sharedToken.isCancelled, isTrue);
+    });
+
+    test('GeminiApiService.generateParallel without cancelToken aborts POST client on dispose()', () async {
+      final started = Completer<void>();
+      final stuck = Completer<http.Response>();
+      var clientClosed = false;
+      final service = GeminiApiService(
+        transientClientFactory: () => _ClosingMockClient(
+          onGet: (_) async {
+            if (!started.isCompleted) started.complete();
+            return stuck.future;
+          },
+          onClose: () {
+            clientClosed = true;
+          },
+        ),
+      );
+
+      final sw = Stopwatch()..start();
+      final future = service.generateParallel(
+        paneIndices: const [0],
+        apiKey: 'AIzaValidKey',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'dispose mid-post',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+      );
+      await started.future;
+      service.dispose();
+
+      final results = await future;
+      sw.stop();
+      expect(results.single.isCancelled, isTrue);
+      expect(clientClosed, isTrue);
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+    });
+
+    test('GeminiApiService Files API cleans up uploaded file when server omits uri', () async {
+      final bigPng = File(p.join(tempDir.path, 'oversize_no_uri.png'));
+      final payload = Uint8List(GeminiApiService.maxSingleReferenceBytes + 128);
+      payload.setAll(0, valid1x1Png);
+      await bigPng.writeAsBytes(payload);
+
+      final deletedPaths = <String>[];
+      final service = GeminiApiService(
+        transientClientFactory: () => MockClient((request) async {
+          if (request.method == 'DELETE') {
+            deletedPaths.add(request.url.path);
+            return http.Response('{}', 200);
+          }
+          if (request.headers['X-Goog-Upload-Command'] == 'start') {
+            return http.Response(
+              '{}',
+              200,
+              headers: {
+                'x-goog-upload-url':
+                    'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=missing-uri',
+              },
+            );
+          }
+          if (request.headers['X-Goog-Upload-Command'] == 'upload, finalize') {
+            return http.Response(
+              jsonEncode({
+                'file': {
+                  'name': 'files/orphan-missing-uri',
+                  'mimeType': 'image/png',
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 500);
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final results = await service.generateParallel(
+        paneIndices: const [0],
+        apiKey: 'AIzaValidKey',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'missing uri cleanup',
+        referenceImages: [
+          ReferenceImageItem(
+            filePath: bigPng.path,
+            fileName: 'oversize_no_uri.png',
+            mimeType: 'image/png',
+          ),
+        ],
+        aspectRatio: '1:1',
+        useFilesApiFallback: true,
+      );
+
+      expect(results.single.isSuccess, isFalse);
+      expect(deletedPaths, contains('/v1beta/files/orphan-missing-uri'));
+    });
+
+    test('LibraryRepository concurrent saveImageBytes and cleanupOrphanFiles / computeStorageStats avoid TOCTOU races and nested basename confusion', () async {
+      final dbDir = await tempDir.createTemp('lib_race_');
+      final localRepo = LibraryRepository(
+        databasePathOverride: p.join(dbDir.path, 'library.db'),
+        storageDirOverride: Directory(p.join(dbDir.path, 'images')),
+        databaseFactoryOverride: databaseFactoryFfi,
+      );
+      addTearDown(localRepo.close);
+
+      final rootDir = Directory(p.join(dbDir.path, 'images'));
+      final orphanBucket = Directory(p.join(rootDir.path, 'orphan_bucket'));
+      await orphanBucket.create(recursive: true);
+      for (var i = 0; i < 60; i++) {
+        await File(p.join(orphanBucket.path, 'orphan_$i.bin'))
+            .writeAsBytes([1, 2, 3, 4]);
+      }
+
+      final sProtected = await localRepo.createSession(
+        prompt: 'protected empty',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: AppSettings.defaultApiModelId,
+        aspectRatio: '1:1',
+      );
+      await Directory(p.join(rootDir.path, sProtected.id)).create(recursive: true);
+
+      // Nested unrelated directory sharing protected session ID basename must NOT be protected.
+      final unrelatedNested = Directory(
+        p.join(rootDir.path, 'unrelated_parent', sProtected.id),
+      );
+      await unrelatedNested.create(recursive: true);
+
+      final sLive = await localRepo.createSession(
+        prompt: 'live concurrent saves',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: AppSettings.defaultApiModelId,
+        aspectRatio: '1:1',
+      );
+
+      final preStats = await localRepo.computeStorageStats(
+        protectedSessionIds: {sProtected.id},
+      );
+      expect(preStats.orphanFileCount, 60);
+      expect(preStats.emptyDirectoryCount, 1);
+
+      final cleanupFuture = localRepo.cleanupOrphanFiles(
+        protectedSessionIds: {sProtected.id},
+      );
+      final statsFuture = localRepo.computeStorageStats(
+        protectedSessionIds: {sProtected.id},
+      );
+      final savedRecords = <GeneratedImageRecord>[];
+      for (var i = 0; i < 5; i++) {
+        savedRecords.add(
+          await localRepo.saveImageBytes(
+            sessionId: sLive.id,
+            paneIndex: i % 4,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+          ),
+        );
+      }
+      final cleanupRes = await cleanupFuture;
+      await statsFuture;
+
+      expect(cleanupRes.deletedFiles, 60);
+      for (final rec in savedRecords) {
+        expect(await File(rec.filePath).exists(), isTrue);
+      }
+      expect(await Directory(p.join(rootDir.path, sProtected.id)).exists(), isTrue);
+      expect(await unrelatedNested.exists(), isFalse);
+
+      final postStats = await localRepo.computeStorageStats(
+        protectedSessionIds: {sProtected.id},
+      );
+      expect(postStats.totalImageCount, 5);
+      expect(postStats.orphanFileCount, 0);
+      expect(postStats.emptyDirectoryCount, 0);
+    });
+
+    test('AiStudioJsBridge validates submit timestamp consistency after async settle/extraction, wrapped removedNodes stop detection, and pre/post overlay dismissal', () {
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+      );
+      expect(observer, contains('const submitAtAtStart = window.__aiStudioMultiLastSubmitAt;'));
+      expect(observer, contains('window.__aiStudioMultiLastSubmitAt !== submitAtAtStart'));
+      expect(observer, contains('captureImages(finals, \'auto\', submitAtAtStart)'));
+      expect(observer, contains('window.__aiStudioMultiLastSubmitAt !== expectedSubmitAt'));
+      expect(
+        observer,
+        contains('node.querySelector(\'ms-stop-button, ms-image-chunk, button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop-button\')'),
+      );
+
+      final runSettings = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
+        selectors: SelectorConfig.defaults,
+        resolution: '2K',
+        thinkingLevel: 'high',
+        aspectRatio: '1:1',
+      );
+      expect(runSettings, contains('function hasVisibleBackdrop()'));
+      expect(runSettings, contains('const backdrop = hasVisibleBackdrop();'));
+      // Two pre/post dismiss guards around mat-select interaction plus helper.
+      expect(
+        'if (collectOverlayOptions().length > 0 || hasVisibleBackdrop())'.allMatches(runSettings).length,
+        2,
+      );
     });
   });
 }

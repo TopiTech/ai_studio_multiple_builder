@@ -313,9 +313,7 @@ class GeminiApiService {
     if (_isCancelled(cancelToken, secondaryToken)) {
       throw const _CancelledException();
     }
-    final bool useTransient =
-        (cancelToken != null || secondaryToken != null) &&
-        (transientClientFactory != null || _ownsClient);
+    final bool useTransient = transientClientFactory != null || _ownsClient;
     final http.Client client = useTransient
         ? (transientClientFactory?.call() ?? http.Client())
         : _client;
@@ -335,6 +333,11 @@ class GeminiApiService {
     _activeTimers.add(timeoutTimer);
 
     void onAbort() {
+      if (useTransient) {
+        try {
+          client.close();
+        } catch (_) {}
+      }
       if (!completer.isCompleted) {
         completer.completeError(const _CancelledException());
       }
@@ -658,6 +661,9 @@ class GeminiApiService {
     final serverMime =
         fileMap?['mimeType']?.toString().trim() ?? mimeType;
     if (uri.isEmpty) {
+      if (name.isNotEmpty) {
+        await _cleanupUploadedFiles([name], apiKey: trimmedKey);
+      }
       throw const FormatException('Files API レスポンスに file URI が含まれていませんでした。');
     }
     return (

@@ -387,13 +387,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // Side-by-side / quad inspect tiles must also use ResizeImage.
+      var images = tester.widgetList<Image>(find.byType(Image)).toList();
+      expect(images, hasLength(2));
+      expect(
+        images.every((image) => image.image is ResizeImage),
+        isTrue,
+        reason: 'Inspect grid tiles must not decode full-resolution files',
+      );
+
       await tester.tap(find.text('A/B'));
       await tester.pumpAndSettle();
 
       // Wipe uses both A and B providers, so both must be bounded.
       await tester.tap(find.text('ワイプ'));
       await tester.pumpAndSettle();
-      var images = tester.widgetList<Image>(find.byType(Image)).toList();
+      images = tester.widgetList<Image>(find.byType(Image)).toList();
       expect(images, isNotEmpty);
       expect(
         images.every((image) => image.image is ResizeImage),

@@ -539,7 +539,7 @@ function aiStudioInstallImageObserver(config) {
     return collectAutoCandidates();
   }
 
-  async function captureImages(images, sourceLabel) {
+  async function captureImages(images, sourceLabel, expectedSubmitAt) {
     let sent = 0;
     let retryNeeded = false;
     const cfg = window.__aiStudioMultiConfig || {};
@@ -583,6 +583,19 @@ function aiStudioInstallImageObserver(config) {
         }
         const finalKey = srcKey + '|' + data.width + 'x' + data.height;
         if (window.__aiStudioMultiCaptured.has(finalKey)) continue;
+        if (sourceLabel === 'auto') {
+          const liveCfg = window.__aiStudioMultiConfig;
+          if (!liveCfg || !liveCfg.autoCaptureEnabled) {
+            break;
+          }
+          if (
+            liveCfg.requirePostSubmit &&
+            (!window.__aiStudioMultiLastSubmitAt ||
+              window.__aiStudioMultiLastSubmitAt !== expectedSubmitAt)
+          ) {
+            break;
+          }
+        }
         if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
           const res = await window.flutter_inappwebview.callHandler('onImageCaptured', {
             paneIndex: cfg.paneIndex,
@@ -643,6 +656,7 @@ function aiStudioInstallImageObserver(config) {
     if (cfg.requirePostSubmit && !window.__aiStudioMultiLastSubmitAt) {
       return 0;
     }
+    const submitAtAtStart = window.__aiStudioMultiLastSubmitAt;
     if (isGeneratingNow()) {
       scheduleAutoScanRetry();
       return 0;
@@ -655,6 +669,13 @@ function aiStudioInstallImageObserver(config) {
     const finals = await waitForStableFinalOutput();
     const latestCfg = window.__aiStudioMultiConfig;
     if (!latestCfg || !latestCfg.autoCaptureEnabled) {
+      return 0;
+    }
+    if (
+      latestCfg.requirePostSubmit &&
+      (!window.__aiStudioMultiLastSubmitAt ||
+        window.__aiStudioMultiLastSubmitAt !== submitAtAtStart)
+    ) {
       return 0;
     }
     if (finals.length === 0) {
@@ -671,7 +692,7 @@ function aiStudioInstallImageObserver(config) {
       }
       return 0;
     }
-    return captureImages(finals, 'auto');
+    return captureImages(finals, 'auto', submitAtAtStart);
   }
 
   function enqueueScan(forceAll) {
@@ -772,7 +793,12 @@ function aiStudioInstallImageObserver(config) {
             const tag = node.tagName;
             if (tag === 'MS-STOP-BUTTON' || tag === 'MS-IMAGE-CHUNK') return true;
             try {
-              if (node.matches && node.matches('button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop-button')) {
+              if (
+                (node.matches &&
+                  node.matches('button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop-button')) ||
+                (node.querySelector &&
+                  node.querySelector('ms-stop-button, ms-image-chunk, button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop-button'))
+              ) {
                 return true;
               }
             } catch (_) {}

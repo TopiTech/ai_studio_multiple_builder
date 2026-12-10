@@ -4000,5 +4000,107 @@ void main() {
         await tester.pump();
       },
     );
+
+    testWidgets(
+      'Compact workspace sheet disables layout changes while single-pane API regeneration is active',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 740);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final requestStarted = Completer<void>();
+        final reqGate = Completer<void>();
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => MockClient((_) async {
+            if (!requestStarted.isCompleted) requestStarted.complete();
+            await reqGate.future;
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(() async {
+          if (!reqGate.isCompleted) reqGate.complete();
+          controller.dispose();
+          service.dispose();
+        });
+
+        await tester.runAsync(() async {
+          await controller.initialize();
+          await controller.updateSettings(
+            controller.settings.copyWith(geminiApiKey: 'AIzaCompactGuardKey'),
+          );
+          controller.setMode(WorkspaceMode.api);
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(home: HomeScreen(controller: controller)),
+        );
+        await tester.pumpAndSettle();
+
+        final regenFuture = controller.regenerateSingleApiPane(
+          paneIndex: 0,
+          prompt: 'compact layout lock check',
+        );
+        await tester.runAsync(() => requestStarted.future);
+        await tester.pump();
+
+        expect(controller.hasActiveApiGeneration, isTrue);
+        expect(controller.isAnyBatchOrBroadcastRunning, isFalse);
+
+        await tester.tap(find.byTooltip('表示・アカウント設定'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('ワークスペース設定'), findsOneWidget);
+
+        final layoutButton = tester.widget<SegmentedButton<PaneLayout>>(
+          find.byType(SegmentedButton<PaneLayout>),
+        );
+        expect(layoutButton.onSelectionChanged, isNull);
+
+        Navigator.of(tester.element(find.text('ワークスペース設定'))).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        reqGate.complete();
+        for (var i = 0; i < 40 && controller.hasActiveApiGeneration; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        await regenFuture;
+        await tester.pumpAndSettle();
+        expect(controller.hasActiveApiGeneration, isFalse);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }

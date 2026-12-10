@@ -4412,6 +4412,231 @@ void main() {
       },
     );
   });
+
+  group('Unit 3 review fixes: controller races, cancellation, and reload sync', () {
+    late Directory tempDir;
+    late _GatedDeleteRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_unit3_races_');
+      repo = _GatedDeleteRepository(
+        databasePathOverride: p.join(tempDir.path, 'races.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await deleteTempDirWithRetry(tempDir);
+    });
+
+    test(
+      'LibraryController marks session deleted immediately while deleteSession awaits repo and suppresses concurrent save error',
+      () async {
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        await controller.setWebViewContentMode(WebViewContentMode.image);
+
+        final session = await repo.createSession(
+          prompt: 'delete while saving',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.webview,
+          modelId: 'ai-studio-web',
+          aspectRatio: '1:1',
+        );
+        controller.webView.preparePendingSession(
+          prompt: 'delete while saving',
+          referenceImagePaths: const [],
+          aspectRatio: '1:1',
+        );
+        // Prime active session via first captured image.
+        await controller.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: base64Encode(Uint8List(1024)..setAll(0, valid1x1Png)),
+          mimeType: 'image/png',
+          isAutoCapture: false,
+        );
+        final activeId = controller.sessions.first.id;
+        expect(activeId, isNotEmpty);
+
+        repo.deleteGate = Completer<void>();
+        final deleteFuture = controller.deleteSession(activeId);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(controller.library.isSessionDeleted(activeId), isTrue);
+
+        // Concurrently arriving capture against the deleting session skips cleanly
+        // without surfacing a FOREIGN KEY / Session not found error message.
+        final savedDuringDelete = await controller.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: base64Encode(Uint8List(1024)..setAll(0, valid1x1Png)),
+          mimeType: 'image/png',
+          isAutoCapture: false,
+        );
+        expect(savedDuringDelete, isTrue);
+        expect(controller.paneStates[0].lastStatusMessage, isNot(contains('エラー')));
+
+        repo.deleteGate!.complete();
+        await deleteFuture;
+        expect(controller.library.isSessionDeleted(activeId), isTrue);
+        expect(controller.findSessionById(activeId), isNull);
+        await repo.deleteSession(session.id);
+      },
+    );
+
+    test(
+      'onWebPaneLoadCompleted preserves _pendingRunSettingsSyncOnLoad when reload starts during settle delay',
+      () async {
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.webview);
+        await controller.setWebViewContentMode(WebViewContentMode.image);
+
+        var runSettingsApplyCount = 0;
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (_) {},
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              if (body.contains('aiStudioApplyRunSettings')) {
+                runSettingsApplyCount++;
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'panelFound': true,
+                    'results': {
+                      // already_set only updates lastStatusMessage when silent == false!
+                      'resolution': {'status': 'already_set', 'selected': '1K'},
+                    },
+                  }),
+                );
+              }
+              return null;
+            },
+          ),
+        );
+        controller.registerWebController(0, fakeCtrl);
+        controller.updateWebPaneLoading(
+          0,
+          false,
+          url: controller.webView.targetUrlForPane(0),
+        );
+
+        await controller.reloadAccountPanes(0);
+        // Simulate load finishing briefly then starting a redirect reload during the 700ms settle wait.
+        controller.updateWebPaneLoading(0, false);
+        final firstLoadFuture = controller.onWebPaneLoadCompleted(0);
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        controller.updateWebPaneLoading(0, true);
+        await firstLoadFuture;
+
+        expect(runSettingsApplyCount, 0);
+        expect(controller.paneStates[0].lastStatusMessage, isNot('設定同期OK'));
+
+        // Final load finishes: preserved forced-sync flag triggers non-silent apply!
+        controller.updateWebPaneLoading(0, false);
+        await controller.onWebPaneLoadCompleted(0);
+        expect(runSettingsApplyCount, greaterThanOrEqualTo(1));
+        expect(controller.paneStates[0].lastStatusMessage, '設定同期OK');
+      },
+    );
+
+    test(
+      'WorkspaceController blocks mode switches, mutations, broadcasts, and single-pane regens while apiBatch isStarting is true',
+      () async {
+        final slowSettings = SlowSettingsService();
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => _CapturingMockClient(
+            (_) async => http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            ),
+          ),
+        );
+        addTearDown(service.dispose);
+
+        final controller = WorkspaceController(
+          settingsService: slowSettings,
+          libraryRepository: repo,
+          geminiApiService: service,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        controller.setMode(WorkspaceMode.api);
+        await controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'AIzaUnit3StartingKey'),
+        );
+
+        slowSettings.saveGate = Completer<void>();
+        final pendingUpdate = controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'AIzaUnit3StartingKey'),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final batchFuture = controller.startApiAutoBatch(
+          prompt: 'starting guard test',
+          targetCount: 1,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(controller.isApiAutoBatchStarting, isTrue);
+        expect(controller.isApiAutoBatchRunning, isFalse);
+
+        controller.setMode(WorkspaceMode.webview);
+        expect(controller.mode, WorkspaceMode.api);
+        expect(controller.lastGlobalNotice, contains('API 連続生成中は'));
+
+        await controller.setWebViewContentMode(WebViewContentMode.image);
+        expect(controller.lastGlobalNotice, contains('API 連続生成中は'));
+
+        await controller.setImageModelPreset('gemini-3.1-flash-image');
+        expect(controller.lastGlobalNotice, contains('API 連続生成中は'));
+
+        await controller.broadcastPromptAndImages(prompt: 'blocked broadcast');
+        await controller.regenerateSingleApiPane(paneIndex: 0, prompt: 'blocked');
+        expect(controller.paneStates[0].isApiGenerating, isFalse);
+
+        slowSettings.saveGate!.complete();
+        await pendingUpdate;
+        await batchFuture;
+        expect(controller.apiAutoBatchGeneratedCount, 1);
+      },
+    );
+  });
 }
 
 class _CapturingMockClient extends http.BaseClient {
@@ -4485,5 +4710,23 @@ class _CountingPromptRepo extends LibraryRepository {
       maxEntries: maxEntries,
       usedAt: usedAt,
     );
+  }
+}
+
+class _GatedDeleteRepository extends LibraryRepository {
+  _GatedDeleteRepository({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  Completer<void>? deleteGate;
+
+  @override
+  Future<void> deleteSession(String sessionId) async {
+    final gate = deleteGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    await super.deleteSession(sessionId);
   }
 }

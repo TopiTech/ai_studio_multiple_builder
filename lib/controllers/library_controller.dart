@@ -70,6 +70,7 @@ class LibraryController extends ChangeNotifier {
 
   final Map<String, GenerationSession> _sessionsById = {};
   final Set<String> _deletedSessionIds = {};
+  final Set<String> _deletingSessionIds = {};
 
   int _libraryRefreshSeq = 0;
   int _libraryMutationSeq = 0;
@@ -114,14 +115,16 @@ class LibraryController extends ChangeNotifier {
     _isDisposed = true;
     _sessionsById.clear();
     _deletedSessionIds.clear();
+    _deletingSessionIds.clear();
     super.dispose();
   }
 
   bool isSessionDeleted(String sessionId) =>
-      _deletedSessionIds.contains(sessionId);
+      _deletedSessionIds.contains(sessionId) ||
+      _deletingSessionIds.contains(sessionId);
 
   void cacheSession(GenerationSession session) {
-    if (_isDisposed || _deletedSessionIds.contains(session.id)) return;
+    if (_isDisposed || isSessionDeleted(session.id)) return;
     _sessionsById.remove(session.id);
     _sessionsById[session.id] = session;
     _pruneSessionCache();
@@ -479,6 +482,7 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> deleteSession(String sessionId) async {
     if (_isDisposed) return;
+    _deletingSessionIds.add(sessionId);
     _libraryMutationSeq++;
     try {
       await _repository.deleteSession(sessionId);
@@ -486,6 +490,7 @@ class LibraryController extends ChangeNotifier {
       _libraryMutationSeq++;
       if (!_isDisposed) {
         _executeCoalesced(() {
+          _deletingSessionIds.remove(sessionId);
           _deletedSessionIds.add(sessionId);
           while (_deletedSessionIds.length > _maxDeletedSessionIds) {
             _deletedSessionIds.remove(_deletedSessionIds.first);
@@ -501,6 +506,8 @@ class LibraryController extends ChangeNotifier {
         try {
           await refreshLibrary();
         } catch (_) {}
+      } else {
+        _deletingSessionIds.remove(sessionId);
       }
     }
   }
