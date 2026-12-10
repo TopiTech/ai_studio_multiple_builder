@@ -48,6 +48,7 @@ class FakePlatformInAppWebViewController
   FakePlatformInAppWebViewController({
     required this.onCallAsyncJavaScript,
     this.url,
+    this.getUrlOverride,
   }) : super.implementation(
          const PlatformInAppWebViewControllerCreationParams(id: 'fake'),
        );
@@ -55,9 +56,12 @@ class FakePlatformInAppWebViewController
   final Future<CallAsyncJavaScriptResult?> Function(String functionBody)
   onCallAsyncJavaScript;
   final WebUri? url;
+  final Future<WebUri?> Function()? getUrlOverride;
 
   @override
-  Future<WebUri?> getUrl() async => url;
+  Future<WebUri?> getUrl() async => getUrlOverride != null
+      ? getUrlOverride!()
+      : url;
 
   @override
   Future<CallAsyncJavaScriptResult?> callAsyncJavaScript({

@@ -4287,6 +4287,131 @@ void main() {
       },
     );
   });
+
+  group('WebView origin validation', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = await Directory.systemTemp.createTemp('aistudio_origin_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'test.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await deleteTempDirWithRetry(tempDir);
+    });
+
+    Future<WorkspaceController> buildController() async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      return controller;
+    }
+
+    test(
+      'checkPaneOriginRejection rejects live foreign origin even when cached URL is AI Studio',
+      () async {
+        final controller = await buildController();
+        controller.updateWebPaneVisitedUrl(
+          0,
+          AppSettings.defaultAiStudioImageUrl,
+        );
+        expect(
+          controller.paneStates[0].currentUrl,
+          AppSettings.defaultAiStudioImageUrl,
+        );
+
+        final fakeWebCtrl = InAppWebViewController.fromPlatform(
+          platform: FakePlatformInAppWebViewController(
+            url: WebUri('https://evil.example/phishing'),
+            onCallAsyncJavaScript: (_) async => null,
+          ),
+        );
+
+        final rejection =
+            await controller.webView.checkPaneOriginRejection(0, fakeWebCtrl);
+        expect(rejection, 'AI Studio 以外のページのためスキップ');
+      },
+    );
+
+    test(
+      'checkPaneOriginRejection accepts live AI Studio URL when cache is stale empty',
+      () async {
+        final controller = await buildController();
+        expect(controller.paneStates[0].currentUrl, isEmpty);
+
+        final fakeWebCtrl = InAppWebViewController.fromPlatform(
+          platform: FakePlatformInAppWebViewController(
+            url: WebUri(AppSettings.defaultAiStudioImageUrl),
+            onCallAsyncJavaScript: (_) async => null,
+          ),
+        );
+        controller.updateWebPaneLoading(0, false);
+
+        final rejection =
+            await controller.webView.checkPaneOriginRejection(0, fakeWebCtrl);
+        expect(rejection, isNull);
+      },
+    );
+
+    test(
+      'checkPaneOriginRejection falls back to cached URL when getUrl fails',
+      () async {
+        final controller = await buildController();
+        controller.updateWebPaneVisitedUrl(
+          0,
+          AppSettings.defaultAiStudioImageUrl,
+        );
+        controller.updateWebPaneLoading(0, false);
+
+        final fakeWebCtrl = InAppWebViewController.fromPlatform(
+          platform: FakePlatformInAppWebViewController(
+            onCallAsyncJavaScript: (_) async => null,
+            getUrlOverride: () async =>
+                throw StateError('platform channel unavailable'),
+          ),
+        );
+
+        final rejection =
+            await controller.webView.checkPaneOriginRejection(0, fakeWebCtrl);
+        expect(rejection, isNull);
+      },
+    );
+
+    test(
+      'checkPaneOriginRejection rejects login URL even when cache says AI Studio',
+      () async {
+        final controller = await buildController();
+        controller.updateWebPaneVisitedUrl(
+          0,
+          AppSettings.defaultAiStudioImageUrl,
+        );
+
+        final fakeWebCtrl = InAppWebViewController.fromPlatform(
+          platform: FakePlatformInAppWebViewController(
+            url: WebUri('https://accounts.google.com/signin'),
+            onCallAsyncJavaScript: (_) async => null,
+          ),
+        );
+
+        final rejection =
+            await controller.webView.checkPaneOriginRejection(0, fakeWebCtrl);
+        expect(rejection, 'ログイン画面のため送信スキップ');
+      },
+    );
+  });
 }
 
 class _CapturingMockClient extends http.BaseClient {
