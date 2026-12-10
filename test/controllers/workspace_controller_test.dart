@@ -4636,7 +4636,248 @@ void main() {
         expect(controller.apiAutoBatchGeneratedCount, 1);
       },
     );
+
+    test(
+      'Unit 3 controller fixes: catch deleted-session suppression, stopApiAutoBatch during pendingSettings, headless history, webView listener updates, and prompt library read/write race',
+      () async {
+        // 1. handleWebviewCapturedImage catch block suppresses error when target session is deleted mid-persist.
+        final saveErrRepo = _PersistThrowAfterDeleteRepo(
+          databasePathOverride: p.join(tempDir.path, 'u3_catch_del.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'u3_catch_del_imgs')),
+        );
+        addTearDown(saveErrRepo.close);
+        final catchCtrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: saveErrRepo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+        );
+        addTearDown(catchCtrl.dispose);
+        await catchCtrl.initialize();
+
+        final imgBytes = Uint8List(1024)..setAll(0, valid1x1Png);
+        final imgB64 = base64Encode(imgBytes);
+        await catchCtrl.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: imgB64,
+          mimeType: 'image/png',
+        );
+        final sessionId = catchCtrl.sessions.single.id;
+        expect(catchCtrl.activeWebviewSessionId, sessionId);
+
+        saveErrRepo.persistStartGate = Completer<void>();
+        saveErrRepo.persistProceedGate = Completer<void>();
+        final midSaveCapture = catchCtrl.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: imgB64,
+          mimeType: 'image/png',
+        );
+        await saveErrRepo.persistStartGate!.future;
+        // Deleting clears _activeSessionId immediately!
+        await catchCtrl.deleteSession(sessionId);
+        expect(catchCtrl.activeWebviewSessionId, isNull);
+
+        saveErrRepo.persistProceedGate!.completeError(StateError('Session removed'));
+        expect(await midSaveCapture, isTrue);
+        expect(catchCtrl.paneStates[0].lastStatusMessage, isNot(contains('画像保存エラー')));
+
+        // 2. startApiAutoBatch stopped during pendingSettings sends 0 API requests + webView listener sees generating transitions.
+        final slowSettings = SlowSettingsService();
+        var apiCalls = 0;
+        final webViewGeneratingStates = <bool>[];
+        final apiService = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => _CapturingMockClient((_) async {
+            apiCalls++;
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(apiService.dispose);
+        final apiCtrl = WorkspaceController(
+          settingsService: slowSettings,
+          libraryRepository: repo,
+          geminiApiService: apiService,
+          profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+        );
+        addTearDown(apiCtrl.dispose);
+        await apiCtrl.initialize();
+        apiCtrl.setMode(WorkspaceMode.api);
+        await apiCtrl.updateSettings(
+          apiCtrl.settings.copyWith(geminiApiKey: 'AIzaUnit3CostStopKey'),
+        );
+        apiCtrl.webView.addListener(() {
+          webViewGeneratingStates.add(apiCtrl.webView.paneStates[0].isApiGenerating);
+        });
+
+        slowSettings.saveGate = Completer<void>();
+        final slowUpdate = apiCtrl.updateSettings(
+          apiCtrl.settings.copyWith(geminiApiKey: 'AIzaUnit3CostStopKey'),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final stoppedBatch = apiCtrl.startApiAutoBatch(
+          prompt: 'must abort before billing',
+          targetCount: 2,
+        );
+        for (var i = 0; i < 40 && !apiCtrl.isBroadcasting; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        apiCtrl.stopApiAutoBatch();
+        slowSettings.saveGate!.complete();
+        await slowUpdate;
+        await stoppedBatch;
+        expect(apiCalls, 0);
+
+        await apiCtrl.broadcastPromptAndImages(prompt: 'notify webview listener');
+        expect(apiCalls, greaterThanOrEqualTo(1));
+        expect(webViewGeneratingStates, containsAllInOrder([true, false]));
+
+        // 3. startHeadlessAutoBatch records prompt history once started + prompt read/write race safety.
+        final promptSeqRepo = _SlowPromptSeqRepository(
+          databasePathOverride: p.join(tempDir.path, 'u3_prompt_race.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'u3_prompt_race_imgs')),
+        );
+        addTearDown(promptSeqRepo.close);
+        final promptCtrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: promptSeqRepo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(supportsMultiAccountOverride: false),
+        );
+        addTearDown(promptCtrl.dispose);
+        await promptCtrl.initialize();
+        promptCtrl.setMode(WorkspaceMode.webview);
+        await promptCtrl.setWebViewContentMode(WebViewContentMode.image);
+        await promptCtrl.setHeadlessMode(true);
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (_) {},
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (_) async {
+              final token = promptCtrl.headlessBatch.snapshotCaptureBatchToken();
+              promptCtrl.headlessBatch.recordCapturedImage(
+                paneIndex: 0,
+                captureRunSeq: token.$1,
+                captureRound: token.$2,
+                remainingInBatch: 0,
+              );
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'filesInjected': 0,
+                  'promptInjected': true,
+                  'submitted': true,
+                  'submitMethod': 'button.click',
+                  'rateLimited': false,
+                  'error': null,
+                }),
+              );
+            },
+          ),
+        );
+        promptCtrl.registerWebController(0, fakeCtrl);
+        promptCtrl.toggleTargetPane(1);
+        promptCtrl.toggleTargetPane(2);
+        promptCtrl.toggleTargetPane(3);
+        await promptCtrl.startHeadlessAutoBatch(
+          prompt: 'headless recorded history',
+          targetCount: 1,
+          pollIntervalMs: 10,
+          roundTimeoutMs: 500,
+          postResetDelayMs: 10,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(
+          promptCtrl.promptHistory.any((h) => h.prompt == 'headless recorded history'),
+          isTrue,
+        );
+
+        // Concurrent refreshPromptLibrary must NOT drop savePromptTemplate / recordPromptHistory.
+        final tGate = Completer<void>();
+        final hGate = Completer<void>();
+        promptSeqRepo.listTemplatesGate = tGate;
+        promptSeqRepo.listHistoryGate = hGate;
+        final staleRefresh = promptCtrl.refreshPromptLibrary();
+        await Future<void>.delayed(Duration.zero);
+
+        promptSeqRepo.listTemplatesGate = null;
+        promptSeqRepo.listHistoryGate = null;
+        await promptCtrl.savePromptTemplate(
+          title: 'Concurrent Saved',
+          content: 'Keep me in memory',
+        );
+        await promptCtrl.recordPromptHistory('Concurrent History');
+        tGate.complete();
+        hGate.complete();
+        await staleRefresh;
+
+        expect(
+          promptCtrl.promptTemplates.any((t) => t.title == 'Concurrent Saved'),
+          isTrue,
+        );
+        expect(
+          promptCtrl.promptHistory.any((h) => h.prompt == 'Concurrent History'),
+          isTrue,
+        );
+      },
+    );
   });
+}
+
+class _PersistThrowAfterDeleteRepo extends LibraryRepository {
+  _PersistThrowAfterDeleteRepo({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  Completer<void>? persistStartGate;
+  Completer<void>? persistProceedGate;
+
+  @override
+  Future<GeneratedImageRecord> saveImageBytes({
+    required String sessionId,
+    required int paneIndex,
+    required Uint8List bytes,
+    required String mimeType,
+    required WorkspaceMode sourceMode,
+    required String modelId,
+    int? durationMs,
+    String? captionText,
+  }) async {
+    final start = persistStartGate;
+    final proceed = persistProceedGate;
+    if (start != null && !start.isCompleted && proceed != null) {
+      start.complete();
+      await proceed.future;
+    }
+    return super.saveImageBytes(
+      sessionId: sessionId,
+      paneIndex: paneIndex,
+      bytes: bytes,
+      mimeType: mimeType,
+      sourceMode: sourceMode,
+      modelId: modelId,
+      durationMs: durationMs,
+      captionText: captionText,
+    );
+  }
 }
 
 class _CapturingMockClient extends http.BaseClient {

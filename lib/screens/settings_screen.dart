@@ -357,10 +357,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String errorPrefix,
   }) async {
     final wasBusy = widget.controller.isAnyBatchOrBroadcastRunning;
+    final prevNotice = widget.controller.lastGlobalNotice;
     await runGuardedUiAction(context, action, errorPrefix: errorPrefix);
-    if (!mounted || !wasBusy) return;
+    if (!mounted) return;
     final notice = widget.controller.lastGlobalNotice;
-    if (notice != null && notice.isNotEmpty) {
+    if (notice != null &&
+        notice.isNotEmpty &&
+        (wasBusy || notice != prevNotice)) {
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text(notice)));
     }

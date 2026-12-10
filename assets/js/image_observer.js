@@ -304,6 +304,9 @@ function aiStudioInstallImageObserver(config) {
       if (idx === -1) return null;
       const dataMimeMatch = text.substring(0, idx).match(/data:(image\/[^;]+)/i);
       const resolvedMime = blob.type || (dataMimeMatch ? dataMimeMatch[1] : 'image/png');
+      if (resolvedMime.toLowerCase().includes('svg')) {
+        return null;
+      }
       return {
         base64: text.substring(idx + 1),
         mimeType: resolvedMime,
@@ -510,14 +513,31 @@ function aiStudioInstallImageObserver(config) {
   }
 
   // 生成中は回収せず、出力が一定時間変化しないことを確認してから回収する
-  async function waitForStableFinalOutput() {
+  async function waitForStableFinalOutput(expectedSubmitAt) {
     const cfg = window.__aiStudioMultiConfig || {};
     const settleMs = Math.max(600, Number(cfg.settleMs) || 1200);
     const maxWaitMs = Math.max(settleMs, Number(cfg.maxIdleWaitMs) || 9000);
     const deadline = Date.now() + maxWaitMs;
     let lastSignature = null;
     let stableSince = 0;
+    const isStaleRun = () => {
+      const liveCfg = window.__aiStudioMultiConfig;
+      if (!liveCfg || !liveCfg.autoCaptureEnabled) {
+        return true;
+      }
+      if (
+        liveCfg.requirePostSubmit &&
+        (!window.__aiStudioMultiLastSubmitAt ||
+          window.__aiStudioMultiLastSubmitAt !== expectedSubmitAt)
+      ) {
+        return true;
+      }
+      return false;
+    };
     while (Date.now() < deadline) {
+      if (isStaleRun()) {
+        return [];
+      }
       if (isGeneratingNow()) {
         lastSignature = null;
         stableSince = 0;
@@ -534,8 +554,11 @@ function aiStudioInstallImageObserver(config) {
         }
       }
       await sleep(250);
+      if (isStaleRun()) {
+        return [];
+      }
     }
-    if (isGeneratingNow()) return [];
+    if (isStaleRun() || isGeneratingNow()) return [];
     return collectAutoCandidates();
   }
 
@@ -666,7 +689,7 @@ function aiStudioInstallImageObserver(config) {
     if (pending.length === 0) return 0;
     if (pending.every((img) => isAlreadyCaptured(img) || isRetryExhausted(img))) return 0;
 
-    const finals = await waitForStableFinalOutput();
+    const finals = await waitForStableFinalOutput(submitAtAtStart);
     const latestCfg = window.__aiStudioMultiConfig;
     if (!latestCfg || !latestCfg.autoCaptureEnabled) {
       return 0;

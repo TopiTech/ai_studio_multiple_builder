@@ -47,6 +47,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   final List<GlobalKey> _webviewKeys = List.generate(4, (_) => GlobalKey());
   bool _localFocusMode = false;
   bool _hasMountedWebview = false;
+  bool _isExporting = false;
   late int _lastPromptRestoreSeq;
 
   @override
@@ -138,36 +139,43 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     }
     return PopupMenuButton<String>(
       key: const ValueKey('workspace_latest_download_menu'),
+      enabled: !_isExporting,
       tooltip: '最新画像をダウンロード',
-      onSelected: (value) {
-        if (value == 'single') {
-          safeUnawaited(
-            saveSingleGeneratedImage(context, ctrl, latest.images.last),
-          );
-        } else if (value == 'picked') {
-          safeUnawaited(
-            exportSessionWithPicker(
+      onSelected: (value) async {
+        if (value == 'compare') {
+          _openSessionCompare(latest.id);
+          return;
+        }
+        if (_isExporting) return;
+        setState(() => _isExporting = true);
+        try {
+          if (value == 'single') {
+            await saveSingleGeneratedImage(context, ctrl, latest.images.last);
+          } else if (value == 'picked') {
+            await exportSessionWithPicker(
               context,
               ctrl,
               latest,
               pickedOnly: true,
               pickDirectoryOverride: widget.pickDirectoryOverride,
               safWriterOverride: widget.safWriterOverride,
-            ),
-          );
-        } else if (value == 'all') {
-          safeUnawaited(
-            exportSessionWithPicker(
+            );
+          } else if (value == 'all') {
+            await exportSessionWithPicker(
               context,
               ctrl,
               latest,
               pickedOnly: false,
               pickDirectoryOverride: widget.pickDirectoryOverride,
               safWriterOverride: widget.safWriterOverride,
-            ),
-          );
-        } else if (value == 'compare') {
-          _openSessionCompare(latest.id);
+            );
+          }
+        } finally {
+          if (mounted) {
+            setState(() => _isExporting = false);
+          } else {
+            _isExporting = false;
+          }
         }
       },
       itemBuilder: (_) => [
@@ -199,10 +207,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
       ],
       child: compact
-          ? const SizedBox(
+          ? SizedBox(
               width: 32,
               height: 32,
-              child: Icon(Icons.download_outlined, size: 19),
+              child: _isExporting
+                  ? const Center(
+                      child: SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  : const Icon(Icons.download_outlined, size: 19),
             )
           : Focus(
               canRequestFocus: false,
@@ -210,7 +226,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               child: IgnorePointer(
                 child: OutlinedButton.icon(
                   onPressed: () {},
-                  icon: const Icon(Icons.download_outlined, size: 15),
+                  icon: _isExporting
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_outlined, size: 15),
                   label: Text('保存 (${latest.images.length})'),
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,

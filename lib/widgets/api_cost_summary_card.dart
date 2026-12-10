@@ -42,14 +42,15 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
       _summary = null;
       _error = null;
       _isLoading = false;
+      _isClearing = false;
       if (widget.autoLoad) {
         safeUnawaited(_refreshSummary());
       }
     }
   }
 
-  Future<void> _refreshSummary() async {
-    if (_isLoading) return;
+  Future<void> _refreshSummary({bool force = false}) async {
+    if (_isLoading && !force) return;
     final seq = ++_loadSeq;
     final controller = widget.controller;
     setState(() {
@@ -99,21 +100,26 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    final clearingController = widget.controller;
     setState(() => _isClearing = true);
     try {
-      await widget.controller.clearApiCostLogs();
-      if (!mounted) return;
+      await clearingController.clearApiCostLogs();
+      if (!mounted || !identical(widget.controller, clearingController)) {
+        return;
+      }
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(const SnackBar(content: Text('API コストログをリセットしました。')));
-      await _refreshSummary();
+      await _refreshSummary(force: true);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.controller, clearingController)) {
+        return;
+      }
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(SnackBar(content: Text('コストログの削除に失敗しました: $e')));
     } finally {
-      if (mounted) {
+      if (mounted && identical(widget.controller, clearingController)) {
         setState(() => _isClearing = false);
       }
     }

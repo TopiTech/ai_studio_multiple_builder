@@ -136,11 +136,11 @@ class SettingsService {
     }
 
     final legacyApiKey = _safeGetString(prefs, _kGeminiApiKey);
-    if ((secureApiKey == null || secureApiKey.isEmpty) &&
-        legacyApiKey != null &&
-        legacyApiKey.isNotEmpty) {
+    final trimmedLegacy = legacyApiKey?.trim() ?? '';
+    if ((secureApiKey == null || secureApiKey.trim().isEmpty) &&
+        trimmedLegacy.isNotEmpty) {
       try {
-        await _secureStorage.write(key: _kGeminiApiKey, value: legacyApiKey);
+        await _secureStorage.write(key: _kGeminiApiKey, value: trimmedLegacy);
         await prefs.remove(_kGeminiApiKey);
       } catch (e) {
         // 例外メッセージに平文キーやストレージ内部情報が含まれ得るため、
@@ -150,13 +150,13 @@ class SettingsService {
           '(${e.runtimeType})',
         );
       }
-      return legacyApiKey;
+      return trimmedLegacy;
     }
 
     if (prefs.containsKey(_kGeminiApiKey)) {
       await prefs.remove(_kGeminiApiKey);
     }
-    return secureApiKey ?? '';
+    return secureApiKey?.trim() ?? '';
   }
 
   Future<AppSettings> load() async {

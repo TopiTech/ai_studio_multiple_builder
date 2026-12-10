@@ -882,6 +882,61 @@ void main() {
         broadcast,
         contains('if (window.__aiStudioMultiRetryCounts instanceof Map) {\n          window.__aiStudioMultiRetryCounts.clear();\n        }'),
       );
+      expect(observer, contains('async function waitForStableFinalOutput(expectedSubmitAt)'));
+      expect(observer, contains('const finals = await waitForStableFinalOutput(submitAtAtStart);'));
+      expect(observer, contains('if (resolvedMime.toLowerCase().includes(\'svg\')) {'));
+    });
+
+    test('ImageResolution.tryFromApiValue, ThinkingLevel.tryFromApiValue, PaneGenerationOverride.fromMap, and ApiCostLogEntry.fromMap validate corrupted inputs', () {
+      expect(ImageResolution.tryFromApiValue('2k'), ImageResolution.twoK);
+      expect(ImageResolution.tryFromApiValue('corrupt'), isNull);
+      expect(ImageResolution.tryFromApiValue(''), isNull);
+      expect(ImageResolution.tryFromApiValue(null), isNull);
+
+      expect(ThinkingLevel.tryFromApiValue('HIGH'), ThinkingLevel.high);
+      expect(ThinkingLevel.tryFromApiValue('corrupt'), isNull);
+      expect(ThinkingLevel.tryFromApiValue(''), isNull);
+      expect(ThinkingLevel.tryFromApiValue(null), isNull);
+
+      expect(
+        PaneGenerationOverride.fromMap({
+          'imageResolution': 'corrupt',
+          'thinkingLevel': '99-unknown',
+        }),
+        isNull,
+      );
+      final partialValid = PaneGenerationOverride.fromMap({
+        'modelId': 'gemini-3-pro-image',
+        'imageResolution': 'corrupt',
+        'thinkingLevel': 'high',
+      });
+      expect(partialValid?.modelId, 'gemini-3-pro-image');
+      expect(partialValid?.imageResolution, isNull);
+      expect(partialValid?.thinkingLevel, ThinkingLevel.high);
+
+      final invalidNumsCost = ApiCostLogEntry.fromMap({
+        'id': 'c-bad',
+        'model_id': 'gemini-nano-banana-3',
+        'resolution': '1K',
+        'image_count': -3,
+        'estimated_usd': double.nan,
+        'created_at': double.infinity,
+      });
+      expect(invalidNumsCost.imageCount, 0);
+      expect(invalidNumsCost.estimatedUsd, 0.0);
+      expect(invalidNumsCost.createdAt.millisecondsSinceEpoch, 0);
+
+      final nanCountCost = ApiCostLogEntry.fromMap({
+        'id': 'c-nan',
+        'model_id': 'gemini-nano-banana-3',
+        'resolution': '1K',
+        'image_count': double.nan,
+        'estimated_usd': double.infinity,
+        'created_at': double.negativeInfinity,
+      });
+      expect(nanCountCost.imageCount, 0);
+      expect(nanCountCost.estimatedUsd, 0.0);
+      expect(nanCountCost.createdAt.millisecondsSinceEpoch, 0);
     });
   });
 }

@@ -235,5 +235,92 @@ void main() {
       expect(library.sessions, hasLength(1));
       expect(library.isLoadingMore, isFalse);
     });
+
+    test('LibraryController blocks loadSessionById, recordSavedImage, and loadMoreSessions while session is mid-deletion', () async {
+      final gatedRepo = _MidDeletionRepo(
+        databasePathOverride: p.join(tempDir.path, 'mid_del.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'mid_del_imgs')),
+      );
+      addTearDown(gatedRepo.close);
+
+      final library = LibraryController(repository: gatedRepo, pageSize: 1);
+      addTearDown(library.dispose);
+
+      final s1 = await library.createSession(
+        prompt: 'first',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+      );
+      final rec1 = await library.persistImageBytes(
+        sessionId: s1.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      final s2 = await library.createSession(
+        prompt: 'second',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+      );
+      await library.persistImageBytes(
+        sessionId: s2.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+
+      await library.refreshLibrary();
+      expect(library.sessions.map((s) => s.id), [s2.id]);
+      expect(library.hasMoreSessions, isTrue);
+
+      gatedRepo.listSessionsGate = Completer<void>();
+      final loadMoreFuture = library.loadMoreSessions();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      gatedRepo.deleteGate = Completer<void>();
+      final deleteFuture = library.deleteSession(s1.id);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      // Mid-deletion guards: loadSessionById and recordSavedImage must ignore s1.
+      expect(await library.loadSessionById(s1.id), isNull);
+      library.recordSavedImage(s1.id, rec1);
+      expect(library.findSessionById(s1.id)?.images, isEmpty);
+
+      // Even if loadMoreSessions completes (before mutationSeq mismatch or if racing),
+      // mid-deletion guard skips adding s1.
+      gatedRepo.listSessionsGate!.complete();
+      await loadMoreFuture;
+      expect(library.sessions.any((s) => s.id == s1.id), isFalse);
+
+      gatedRepo.deleteGate!.complete();
+      await deleteFuture;
+    });
   });
+}
+
+class _MidDeletionRepo extends Unit2AuditRepository {
+  _MidDeletionRepo({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  Completer<void>? deleteGate;
+
+  @override
+  Future<void> deleteSession(String sessionId) async {
+    final gate = deleteGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    await super.deleteSession(sessionId);
+  }
 }

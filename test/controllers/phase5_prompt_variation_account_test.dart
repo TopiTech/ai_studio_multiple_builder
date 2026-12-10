@@ -203,8 +203,20 @@ void main() {
         ['keep {a|b} literal and x', 'keep {a|b} literal and y'],
       );
       expect(
+        PromptVariationUtils.expand(r'\{a\|b\}'),
+        ['{a|b}'],
+      );
+      expect(
+        PromptVariationUtils.expand(r'hello \{world\}'),
+        ['hello {world}'],
+      );
+      expect(
         PromptVariationUtils.containsVariationSyntax('{"not": "choice"}'),
         isFalse,
+      );
+      expect(
+        PromptVariationUtils.expand('{"not": "choice"}'),
+        ['{"not": "choice"}'],
       );
 
       // Cross-product expansion is capped so a large template cannot explode

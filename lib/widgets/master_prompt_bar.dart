@@ -659,12 +659,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: widget.promptController,
                   builder: (context, value, _) {
-                    final hasSyntax =
-                        PromptVariationUtils.containsVariationSyntax(
-                          value.text,
-                        );
+                    final expandedVariations = PromptVariationUtils.expand(
+                      value.text,
+                    );
+                    final hasSyntax = expandedVariations.length > 1;
                     final expandedMap = hasSyntax
-                        ? ctrl.previewExpandedPrompts(value.text)
+                        ? ctrl.previewExpandedPrompts(
+                            value.text,
+                            preExpanded: expandedVariations,
+                          )
                         : const <int, String>{};
                     return Container(
                       margin: const EdgeInsets.only(bottom: 6),

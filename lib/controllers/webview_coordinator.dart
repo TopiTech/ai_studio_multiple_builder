@@ -202,6 +202,9 @@ class WebViewCoordinator extends ChangeNotifier {
       _mode() == WorkspaceMode.webview &&
       _webViewContentMode() == WebViewContentMode.image;
 
+  bool get _isHeadlessBusy =>
+      _headlessBatch.isRunning || _headlessBatch.isCleaningUp;
+
   static bool isValidPaneIndex(int paneIndex) => paneIndex >= 0 && paneIndex < 4;
 
   void _safeNotifyListeners() {
@@ -209,6 +212,8 @@ class WebViewCoordinator extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  void notifyPaneStatesChanged() => _safeNotifyListeners();
 
   @override
   void dispose() {
@@ -514,7 +519,7 @@ class WebViewCoordinator extends ChangeNotifier {
             currentContentModeSeq != null &&
             contentModeSeq != currentContentModeSeq()) ||
         _isBroadcasting() ||
-        _headlessBatch.isRunning ||
+        _isHeadlessBusy ||
         !_isWebViewImageMode) {
       return;
     }
@@ -564,7 +569,7 @@ class WebViewCoordinator extends ChangeNotifier {
           contentModeSeq != currentContentModeSeq() ||
           navSeq != _navigationSeq ||
           _isBroadcasting() ||
-          _headlessBatch.isRunning ||
+          _isHeadlessBusy ||
           _mode() != WorkspaceMode.webview) {
         return;
       }
@@ -588,7 +593,7 @@ class WebViewCoordinator extends ChangeNotifier {
             contentModeSeq != currentContentModeSeq() ||
             navSeq != _navigationSeq ||
             _isBroadcasting() ||
-            _headlessBatch.isRunning ||
+            _isHeadlessBusy ||
             _mode() != WorkspaceMode.webview) {
           return;
         }
@@ -629,7 +634,7 @@ class WebViewCoordinator extends ChangeNotifier {
   }
 
   Future<void> navigateAllActivePanesToActiveUrl() async {
-    if (_isDisposed || _headlessBatch.isRunning) return;
+    if (_isDisposed || _isHeadlessBusy) return;
     final navSeq = ++_navigationSeq;
     resetSessionContext();
     final count = _activePaneCount();
@@ -639,7 +644,7 @@ class WebViewCoordinator extends ChangeNotifier {
       if (_isDisposed ||
           navSeq != _navigationSeq ||
           _isBroadcasting() ||
-          _headlessBatch.isRunning ||
+          _isHeadlessBusy ||
           _mode() != WorkspaceMode.webview) {
         return;
       }
@@ -657,7 +662,7 @@ class WebViewCoordinator extends ChangeNotifier {
             _isDisposed ||
             navSeq != _navigationSeq ||
             _isBroadcasting() ||
-            _headlessBatch.isRunning ||
+            _isHeadlessBusy ||
             _mode() != WorkspaceMode.webview) {
           return;
         }
@@ -680,7 +685,7 @@ class WebViewCoordinator extends ChangeNotifier {
   Future<void> navigatePaneToTargetUrl(int paneIndex) async {
     if (_isDisposed ||
         !isValidPaneIndex(paneIndex) ||
-        _headlessBatch.isRunning ||
+        _isHeadlessBusy ||
         _isBroadcasting() ||
         _mode() != WorkspaceMode.webview) {
       return;
@@ -821,7 +826,7 @@ class WebViewCoordinator extends ChangeNotifier {
     if (!isValidPaneIndex(paneIndex) ||
         _isDisposed ||
         _isBroadcasting() ||
-        _headlessBatch.isRunning) {
+        _isHeadlessBusy) {
       return;
     }
     _markPendingRunSettingsSync(paneIndex);
@@ -842,7 +847,7 @@ class WebViewCoordinator extends ChangeNotifier {
   }
 
   Future<void> _syncSiblingLoginPanes({required int sourcePaneIndex}) async {
-    if (_isDisposed || _isBroadcasting() || _headlessBatch.isRunning) return;
+    if (_isDisposed || _isBroadcasting() || _isHeadlessBusy) return;
     final accountIndex = accountIndexForPane(sourcePaneIndex);
     final navSeq = _navigationSeq;
     var synced = 0;
@@ -850,7 +855,7 @@ class WebViewCoordinator extends ChangeNotifier {
     for (var i = 0; i < _activePaneCount(); i++) {
       if (_isDisposed ||
           _isBroadcasting() ||
-          _headlessBatch.isRunning ||
+          _isHeadlessBusy ||
           _mode() != WorkspaceMode.webview ||
           navSeq != _navigationSeq) {
         return;
@@ -872,7 +877,7 @@ class WebViewCoordinator extends ChangeNotifier {
 
     if (_isDisposed ||
         _isBroadcasting() ||
-        _headlessBatch.isRunning ||
+        _isHeadlessBusy ||
         _mode() != WorkspaceMode.webview ||
         navSeq != _navigationSeq) {
       return;
@@ -911,7 +916,7 @@ class WebViewCoordinator extends ChangeNotifier {
         'https://accounts.google.com/AccountChooser?continue=${Uri.encodeComponent(targetUrlForPane(targetPane))}';
     await openUrlInPane(targetPane, loginUrl);
     if (_isDisposed) return;
-    if (_isBroadcasting() || _headlessBatch.isRunning) {
+    if (_isBroadcasting() || _isHeadlessBusy) {
       return;
     }
     _setGlobalNotice(
@@ -933,7 +938,7 @@ class WebViewCoordinator extends ChangeNotifier {
       if (_isDisposed ||
           navSeq != _navigationSeq ||
           _isBroadcasting() ||
-          _headlessBatch.isRunning) {
+          _isHeadlessBusy) {
         return;
       }
       final controller = _webControllers[paneIndex];
@@ -944,7 +949,7 @@ class WebViewCoordinator extends ChangeNotifier {
             _isDisposed ||
             navSeq != _navigationSeq ||
             _isBroadcasting() ||
-            _headlessBatch.isRunning) {
+            _isHeadlessBusy) {
           return;
         }
       }
@@ -960,7 +965,7 @@ class WebViewCoordinator extends ChangeNotifier {
     if (_isDisposed ||
         navSeq != _navigationSeq ||
         _isBroadcasting() ||
-        _headlessBatch.isRunning) {
+        _isHeadlessBusy) {
       return;
     }
     if (targetPanes.isNotEmpty) {
@@ -977,7 +982,7 @@ class WebViewCoordinator extends ChangeNotifier {
     final cleared = await _profileManager.clearAccountCookies(accountIndex);
     if (_isDisposed) return false;
     final label = _settings().accountLabel(accountIndex);
-    if (_isBroadcasting() || _headlessBatch.isRunning) {
+    if (_isBroadcasting() || _isHeadlessBusy) {
       _setGlobalNotice(
         cleared
             ? '$label からログアウトしました（一斉送信中/自動生成中のため画面の再読み込みはスキップしました）。'
@@ -995,7 +1000,7 @@ class WebViewCoordinator extends ChangeNotifier {
         if (_isDisposed ||
             navSeq != _navigationSeq ||
             _isBroadcasting() ||
-            _headlessBatch.isRunning) {
+            _isHeadlessBusy) {
           return true;
         }
         _paneWasOnLoginPage[paneIndex] = false;
@@ -1009,7 +1014,7 @@ class WebViewCoordinator extends ChangeNotifier {
       if (_isDisposed ||
           navSeq != _navigationSeq ||
           _isBroadcasting() ||
-          _headlessBatch.isRunning) {
+          _isHeadlessBusy) {
         return true;
       }
       notice = '$label からログアウトしました。';
@@ -1065,7 +1070,7 @@ class WebViewCoordinator extends ChangeNotifier {
       if (_isDisposed ||
           navSeq != _navigationSeq ||
           _isBroadcasting() ||
-          _headlessBatch.isRunning ||
+          _isHeadlessBusy ||
           _mode() != WorkspaceMode.webview) {
         return;
       }
@@ -1077,7 +1082,7 @@ class WebViewCoordinator extends ChangeNotifier {
             _isDisposed ||
             navSeq != _navigationSeq ||
             _isBroadcasting() ||
-            _headlessBatch.isRunning ||
+            _isHeadlessBusy ||
             _mode() != WorkspaceMode.webview) {
           return;
         }
@@ -1214,7 +1219,7 @@ class WebViewCoordinator extends ChangeNotifier {
       return false;
     }
     final rejection = await checkPaneOriginRejection(paneIndex, controller);
-    if (_isDisposed || _isBroadcasting() || _headlessBatch.isRunning) {
+    if (_isDisposed || _isBroadcasting() || _isHeadlessBusy) {
       return false;
     }
     if (rejection != null) {
@@ -1243,7 +1248,7 @@ class WebViewCoordinator extends ChangeNotifier {
                 'window.__aiStudioMultiManualScan && window.__aiStudioMultiManualScan();',
           )
           .timeout(_webviewCommandTimeout);
-      if (_isDisposed || _isBroadcasting() || _headlessBatch.isRunning) {
+      if (_isDisposed || _isBroadcasting() || _isHeadlessBusy) {
         return false;
       }
       _setGlobalNotice('画面${paneIndex + 1} の画像スキャンを実行しました。', notify: true);
@@ -1262,13 +1267,13 @@ class WebViewCoordinator extends ChangeNotifier {
     if (_rejectIfBroadcasting('画像を回収する操作')) return 0;
     var triggered = 0;
     for (var i = 0; i < _activePaneCount(); i++) {
-      if (_isDisposed || _isBroadcasting() || _headlessBatch.isRunning) {
+      if (_isDisposed || _isBroadcasting() || _isHeadlessBusy) {
         break;
       }
       final controller = _webControllers[i];
       if (controller == null) continue;
       final rejection = await checkPaneOriginRejection(i, controller);
-      if (_isDisposed || _isBroadcasting() || _headlessBatch.isRunning) {
+      if (_isDisposed || _isBroadcasting() || _isHeadlessBusy) {
         break;
       }
       if (rejection != null) continue;
@@ -1290,7 +1295,7 @@ class WebViewCoordinator extends ChangeNotifier {
         triggered++;
       } catch (_) {}
     }
-    if (_isDisposed || _isBroadcasting() || _headlessBatch.isRunning) {
+    if (_isDisposed || _isBroadcasting() || _isHeadlessBusy) {
       return triggered;
     }
     _setGlobalNotice('$triggered 画面から画像スキャンを実行しました。', notify: true);
@@ -1376,6 +1381,7 @@ class WebViewCoordinator extends ChangeNotifier {
       captureRunSeq: captureBatchRunSeq,
       captureRound: captureBatchRound,
     );
+    String? targetSessionId;
 
     try {
       final bytes = cleanedBase64.length >= _computeBase64ThresholdLength
@@ -1394,6 +1400,7 @@ class WebViewCoordinator extends ChangeNotifier {
       }
 
       final sessionId = await _ensureWebviewSessionId();
+      targetSessionId = sessionId;
       if (_isDisposed) return false;
       if (isAutoCapture && !_effectiveAutoCapture()) return false;
       if (_library.isSessionDeleted(sessionId)) {
@@ -1447,9 +1454,9 @@ class WebViewCoordinator extends ChangeNotifier {
       return true;
     } catch (e) {
       if (_isDisposed) return false;
-      final activeSessionId = _activeSessionId;
-      if (activeSessionId != null &&
-          _library.isSessionDeleted(activeSessionId)) {
+      final checkSessionId = targetSessionId ?? _activeSessionId;
+      if (checkSessionId != null &&
+          _library.isSessionDeleted(checkSessionId)) {
         return true;
       }
       _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
@@ -1469,7 +1476,7 @@ class WebViewCoordinator extends ChangeNotifier {
 
   Future<void> onWebPaneLoadCompleted(int paneIndex) async {
     if (_isDisposed || !isValidPaneIndex(paneIndex)) return;
-    if (!_isWebViewImageMode || _isBroadcasting() || _headlessBatch.isRunning) {
+    if (!_isWebViewImageMode || _isBroadcasting() || _isHeadlessBusy) {
       return;
     }
     final controller = _webControllers[paneIndex];
@@ -1481,7 +1488,7 @@ class WebViewCoordinator extends ChangeNotifier {
     if (!shouldProceed ||
         _isDisposed ||
         _isBroadcasting() ||
-        _headlessBatch.isRunning ||
+        _isHeadlessBusy ||
         !_isWebViewImageMode ||
         _paneStates[paneIndex].isWebLoading) {
       return;
@@ -1498,12 +1505,12 @@ class WebViewCoordinator extends ChangeNotifier {
         forcedByReload &&
         !_isDisposed &&
         !_isBroadcasting() &&
-        !_headlessBatch.isRunning) {
+        !_isHeadlessBusy) {
       final retryOk = await _delayCancellable(1200);
       if (!retryOk ||
           _isDisposed ||
           _isBroadcasting() ||
-          _headlessBatch.isRunning ||
+          _isHeadlessBusy ||
           !_isWebViewImageMode ||
           _paneStates[paneIndex].isWebLoading) {
         return;
@@ -1516,7 +1523,7 @@ class WebViewCoordinator extends ChangeNotifier {
   Future<bool> applyRunSettingsToPane(int paneIndex, {bool silent = false}) {
     if (_isDisposed ||
         _isBroadcasting() ||
-        _headlessBatch.isRunning ||
+        _isHeadlessBusy ||
         !isValidPaneIndex(paneIndex) ||
         !_isWebViewImageMode) {
       return Future<bool>.value(false);
@@ -1535,7 +1542,7 @@ class WebViewCoordinator extends ChangeNotifier {
   }) {
     if (_isDisposed ||
         _isBroadcasting() ||
-        (!allowDuringHeadlessAutoBatch && _headlessBatch.isRunning) ||
+        (!allowDuringHeadlessAutoBatch && _isHeadlessBusy) ||
         !isValidPaneIndex(paneIndex) ||
         !_isWebViewImageMode) {
       return Future<bool>.value(false);
@@ -1575,7 +1582,7 @@ class WebViewCoordinator extends ChangeNotifier {
   }) async {
     if (_isDisposed ||
         _isBroadcasting() ||
-        (!allowDuringHeadlessAutoBatch && _headlessBatch.isRunning) ||
+        (!allowDuringHeadlessAutoBatch && _isHeadlessBusy) ||
         !isValidPaneIndex(paneIndex) ||
         !_isWebViewImageMode ||
         seq != _settingsSyncSeq[paneIndex]) {
@@ -1594,7 +1601,7 @@ class WebViewCoordinator extends ChangeNotifier {
     final rejection = await checkPaneOriginRejection(paneIndex, controller);
     if (_isDisposed ||
         _isBroadcasting() ||
-        (!allowDuringHeadlessAutoBatch && _headlessBatch.isRunning) ||
+        (!allowDuringHeadlessAutoBatch && _isHeadlessBusy) ||
         !_isWebViewImageMode ||
         seq != _settingsSyncSeq[paneIndex] ||
         !identical(_webControllers[paneIndex], controller)) {
@@ -1641,7 +1648,7 @@ class WebViewCoordinator extends ChangeNotifier {
           .timeout(const Duration(seconds: 20));
       if (_isDisposed ||
           _isBroadcasting() ||
-          (!allowDuringHeadlessAutoBatch && _headlessBatch.isRunning) ||
+          (!allowDuringHeadlessAutoBatch && _isHeadlessBusy) ||
           !_isWebViewImageMode ||
           seq != _settingsSyncSeq[paneIndex] ||
           !identical(_webControllers[paneIndex], controller)) {
@@ -1731,7 +1738,7 @@ class WebViewCoordinator extends ChangeNotifier {
   }) async {
     if (_isDisposed ||
         _isBroadcasting() ||
-        _headlessBatch.isRunning ||
+        _isHeadlessBusy ||
         !_isWebViewImageMode) {
       return;
     }
@@ -2062,6 +2069,7 @@ class WebViewCoordinator extends ChangeNotifier {
       computeBroadcastDelays: computeBroadcastDelays,
       computeWebviewExtraSubmitDelays: computeWebviewExtraSubmitDelays,
       accountIndexForPane: accountIndexForPane,
+      targetUrlForPane: targetUrlForPane,
     );
   }
 }

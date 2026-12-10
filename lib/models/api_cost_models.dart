@@ -37,10 +37,12 @@ class ApiCostLogEntry {
       id: map['id'] as String? ?? '',
       modelId: map['model_id'] as String? ?? '',
       resolution: map['resolution'] as String? ?? '1K',
-      imageCount: rawImageCount is num ? rawImageCount.toInt() : 0,
+      imageCount: (rawImageCount is num && rawImageCount.isFinite && rawImageCount > 0)
+          ? rawImageCount.toInt()
+          : 0,
       estimatedUsd: safeEstimated,
       createdAt: DateTime.fromMillisecondsSinceEpoch(
-        rawCreated is num ? rawCreated.toInt() : 0,
+        (rawCreated is num && rawCreated.isFinite) ? rawCreated.toInt() : 0,
       ),
     );
   }

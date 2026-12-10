@@ -1967,6 +1967,105 @@ void main() {
         2,
       );
     });
+
+    test('GeminiApiService resolves mixed-case Retry-After and X-Goog-Upload-URL headers', () async {
+      var attempt = 0;
+      String? uploadedToUrl;
+      final pngBytes = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+      final tempDir = await Directory.systemTemp.createTemp('gemini_hdr_case_');
+      addTearDown(() => deleteTempDirWithRetry(tempDir));
+      final largeBytes = Uint8List(20 * 1024 * 1024)
+        ..setRange(0, pngBytes.length, pngBytes);
+      final largeFile = File(p.join(tempDir.path, 'large_ref.png'));
+      await largeFile.writeAsBytes(largeBytes);
+
+      final okImgB64 = base64Encode(pngBytes);
+      final client = MockClient((request) async {
+        final urlStr = request.url.toString();
+        if (urlStr.contains('/upload/v1beta/files') &&
+            request.headers['X-Goog-Upload-Command'] == 'start') {
+          return http.Response(
+            '{}',
+            200,
+            headers: {
+              'X-Goog-Upload-URL':
+                  'https://generativelanguage.googleapis.com/upload/session-mixed',
+            },
+          );
+        }
+        if (urlStr ==
+            'https://generativelanguage.googleapis.com/upload/session-mixed') {
+          uploadedToUrl = urlStr;
+          return http.Response(
+            jsonEncode({
+              'file': {
+                'name': 'files/mixedcase123',
+                'uri': 'https://generativelanguage.googleapis.com/v1beta/files/mixedcase123',
+              },
+            }),
+            200,
+          );
+        }
+        if (request.method == 'DELETE') {
+          return http.Response('{}', 200);
+        }
+        attempt++;
+        if (attempt == 1) {
+          return http.Response(
+            '{"error":{"message":"rate limit"}}',
+            429,
+            headers: {'Retry-After': '0'},
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {'mimeType': 'image/png', 'data': okImgB64},
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final service = GeminiApiService(
+        httpClient: client,
+        maxRetries: 1,
+        baseRetryDelayMs: 5000,
+      );
+      addTearDown(service.dispose);
+
+      final results = await service.generateParallel(
+        paneIndices: const [0],
+        apiKey: 'AIzaTestKey123',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'test headers',
+        referenceImages: [
+          ReferenceImageItem(
+            filePath: largeFile.path,
+            fileName: 'large_ref.png',
+            mimeType: 'image/png',
+          ),
+        ],
+        aspectRatio: '1:1',
+        autoResizeReferenceImages: false,
+        useFilesApiFallback: true,
+      );
+
+      expect(results.single.isSuccess, isTrue);
+      expect(attempt, 2);
+      expect(
+        uploadedToUrl,
+        'https://generativelanguage.googleapis.com/upload/session-mixed',
+      );
+    });
   });
 }
 

@@ -627,6 +627,137 @@ void main() {
         expect(find.textContaining('2枚'), findsWidgets);
       },
     );
+
+    testWidgets(
+      'ApiCostSummaryCard resets _isClearing cleanly when controller swaps mid-clear and refreshes after clear',
+      (tester) async {
+        final clearGate1 = Completer<void>();
+        var calls1 = 0;
+        var calls2 = 0;
+        late Directory tempDir;
+        late _StubCostRepo repo1;
+        late _StubCostRepo repo2;
+        late WorkspaceController c1;
+        late WorkspaceController c2;
+
+        await tester.runAsync(() async {
+          tempDir = await Directory.systemTemp.createTemp('p6_cost_force_ref_');
+          repo1 = _StubCostRepo(
+            databasePathOverride: p.join(tempDir.path, 'force1.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'images1')),
+            onGetSummary: () async {
+              calls1++;
+              return const ApiCostSummary(
+                todayImages: 3,
+                todayUsd: 0.12,
+                monthImages: 3,
+                monthUsd: 0.12,
+                totalImages: 3,
+                totalUsd: 0.12,
+              );
+            },
+            onClear: () => clearGate1.future,
+          );
+          repo2 = _StubCostRepo(
+            databasePathOverride: p.join(tempDir.path, 'force2.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'images2')),
+            onGetSummary: () async {
+              calls2++;
+              if (calls2 == 1) {
+                return const ApiCostSummary(
+                  todayImages: 5,
+                  todayUsd: 0.25,
+                  monthImages: 5,
+                  monthUsd: 0.25,
+                  totalImages: 5,
+                  totalUsd: 0.25,
+                );
+              }
+              return ApiCostSummary.empty;
+            },
+          );
+          c1 = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo1,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          c2 = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo2,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await c1.initialize();
+          await c2.initialize();
+        });
+        addTearDown(() async {
+          if (!clearGate1.isCompleted) {
+            clearGate1.complete();
+          }
+          c1.dispose();
+          c2.dispose();
+          await tester.runAsync(() async {
+            await repo1.close();
+            await repo2.close();
+            await deleteTempDirWithRetry(tempDir);
+          });
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ApiCostSummaryCard(controller: c1)),
+          ),
+        );
+        await _pumpUntilIdle(
+          tester,
+          () => find.textContaining('3枚').evaluate().isNotEmpty,
+        );
+
+        // Start clearing on c1 while gate holds.
+        await tester.tap(find.byKey(const ValueKey('api_cost_clear_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('リセット'));
+        await tester.pump();
+
+        // Swap controller to c2 mid-clear: c2 must load and enable its clear button.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ApiCostSummaryCard(controller: c2)),
+          ),
+        );
+        await _pumpUntilIdle(
+          tester,
+          () => find.textContaining('5枚').evaluate().isNotEmpty,
+        );
+        final clearBtnOnC2 = tester.widget<OutlinedButton>(
+          find.byKey(const ValueKey('api_cost_clear_button')),
+        );
+        expect(clearBtnOnC2.onPressed, isNotNull);
+
+        // Late completion of c1 clear must not show stale SnackBar on c2.
+        clearGate1.complete();
+        await tester.pump();
+        expect(find.text('API コストログをリセットしました。'), findsNothing);
+
+        // Clear on c2 refreshes cleanly to 0枚.
+        await tester.tap(find.byKey(const ValueKey('api_cost_clear_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('リセット'));
+        await _pumpUntilIdle(
+          tester,
+          () => find.text('API コストログをリセットしました。').evaluate().isNotEmpty,
+        );
+        await _pumpUntilIdle(tester, () => calls2 >= 2);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('0枚'), findsWidgets);
+        expect(calls1, 1);
+      },
+    );
   });
 }
 
@@ -635,10 +766,16 @@ class _StubCostRepo extends LibraryRepository {
     required super.databasePathOverride,
     required super.storageDirOverride,
     required this.onGetSummary,
+    this.onClear,
   });
 
   final Future<ApiCostSummary> Function() onGetSummary;
+  final Future<void> Function()? onClear;
 
   @override
   Future<ApiCostSummary> getApiCostSummary({DateTime? now}) => onGetSummary();
+
+  @override
+  Future<void> clearApiCostLogs() =>
+      onClear != null ? onClear!() : super.clearApiCostLogs();
 }

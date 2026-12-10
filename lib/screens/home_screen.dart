@@ -77,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildLibraryBadge(IconData iconData) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: widget.controller.library,
       builder: (context, _) {
         final count = widget.controller.sessions.length;
         return Badge(

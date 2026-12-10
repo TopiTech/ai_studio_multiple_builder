@@ -145,11 +145,13 @@ class WorkspaceController extends ChangeNotifier {
 
   List<PromptTemplate> _promptTemplates = const [];
   int _promptTemplatesReadSeq = 0;
+  int _promptTemplatesMutationSeq = 0;
   List<PromptTemplate> get promptTemplates =>
       List.unmodifiable(_promptTemplates);
 
   List<PromptHistoryEntry> _promptHistory = const [];
   int _promptHistorySeq = 0;
+  int _promptHistoryMutationSeq = 0;
   List<PromptHistoryEntry> get promptHistory =>
       List.unmodifiable(_promptHistory);
 
@@ -721,7 +723,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!finalUaChanged &&
         finalActiveUrlChanged &&
         _mode == WorkspaceMode.webview &&
-        !_headlessBatch.isRunning) {
+        !_isHeadlessBusy) {
       await _webView.navigateAllActivePanesToActiveUrl();
     }
     if (!finalUaChanged && observerConfigChanged) {
@@ -1306,6 +1308,9 @@ class WorkspaceController extends ChangeNotifier {
         return (addedCount: 0, clipboardHadImage: false, notice: null);
       }
       await _pruneStaleClipboardTempFiles(dir);
+      if (_isDisposed) {
+        return (addedCount: 0, clipboardHadImage: false, notice: null);
+      }
       final fileName =
           'clipboard_${DateTime.now().millisecondsSinceEpoch}_${_clipboardUuid.v4().substring(0, 8)}.png';
       final filePath = p.join(dir.path, fileName);
@@ -1618,6 +1623,11 @@ class WorkspaceController extends ChangeNotifier {
         setGlobalNotice: _setGlobalNotice,
         refreshLibrary: _library.refreshLibrary,
         webAdapter: _webView.createHeadlessBatchAdapter(),
+        onBatchStarted: (startedPrompt) {
+          if (startedPrompt.isNotEmpty) {
+            safeUnawaited(_recordPromptHistorySafe(startedPrompt));
+          }
+        },
       );
     } finally {
       _releaseTempRefHolds(refHolds);
@@ -1729,8 +1739,22 @@ class WorkspaceController extends ChangeNotifier {
   Map<int, String> previewExpandedPrompts(
     String template, {
     List<int>? targets,
+    List<String>? preExpanded,
   }) {
     final targetIndices = targets ?? _selectedVisiblePaneIndices();
+    if (preExpanded != null) {
+      if (!_promptVariationMode) {
+        final base = template.trim();
+        return {for (final pane in targetIndices) pane: base};
+      }
+      if (preExpanded.isEmpty) {
+        return const {};
+      }
+      return {
+        for (var i = 0; i < targetIndices.length; i++)
+          targetIndices[i]: preExpanded[i % preExpanded.length],
+      };
+    }
     return PromptVariationUtils.assignPromptsToPanes(
       template: template,
       targets: targetIndices,
@@ -1739,17 +1763,21 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> refreshPromptLibrary() async {
+    final tMutBefore = _promptTemplatesMutationSeq;
+    final hMutBefore = _promptHistoryMutationSeq;
     final tSeq = ++_promptTemplatesReadSeq;
     final hSeq = ++_promptHistorySeq;
     final templates = await _libraryRepository.listPromptTemplates();
     final history = await _libraryRepository.listPromptHistory();
     if (_isDisposed) return;
     var changed = false;
-    if (tSeq == _promptTemplatesReadSeq) {
+    if (tSeq == _promptTemplatesReadSeq &&
+        tMutBefore == _promptTemplatesMutationSeq) {
       _promptTemplates = templates;
       changed = true;
     }
-    if (hSeq == _promptHistorySeq) {
+    if (hSeq == _promptHistorySeq &&
+        hMutBefore == _promptHistoryMutationSeq) {
       _promptHistory = history;
       changed = true;
     }
@@ -1764,37 +1792,55 @@ class WorkspaceController extends ChangeNotifier {
     required String content,
     String category = '',
   }) async {
-    final seq = ++_promptTemplatesReadSeq;
+    ++_promptTemplatesMutationSeq;
     final saved = await _libraryRepository.savePromptTemplate(
       id: id,
       title: title,
       content: content,
       category: category,
     );
-    if (_isDisposed || seq != _promptTemplatesReadSeq) return saved;
+    if (_isDisposed) return saved;
+    final readSeq = ++_promptTemplatesReadSeq;
+    final mutAfter = _promptTemplatesMutationSeq;
     final templates = await _libraryRepository.listPromptTemplates();
-    if (_isDisposed || seq != _promptTemplatesReadSeq) return saved;
+    if (_isDisposed ||
+        readSeq != _promptTemplatesReadSeq ||
+        mutAfter != _promptTemplatesMutationSeq) {
+      return saved;
+    }
     _promptTemplates = templates;
     _safeNotifyListeners();
     return saved;
   }
 
   Future<void> deletePromptTemplate(String id) async {
-    final seq = ++_promptTemplatesReadSeq;
+    ++_promptTemplatesMutationSeq;
     await _libraryRepository.deletePromptTemplate(id);
-    if (_isDisposed || seq != _promptTemplatesReadSeq) return;
+    if (_isDisposed) return;
+    final readSeq = ++_promptTemplatesReadSeq;
+    final mutAfter = _promptTemplatesMutationSeq;
     final templates = await _libraryRepository.listPromptTemplates();
-    if (_isDisposed || seq != _promptTemplatesReadSeq) return;
+    if (_isDisposed ||
+        readSeq != _promptTemplatesReadSeq ||
+        mutAfter != _promptTemplatesMutationSeq) {
+      return;
+    }
     _promptTemplates = templates;
     _safeNotifyListeners();
   }
 
   Future<void> recordPromptHistory(String prompt) async {
-    final seq = ++_promptHistorySeq;
+    ++_promptHistoryMutationSeq;
     await _libraryRepository.recordPromptHistory(prompt);
-    if (_isDisposed || seq != _promptHistorySeq) return;
+    if (_isDisposed) return;
+    final readSeq = ++_promptHistorySeq;
+    final mutAfter = _promptHistoryMutationSeq;
     final history = await _libraryRepository.listPromptHistory();
-    if (_isDisposed || seq != _promptHistorySeq) return;
+    if (_isDisposed ||
+        readSeq != _promptHistorySeq ||
+        mutAfter != _promptHistoryMutationSeq) {
+      return;
+    }
     _promptHistory = history;
     _safeNotifyListeners();
   }
@@ -1806,19 +1852,26 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<void> deletePromptHistoryEntry(String id) async {
-    final seq = ++_promptHistorySeq;
+    ++_promptHistoryMutationSeq;
     await _libraryRepository.deletePromptHistoryEntry(id);
-    if (_isDisposed || seq != _promptHistorySeq) return;
+    if (_isDisposed) return;
+    final readSeq = ++_promptHistorySeq;
+    final mutAfter = _promptHistoryMutationSeq;
     final history = await _libraryRepository.listPromptHistory();
-    if (_isDisposed || seq != _promptHistorySeq) return;
+    if (_isDisposed ||
+        readSeq != _promptHistorySeq ||
+        mutAfter != _promptHistoryMutationSeq) {
+      return;
+    }
     _promptHistory = history;
     _safeNotifyListeners();
   }
 
   Future<void> clearPromptHistory() async {
-    final seq = ++_promptHistorySeq;
+    final mutSeq = ++_promptHistoryMutationSeq;
     await _libraryRepository.clearPromptHistory();
-    if (_isDisposed || seq != _promptHistorySeq) return;
+    if (_isDisposed || mutSeq != _promptHistoryMutationSeq) return;
+    ++_promptHistorySeq;
     _promptHistory = const [];
     _safeNotifyListeners();
   }
@@ -2105,7 +2158,7 @@ class WorkspaceController extends ChangeNotifier {
             if (pendingSettings != null) {
               await pendingSettings;
             }
-            if (_isDisposed) {
+            if (_isDisposed || _apiBatch.stopRequested) {
               return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
             }
             return await _broadcastToGeminiApi(
@@ -2183,8 +2236,13 @@ class WorkspaceController extends ChangeNotifier {
           );
         }
         _lastGlobalNotice = preflightError;
-        _safeNotifyListeners();
+        if (targets.isNotEmpty) {
+          _webView.notifyPaneStatesChanged();
+        }
       });
+      if (targets.isEmpty) {
+        _safeNotifyListeners();
+      }
       return (successCount: 0, estimatedCostUsd: 0.0, cancelled: false);
     }
 
@@ -2212,25 +2270,29 @@ class WorkspaceController extends ChangeNotifier {
     }
     final perPaneCancelTokens = <int, GeminiCancelToken>{};
     final paneTokens = <int, int>{};
-    for (final paneIndex in targets) {
-      final delayMs = staggerDelays[paneIndex] ?? 0;
-      paneTokens[paneIndex] = ++_apiGenerationSeq[paneIndex];
-      final pToken = GeminiCancelToken();
-      perPaneCancelTokens[paneIndex] = pToken;
-      _activePaneCancelTokens[paneIndex] = pToken;
-      _webView.updatePaneState(
-        paneIndex,
-        (s) => s.copyWith(
-          isApiGenerating: true,
-          clearApiError: true,
-          lastStatusMessage: delayMs > 0
-              ? '待機中 (${(delayMs / 1000).toStringAsFixed(1)}s後)...'
-              : '生成中...',
-        ),
-        notify: false,
-      );
-    }
-    _safeNotifyListeners();
+    _runCoalesced(() {
+      for (final paneIndex in targets) {
+        final delayMs = staggerDelays[paneIndex] ?? 0;
+        paneTokens[paneIndex] = ++_apiGenerationSeq[paneIndex];
+        final pToken = GeminiCancelToken();
+        perPaneCancelTokens[paneIndex] = pToken;
+        _activePaneCancelTokens[paneIndex] = pToken;
+        _webView.updatePaneState(
+          paneIndex,
+          (s) => s.copyWith(
+            isApiGenerating: true,
+            clearApiError: true,
+            lastStatusMessage: delayMs > 0
+                ? '待機中 (${(delayMs / 1000).toStringAsFixed(1)}s後)...'
+                : '生成中...',
+          ),
+          notify: false,
+        );
+      }
+      if (targets.isNotEmpty) {
+        _webView.notifyPaneStatesChanged();
+      }
+    });
 
     final refHolds = _acquireTempRefHolds(referencePaths);
     GenerationSession? createdSession;
@@ -2293,21 +2355,30 @@ class WorkspaceController extends ChangeNotifier {
           );
         }
         final msg = e.message;
-        for (final paneIndex in targets) {
-          if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex]) {
-            _webView.updatePaneState(
-              paneIndex,
-              (s) => s.copyWith(
-                isApiGenerating: false,
-                apiError: msg,
-                lastStatusMessage: 'エラー',
-              ),
-              notify: false,
-            );
+        var updatedAny = false;
+        _runCoalesced(() {
+          for (final paneIndex in targets) {
+            if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex]) {
+              _webView.updatePaneState(
+                paneIndex,
+                (s) => s.copyWith(
+                  isApiGenerating: false,
+                  apiError: msg,
+                  lastStatusMessage: 'エラー',
+                ),
+                notify: false,
+              );
+              updatedAny = true;
+            }
           }
+          _lastGlobalNotice = msg;
+          if (updatedAny) {
+            _webView.notifyPaneStatesChanged();
+          }
+        });
+        if (!updatedAny) {
+          _safeNotifyListeners();
         }
-        _lastGlobalNotice = msg;
-        _safeNotifyListeners();
         return (successCount: 0, estimatedCostUsd: 0.0, cancelled: false);
       }
       if (_isDisposed || isAllTargetsCancelled()) {
@@ -2450,6 +2521,7 @@ class WorkspaceController extends ChangeNotifier {
                   ),
                   notify: false,
                 );
+                _webView.notifyPaneStatesChanged();
                 _library.recordSavedImage(
                   session.id,
                   record,
@@ -2506,30 +2578,37 @@ class WorkspaceController extends ChangeNotifier {
       if (identical(_activeApiBatchCancelToken, batchCancelToken)) {
         _activeApiBatchCancelToken = null;
       }
-      for (final paneIndex in targets) {
-        if (identical(
-          _activePaneCancelTokens[paneIndex],
-          perPaneCancelTokens[paneIndex],
-        )) {
-          _activePaneCancelTokens.remove(paneIndex);
+      var cleanedAnyPane = false;
+      _runCoalesced(() {
+        for (final paneIndex in targets) {
+          if (identical(
+            _activePaneCancelTokens[paneIndex],
+            perPaneCancelTokens[paneIndex],
+          )) {
+            _activePaneCancelTokens.remove(paneIndex);
+          }
+          if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex] &&
+              paneStates[paneIndex].isApiGenerating) {
+            final paneCancelled =
+                batchCancelToken.isCancelled ||
+                (perPaneCancelTokens[paneIndex]?.isCancelled ?? false);
+            _webView.updatePaneState(
+              paneIndex,
+              (s) => s.copyWith(
+                isApiGenerating: false,
+                apiError: paneCancelled ? null : '生成処理が中断されました。',
+                clearApiError: paneCancelled,
+                lastStatusMessage: paneCancelled ? '中止済み' : 'エラー',
+              ),
+              notify: false,
+            );
+            cleanedAnyPane = true;
+          }
         }
-        if (paneTokens[paneIndex] == _apiGenerationSeq[paneIndex] &&
-            paneStates[paneIndex].isApiGenerating) {
-          final paneCancelled =
-              batchCancelToken.isCancelled ||
-              (perPaneCancelTokens[paneIndex]?.isCancelled ?? false);
-          _webView.updatePaneState(
-            paneIndex,
-            (s) => s.copyWith(
-              isApiGenerating: false,
-              apiError: paneCancelled ? null : '生成処理が中断されました。',
-              clearApiError: paneCancelled,
-              lastStatusMessage: paneCancelled ? '中止済み' : 'エラー',
-            ),
-            notify: false,
-          );
+        if (cleanedAnyPane) {
+          _webView.notifyPaneStatesChanged();
         }
-      }
+      });
     }
 
     if (_isDisposed) {

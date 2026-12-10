@@ -4102,5 +4102,93 @@ void main() {
         await tester.pump();
       },
     );
+
+    testWidgets(
+      'SettingsScreen shows fallback SnackBar on non-busy setWebViewAccountMode failure and LibraryScreen prunes deleted selections',
+      (tester) async {
+        final ctrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: true,
+            environmentFactoryOverride: (_) async => null,
+          ),
+        );
+        addTearDown(ctrl.dispose);
+
+        late GenerationSession s1;
+        await tester.runAsync(() async {
+          await ctrl.initialize();
+          s1 = await repo.createSession(
+            prompt: 'prune deleted selection',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+            aspectRatio: '1:1',
+          );
+          await repo.saveImageBytes(
+            sessionId: s1.id,
+            paneIndex: 0,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+          );
+          await ctrl.refreshLibrary();
+        });
+
+        // 1. SettingsScreen displays failure notice SnackBar even when not busy.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: SettingsScreen(controller: ctrl)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.text('2アカウント'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('2アカウント'));
+        for (var i = 0; i < 40 && ctrl.lastGlobalNotice == null; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expect(ctrl.lastGlobalNotice, isNotNull);
+        expect(find.byType(SnackBar), findsOneWidget);
+
+        // 2. LibraryScreen prunes deleted session ID from _selectedSessionIds.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: LibraryScreen(controller: ctrl)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('複数選択モード'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('すべて選択'));
+        await tester.pumpAndSettle();
+        expect(find.text('選択中: 1件'), findsOneWidget);
+
+        await tester.runAsync(() => ctrl.deleteSession(s1.id));
+        await tester.pumpAndSettle();
+
+        expect(find.text('選択中: 0件'), findsOneWidget);
+        final clearSelBtn = tester.widget<TextButton>(
+          find.widgetWithText(TextButton, '選択解除'),
+        );
+        expect(clearSelBtn.onPressed, isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }

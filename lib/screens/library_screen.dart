@@ -316,9 +316,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final theme = Theme.of(context);
 
     return ListenableBuilder(
-      listenable: ctrl,
+      listenable: ctrl.library,
       builder: (context, _) {
         final sessions = ctrl.sessions;
+        _selectedSessionIds.removeWhere(ctrl.library.isSessionDeleted);
         final hasActiveFilter =
             ctrl.librarySearchQuery.trim().isNotEmpty ||
             ctrl.libraryModeFilter != null ||

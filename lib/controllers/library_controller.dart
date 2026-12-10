@@ -155,12 +155,12 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<GenerationSession?> loadSessionById(String sessionId) async {
-    if (_isDisposed || _deletedSessionIds.contains(sessionId)) return null;
+    if (_isDisposed || isSessionDeleted(sessionId)) return null;
     GenerationSession? lastFetched;
     for (var attempt = 0; attempt < 8; attempt++) {
       final mutationSeq = _libraryMutationSeq;
       final session = await _repository.getSessionById(sessionId);
-      if (_isDisposed || _deletedSessionIds.contains(sessionId)) return null;
+      if (_isDisposed || isSessionDeleted(sessionId)) return null;
       lastFetched = session;
       if (mutationSeq == _libraryMutationSeq) {
         if (session != null) {
@@ -173,7 +173,7 @@ class LibraryController extends ChangeNotifier {
       }
     }
     final fallback = findSessionById(sessionId) ?? lastFetched;
-    if (fallback != null && !_deletedSessionIds.contains(sessionId)) {
+    if (fallback != null && !isSessionDeleted(sessionId)) {
       cacheSession(fallback);
       _safeNotifyListeners();
     }
@@ -261,7 +261,7 @@ class LibraryController extends ChangeNotifier {
     bool promoteToLatest = true,
     bool notify = true,
   }) {
-    if (_isDisposed || _deletedSessionIds.contains(sessionId)) return;
+    if (_isDisposed || isSessionDeleted(sessionId)) return;
     _updateCachedSessionWithImage(sessionId, record);
     if (promoteToLatest) {
       final updatedSession = findSessionById(sessionId);
@@ -381,7 +381,7 @@ class LibraryController extends ChangeNotifier {
       final existingIds = _sessions.map((s) => s.id).toSet();
       final nextList = List<GenerationSession>.of(_sessions);
       for (final s in page) {
-        if (!_deletedSessionIds.contains(s.id) && existingIds.add(s.id)) {
+        if (!isSessionDeleted(s.id) && existingIds.add(s.id)) {
           nextList.add(s);
           cacheSession(s);
         }

@@ -1575,6 +1575,7 @@ void main() {
           required accountForPane,
         }) => {for (final t in targets) t: 0},
         accountIndexForPane: (_) => 0,
+        targetUrlForPane: (_) => 'https://aistudio.google.com/prompts/new_chat',
       );
 
       Future<void> launchBatch() => batch.startAutoBatch(
@@ -1613,6 +1614,148 @@ void main() {
       observerRestoreGate.complete();
       await firstRun;
       expect(batch.isCleaningUp, isFalse);
+    });
+
+    test('HeadlessBatchController rejects stale beginInFlightSave tokens, notifies on recordCapturedImage, and resets panes with per-pane target URLs', () async {
+      final batch = HeadlessBatchController();
+      addTearDown(batch.dispose);
+
+      var listenerTicks = 0;
+      batch.addListener(() => listenerTicks++);
+
+      // Not running -> rejected without leaking counts.
+      expect(
+        batch.beginInFlightSave(
+          paneIndex: 0,
+          captureRunSeq: 1,
+          captureRound: 1,
+        ),
+        isFalse,
+      );
+      expect(batch.hasAnyInFlightSave, isFalse);
+
+      final loadedUrls = <int, List<String>>{0: [], 1: []};
+      InAppWebViewController makeFakeController(int paneIndex) {
+        return InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (url) {
+              loadedUrls[paneIndex]!.add(url);
+            },
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              final token = batch.snapshotCaptureBatchToken();
+              if (token.$2 == 1 && paneIndex == 0) {
+                // Stale round/runSeq must NOT leak _inFlightSaveCounts.
+                expect(
+                  batch.beginInFlightSave(
+                    paneIndex: 1,
+                    captureRunSeq: (token.$1 ?? 0) + 99,
+                    captureRound: 1,
+                  ),
+                  isFalse,
+                );
+                expect(batch.hasAnyInFlightSave, isFalse);
+
+                final ticksBefore = listenerTicks;
+                batch.recordCapturedImage(
+                  paneIndex: 0,
+                  captureRunSeq: token.$1,
+                  captureRound: token.$2,
+                  remainingInBatch: 0,
+                );
+                expect(listenerTicks, greaterThan(ticksBefore));
+              } else if (token.$2 == 1 || token.$2 == 2) {
+                batch.recordCapturedImage(
+                  paneIndex: paneIndex,
+                  captureRunSeq: token.$1,
+                  captureRound: token.$2,
+                  remainingInBatch: 0,
+                );
+              }
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'filesInjected': 0,
+                  'promptInjected': true,
+                  'submitted': true,
+                  'submitMethod': 'button.click',
+                  'rateLimited': false,
+                  'error': null,
+                }),
+              );
+            },
+          ),
+        );
+      }
+
+      final fakeControllers = <int, InAppWebViewController>{
+        0: makeFakeController(0),
+        1: makeFakeController(1),
+      };
+
+      HeadlessBatchWebViewAdapter makeAdapter() => HeadlessBatchWebViewAdapter(
+        controllerForPane: (paneIndex) => fakeControllers[paneIndex],
+        isPaneWebLoading: (_) => false,
+        setPaneStatusMessage: (_, __, {notify = true}) {},
+        checkPaneOriginRejection: (_, __) async => null,
+        installObserverOnPane: (
+          paneIndex, {
+          bool forceConfigUpdate = false,
+          bool resetPostSubmit = false,
+        }) async {},
+        applyRunSettingsForBatch: (_) async => true,
+        inspectPaneGenerationStatus: (_) async => {'isGenerating': false, 'imageCount': 0},
+        triggerPaneAutoScanQuietly: (_, {bool installObserver = true}) async {},
+        parseJsReport: (raw) =>
+            raw is String ? jsonDecode(raw) as Map<String, dynamic> : null,
+        prepareBatchSession: ({
+          required prompt,
+          required referenceImagePaths,
+          required aspectRatio,
+        }) {},
+        computeBroadcastDelays: ({
+          required targets,
+          required staggerEnabled,
+          required intervalMs,
+        }) => {for (final t in targets) t: 0},
+        computeWebviewExtraSubmitDelays: ({
+          required targets,
+          required accountForPane,
+        }) => {for (final t in targets) t: 0},
+        accountIndexForPane: (_) => 0,
+        targetUrlForPane: (paneIndex) => paneIndex == 1
+            ? 'https://aistudio.google.com/prompts/new_chat?model=gemini-3-pro-image'
+            : 'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3',
+      );
+
+      await batch.startAutoBatch(
+        prompt: 'per-pane reset url check',
+        targetCount: 4,
+        pollIntervalMs: 10,
+        roundTimeoutMs: 500,
+        postResetDelayMs: 10,
+        isBroadcasting: () => false,
+        isHeadlessActive: () => true,
+        isWebViewImageMode: () => true,
+        activeAiStudioUrl: () =>
+            'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3',
+        currentSettings: () => const AppSettings(headlessMode: true),
+        currentReferenceImages: () => const [],
+        selectedVisiblePaneIndices: () => const [0, 1],
+        pendingSettingsMutation: () => null,
+        setGlobalNotice: (_, {notify = true}) {},
+        refreshLibrary: () async {},
+        webAdapter: makeAdapter(),
+      );
+
+      expect(batch.generatedCount, 4);
+      expect(
+        loadedUrls[0],
+        contains('https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3'),
+      );
+      expect(
+        loadedUrls[1],
+        contains('https://aistudio.google.com/prompts/new_chat?model=gemini-3-pro-image'),
+      );
     });
   });
 }

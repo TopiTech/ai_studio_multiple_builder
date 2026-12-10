@@ -24,6 +24,7 @@ class HeadlessBatchWebViewAdapter {
     required this.computeBroadcastDelays,
     required this.computeWebviewExtraSubmitDelays,
     required this.accountIndexForPane,
+    required this.targetUrlForPane,
   });
 
   final InAppWebViewController? Function(int paneIndex) controllerForPane;
@@ -65,6 +66,7 @@ class HeadlessBatchWebViewAdapter {
   })
   computeWebviewExtraSubmitDelays;
   final int Function(int paneIndex) accountIndexForPane;
+  final String Function(int paneIndex) targetUrlForPane;
 }
 
 class HeadlessBatchController extends ChangeNotifier {
@@ -174,7 +176,12 @@ class HeadlessBatchController extends ChangeNotifier {
     required int? captureRound,
   }) {
     final shouldTrack =
-        captureRunSeq != null && captureRound != null && captureRound > 0;
+        _isRunning &&
+        captureRunSeq != null &&
+        captureRound != null &&
+        captureRound > 0 &&
+        captureRunSeq == _runSeq &&
+        captureRound == _round;
     if (shouldTrack) {
       _inFlightSaveCounts[paneIndex] =
           (_inFlightSaveCounts[paneIndex] ?? 0) + 1;
@@ -201,6 +208,7 @@ class HeadlessBatchController extends ChangeNotifier {
     if (wakeup != null && !wakeup.isCompleted) {
       wakeup.complete();
     }
+    _safeNotifyListeners();
   }
 
   void endInFlightSave({
@@ -281,10 +289,8 @@ class HeadlessBatchController extends ChangeNotifier {
     List<int> panes, {
     required int runSeq,
     required int postResetDelayMs,
-    required String activeAiStudioUrl,
     required HeadlessBatchWebViewAdapter webAdapter,
   }) async {
-    final targetUri = WebUri(activeAiStudioUrl);
     for (var idx = 0; idx < panes.length; idx++) {
       if (_isDisposed || _stopRequested || runSeq != _runSeq) {
         return;
@@ -296,6 +302,7 @@ class HeadlessBatchController extends ChangeNotifier {
         final ok = await delay(200, runSeq: runSeq);
         if (!ok) return;
       }
+      final targetUri = WebUri(webAdapter.targetUrlForPane(paneIndex));
       try {
         await controller.loadUrl(urlRequest: URLRequest(url: targetUri));
       } catch (_) {}
@@ -351,6 +358,7 @@ class HeadlessBatchController extends ChangeNotifier {
     required void Function(String? notice, {bool notify}) setGlobalNotice,
     required Future<void> Function() refreshLibrary,
     required HeadlessBatchWebViewAdapter webAdapter,
+    void Function(String trimmedPrompt)? onBatchStarted,
   }) async {
     if (_isDisposed) return;
     if (isBroadcasting() || _isRunning || _isCleaningUp) return;
@@ -466,6 +474,7 @@ class HeadlessBatchController extends ChangeNotifier {
         referenceImagePaths: refsSnapshot.map((e) => e.filePath).toList(),
         aspectRatio: settingsAtStart.aspectRatio,
       );
+      onBatchStarted?.call(trimmedPrompt);
 
       setGlobalNotice(
         'ヘッドレス自動生成を開始しました（目標: $resolvedTarget 枚）。',
@@ -505,7 +514,6 @@ class HeadlessBatchController extends ChangeNotifier {
             roundCandidates,
             runSeq: currentRunSeq,
             postResetDelayMs: safePostResetDelayMs,
-            activeAiStudioUrl: activeAiStudioUrl(),
             webAdapter: webAdapter,
           );
           if (_isDisposed ||

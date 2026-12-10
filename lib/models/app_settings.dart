@@ -41,12 +41,17 @@ enum ImageResolution {
   final String apiValue;
   final String label;
 
-  static ImageResolution fromApiValue(String? raw) {
+  static ImageResolution? tryFromApiValue(String? raw) {
     final normalized = raw?.trim().toUpperCase() ?? '';
+    if (normalized.isEmpty) return null;
     for (final value in values) {
       if (value.apiValue == normalized) return value;
     }
-    return ImageResolution.oneK;
+    return null;
+  }
+
+  static ImageResolution fromApiValue(String? raw) {
+    return tryFromApiValue(raw) ?? ImageResolution.oneK;
   }
 }
 
@@ -59,12 +64,17 @@ enum ThinkingLevel {
   final String apiValue;
   final String label;
 
-  static ThinkingLevel fromApiValue(String? raw) {
+  static ThinkingLevel? tryFromApiValue(String? raw) {
     final normalized = raw?.trim().toLowerCase() ?? '';
+    if (normalized.isEmpty) return null;
     for (final value in values) {
       if (value.apiValue == normalized) return value;
     }
-    return ThinkingLevel.medium;
+    return null;
+  }
+
+  static ThinkingLevel fromApiValue(String? raw) {
+    return tryFromApiValue(raw) ?? ThinkingLevel.medium;
   }
 }
 
@@ -145,14 +155,14 @@ class PaneGenerationOverride {
             AppSettings.isValidModelId(normalizedModel)
         ? normalizedModel
         : null;
-    final rawRes = raw['imageResolution']?.toString().trim();
-    final ImageResolution? res = (rawRes == null || rawRes.isEmpty)
-        ? null
-        : ImageResolution.fromApiValue(rawRes);
-    final rawThink = raw['thinkingLevel']?.toString().trim();
-    final ThinkingLevel? think = (rawThink == null || rawThink.isEmpty)
-        ? null
-        : ThinkingLevel.fromApiValue(rawThink);
+    final rawRes = raw['imageResolution'];
+    final ImageResolution? res = rawRes is String
+        ? ImageResolution.tryFromApiValue(rawRes)
+        : null;
+    final rawThink = raw['thinkingLevel'];
+    final ThinkingLevel? think = rawThink is String
+        ? ThinkingLevel.tryFromApiValue(rawThink)
+        : null;
     final result = PaneGenerationOverride(
       modelId: validModel,
       imageResolution: res,

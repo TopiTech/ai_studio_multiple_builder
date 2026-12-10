@@ -42,6 +42,7 @@ class _CaptureNotificationOverlayState
   final List<CapturedImageEvent> _activeEvents = [];
   bool _visible = false;
   bool _isExporting = false;
+  bool _isCurrentRoute = true;
   Timer? _dismissTimer;
   int _appearKey = 0;
 
@@ -50,6 +51,12 @@ class _CaptureNotificationOverlayState
     super.initState();
     _lastHandledSeq = widget.controller.latestCapturedImage?.seq ?? 0;
     widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
   }
 
   @override
@@ -98,12 +105,17 @@ class _CaptureNotificationOverlayState
     if (!mounted) return;
 
     var pruned = false;
+    var activeChanged = false;
     if (_activeEvents.isNotEmpty) {
+      final beforeCount = _activeEvents.length;
       _activeEvents.removeWhere((e) {
         final session = widget.controller.findSessionById(e.sessionId);
         return session == null ||
             !session.images.any((img) => img.id == e.record.id);
       });
+      if (_activeEvents.length != beforeCount) {
+        activeChanged = true;
+      }
       if (_activeEvents.isEmpty && _visible) {
         pruned = true;
       }
@@ -112,7 +124,7 @@ class _CaptureNotificationOverlayState
     final latest = widget.controller.latestCapturedImage;
     if (latest != null && latest.seq > _lastHandledSeq) {
       _lastHandledSeq = latest.seq;
-      if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+      if (!_isCurrentRoute) {
         if (pruned) _dismiss();
         return;
       }
@@ -138,7 +150,7 @@ class _CaptureNotificationOverlayState
 
     if (pruned) {
       _dismiss();
-    } else if (_visible) {
+    } else if (_visible && activeChanged) {
       setState(() {});
     }
   }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -636,6 +637,127 @@ void main() {
           await tester.binding.setSurfaceSize(null);
         }
         expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'WorkspaceScreen download menu guards concurrent export double-tap and CaptureNotificationOverlay tracks current route cleanly',
+      (tester) async {
+        final pickGate = Completer<Uri?>();
+        var pickCount = 0;
+        final exportOutDir = Directory(p.join(tempDir.path, 'ws_double_tap'));
+
+        final ctrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(() async {
+          if (!pickGate.isCompleted) pickGate.complete(null);
+          ctrl.dispose();
+        });
+
+        await tester.runAsync(() async {
+          await exportOutDir.create(recursive: true);
+          await ctrl.initialize();
+          ctrl.setMode(WorkspaceMode.api);
+          final s = await repo.createSession(
+            prompt: 'Double tap export guard',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-nano-banana-3',
+            aspectRatio: '1:1',
+          );
+          await repo.saveImageBytes(
+            sessionId: s.id,
+            paneIndex: 0,
+            bytes: paddedPng,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-nano-banana-3',
+          );
+          await ctrl.refreshLibrary();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: HomeScreen(
+              controller: ctrl,
+              captureNotificationDuration: const Duration(seconds: 30),
+              pickDirectoryOverride: ({String? dialogTitle}) {
+                pickCount++;
+                return pickGate.future;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final menuFinder = find.byKey(
+          const ValueKey('workspace_latest_download_menu'),
+        );
+        expect(menuFinder, findsOneWidget);
+
+        await tester.tap(menuFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('フォルダへ書き出し (メタデータ付)'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(pickCount, 1);
+
+        // While export is awaiting directory picker, tapping menu again must NOT open it.
+        await tester.tap(menuFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.text('フォルダへ書き出し (メタデータ付)'), findsNothing);
+        expect(pickCount, 1);
+
+        pickGate.complete(Uri.directory(exportOutDir.path));
+        for (var i = 0; i < 40; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+          if (find.byIcon(Icons.download_outlined).evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        await tester.pumpAndSettle();
+
+        // Push a covering route -> CaptureNotificationOverlay must ignore captures while route is non-current.
+        Navigator.of(tester.element(find.byType(HomeScreen))).push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Covering Route')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Covering Route'), findsOneWidget);
+
+        await tester.runAsync(() async {
+          ctrl.setMode(WorkspaceMode.webview);
+          await ctrl.setWebViewContentMode(WebViewContentMode.image);
+          await ctrl.handleWebviewCapturedImage(
+            paneIndex: 0,
+            base64Data: base64Encode(paddedPng),
+            mimeType: 'image/png',
+            isAutoCapture: true,
+          );
+        });
+        await tester.pump();
+
+        Navigator.of(tester.element(find.text('Covering Route'))).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(
+          find.byKey(const ValueKey('capture_notification_popup')),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
       },
     );
   });

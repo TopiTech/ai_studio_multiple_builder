@@ -20,7 +20,8 @@ class PromptVariationUtils {
 
     final tokens = _tokenizeTemplate(template);
     if (!tokens.any((t) => t.choices.length > 1)) {
-      return [trimmed];
+      final literal = tokens.map((t) => t.choices.first).join().trim();
+      return [literal.isEmpty ? trimmed : literal];
     }
 
     var results = <String>[''];

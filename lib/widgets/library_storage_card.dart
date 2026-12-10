@@ -40,14 +40,15 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
       _stats = null;
       _error = null;
       _isLoading = false;
+      _isMutating = false;
       if (widget.autoLoad) {
         safeUnawaited(_refreshStats());
       }
     }
   }
 
-  Future<void> _refreshStats() async {
-    if (_isLoading) return;
+  Future<void> _refreshStats({bool force = false}) async {
+    if (_isLoading && !force) return;
     final seq = ++_loadSeq;
     final controller = widget.controller;
     setState(() {
@@ -97,10 +98,13 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    final mutatingController = widget.controller;
     setState(() => _isMutating = true);
     try {
-      final res = await widget.controller.purgeRejectedLibraryImages();
-      if (!mounted) return;
+      final res = await mutatingController.purgeRejectedLibraryImages();
+      if (!mounted || !identical(widget.controller, mutatingController)) {
+        return;
+      }
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           content: Text(
@@ -109,14 +113,16 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
           ),
         ),
       );
-      await _refreshStats();
+      await _refreshStats(force: true);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.controller, mutatingController)) {
+        return;
+      }
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(SnackBar(content: Text('却下画像の削除に失敗しました: $e')));
     } finally {
-      if (mounted) {
+      if (mounted && identical(widget.controller, mutatingController)) {
         setState(() => _isMutating = false);
       }
     }
@@ -151,10 +157,13 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    final mutatingController = widget.controller;
     setState(() => _isMutating = true);
     try {
-      final res = await widget.controller.cleanupOrphanLibraryFiles();
-      if (!mounted) return;
+      final res = await mutatingController.cleanupOrphanLibraryFiles();
+      if (!mounted || !identical(widget.controller, mutatingController)) {
+        return;
+      }
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           content: Text(
@@ -163,14 +172,16 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
           ),
         ),
       );
-      await _refreshStats();
+      await _refreshStats(force: true);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.controller, mutatingController)) {
+        return;
+      }
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(SnackBar(content: Text('クリーンアップに失敗しました: $e')));
     } finally {
-      if (mounted) {
+      if (mounted && identical(widget.controller, mutatingController)) {
         setState(() => _isMutating = false);
       }
     }

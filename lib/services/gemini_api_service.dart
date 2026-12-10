@@ -619,7 +619,10 @@ class GeminiApiService {
         'Files API アップロード開始エラー (${startResp.statusCode})',
       );
     }
-    final rawUploadUrl = startResp.headers['x-goog-upload-url']?.trim() ?? '';
+    final rawUploadUrl =
+        _headerValueIgnoreCase(startResp.headers, 'x-goog-upload-url')
+            ?.trim() ??
+        '';
     final uploadUri = Uri.tryParse(rawUploadUrl);
     final uploadHost = uploadUri == null
         ? ''
@@ -1131,7 +1134,10 @@ class GeminiApiService {
         if (_retryableStatusCodes.contains(response.statusCode)) {
           final delayMs = _computeRetryDelayMs(
             attempt: attempt,
-            retryAfterHeader: response.headers['retry-after'],
+            retryAfterHeader: _headerValueIgnoreCase(
+              response.headers,
+              'retry-after',
+            ),
           );
           if (response.statusCode == 429 && attempt < _maxRetries) {
             _recordRateLimitCooldown(delayMs);
@@ -1744,6 +1750,17 @@ class GeminiApiService {
       }
       return (false, '接続エラー: $e');
     }
+  }
+
+  String? _headerValueIgnoreCase(Map<String, String> headers, String lowerKey) {
+    final direct = headers[lowerKey];
+    if (direct != null) return direct;
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == lowerKey) {
+        return entry.value;
+      }
+    }
+    return null;
   }
 
   Map<String, dynamic>? _tryDecodeJson(String raw) {

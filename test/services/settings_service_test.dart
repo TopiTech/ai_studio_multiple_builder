@@ -212,5 +212,20 @@ void main() {
       final loaded = await service.load();
       expect(loaded.apiTemperature, isNull);
     });
+
+    test('does not migrate whitespace-only legacy API key and removes it from SharedPreferences', () async {
+      SharedPreferences.setMockInitialValues({
+        'gemini_api_key': '   \t\n ',
+      });
+      final secure = InMemorySecureStorage();
+      final service = SettingsService(secureStorage: secure);
+
+      final loaded = await service.load();
+      expect(loaded.geminiApiKey, isEmpty);
+      expect(secure.values.containsKey('gemini_api_key'), isFalse);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey('gemini_api_key'), isFalse);
+    });
   });
 }
