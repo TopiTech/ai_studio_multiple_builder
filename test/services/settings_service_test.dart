@@ -1,5 +1,6 @@
 import 'package:ai_studio_multiple_builder/models/app_settings.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -10,6 +11,41 @@ class _FailingWriteSecureStorage implements SecureStorage {
   @override
   Future<void> write({required String key, required String? value}) async {
     throw StateError('Simulated secure storage write failure');
+  }
+
+  @override
+  Future<void> delete({required String key}) async {}
+}
+
+
+class _ThrowingReadSecureStorage implements SecureStorage {
+  _ThrowingReadSecureStorage(this.secret);
+
+  final String secret;
+
+  @override
+  Future<String?> read({required String key}) async {
+    throw StateError(secret);
+  }
+
+  @override
+  Future<void> write({required String key, required String? value}) async {}
+
+  @override
+  Future<void> delete({required String key}) async {}
+}
+
+class _ThrowingWriteSecureStorage implements SecureStorage {
+  _ThrowingWriteSecureStorage(this.secret);
+
+  final String secret;
+
+  @override
+  Future<String?> read({required String key}) async => null;
+
+  @override
+  Future<void> write({required String key, required String? value}) async {
+    throw StateError(secret);
   }
 
   @override
@@ -91,6 +127,55 @@ void main() {
 
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('gemini_api_key'), 'AIzaKeepSafeOnError');
+    });
+
+    test('does not log exception message bodies for secure API key failures', () async {
+      const secretInException = 'AIzaLEAKED_FROM_EXCEPTION';
+      final logs = <String>[];
+      final previousDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) logs.add(message);
+      };
+      addTearDown(() => debugPrint = previousDebugPrint);
+
+      final service = SettingsService(
+        secureStorage: _ThrowingReadSecureStorage(secretInException),
+      );
+      await service.load();
+
+      final secureLog = logs.firstWhere(
+        (line) => line.contains('failed to read secure API key'),
+        orElse: () => '',
+      );
+      expect(secureLog, contains('read secure API key'));
+      expect(secureLog, isNot(contains(secretInException)));
+      expect(secureLog, isNot(contains('Exception')));
+    });
+
+    test('does not log exception message bodies when migration write fails', () async {
+      const secretInException = 'AIzaLEAKED_FROM_MIGRATION';
+      SharedPreferences.setMockInitialValues({
+        'gemini_api_key': 'AIzaLegacyPlaintextKey',
+      });
+      final logs = <String>[];
+      final previousDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) logs.add(message);
+      };
+      addTearDown(() => debugPrint = previousDebugPrint);
+
+      final service = SettingsService(
+        secureStorage: _ThrowingWriteSecureStorage(secretInException),
+      );
+      final loaded = await service.load();
+      expect(loaded.geminiApiKey, 'AIzaLegacyPlaintextKey');
+
+      final migrationLog = logs.firstWhere(
+        (line) => line.contains('failed to migrate API key'),
+        orElse: () => '',
+      );
+      expect(migrationLog, isNot(contains(secretInException)));
+      expect(migrationLog, isNot(contains('Exception')));
     });
 
     test('UserAgentPreset exposes shared chromeSpoofVersion constant', () {

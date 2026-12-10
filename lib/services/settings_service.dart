@@ -127,7 +127,12 @@ class SettingsService {
     try {
       secureApiKey = await _secureStorage.read(key: _kGeminiApiKey);
     } catch (e) {
-      debugPrint('SettingsService: failed to read secure API key: $e');
+      // 例外メッセージに secure storage の内部情報やキーが含まれ得るため、
+      // API キー関連の例外本文はログに出力しない。
+      debugPrint(
+        'SettingsService: failed to read secure API key '
+        '(${e.runtimeType})',
+      );
     }
 
     final legacyApiKey = _safeGetString(prefs, _kGeminiApiKey);
@@ -138,7 +143,12 @@ class SettingsService {
         await _secureStorage.write(key: _kGeminiApiKey, value: legacyApiKey);
         await prefs.remove(_kGeminiApiKey);
       } catch (e) {
-        debugPrint('SettingsService: failed to migrate API key: $e');
+        // 例外メッセージに平文キーやストレージ内部情報が含まれ得るため、
+        // API キー関連の例外本文はログに出力しない。
+        debugPrint(
+          'SettingsService: failed to migrate API key '
+          '(${e.runtimeType})',
+        );
       }
       return legacyApiKey;
     }

@@ -24,6 +24,17 @@ enum AbCompareSubMode {
   final IconData icon;
 }
 
+/// 2K/4K/8K の生成画像を比較画面でもフル解像度デコードしないための上限。
+/// ズーム（最大8x）でもある程度耐えられるよう一覧サムネイルより大きめに取る。
+const int _compareImageCacheWidth = 1600;
+
+ImageProvider<Object> _compareImageProvider(String filePath) {
+  return SafeFileImage.thumbnail(
+    File(filePath),
+    cacheWidth: _compareImageCacheWidth,
+  );
+}
+
 class _WipeRightClipper extends CustomClipper<Rect> {
   const _WipeRightClipper(this.fraction);
 
@@ -874,7 +885,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         child: SizedBox.expand(
                           child: Center(
                             child: Image(
-                              image: SafeFileImage(File(recordA.filePath)),
+                              image: _compareImageProvider(recordA.filePath),
                               fit: BoxFit.contain,
                               errorBuilder: (_, _, _) =>
                                   const Icon(Icons.broken_image, size: 40),
@@ -893,7 +904,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                             child: SizedBox.expand(
                               child: Center(
                                 child: Image(
-                                  image: SafeFileImage(File(recordB.filePath)),
+                                  image: _compareImageProvider(recordB.filePath),
                                   fit: BoxFit.contain,
                                   errorBuilder: (_, _, _) =>
                                       const Icon(Icons.broken_image, size: 40),
@@ -1114,7 +1125,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                           children: [
                             Center(
                               child: Image(
-                                image: SafeFileImage(File(recordA.filePath)),
+                                image: _compareImageProvider(recordA.filePath),
                                 fit: BoxFit.contain,
                                 errorBuilder: (_, _, _) =>
                                     const Icon(Icons.broken_image, size: 40),
@@ -1122,7 +1133,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                             ),
                             Center(
                               child: Image(
-                                image: SafeFileImage(File(recordB.filePath)),
+                                image: _compareImageProvider(recordB.filePath),
                                 fit: BoxFit.contain,
                                 errorBuilder: (_, _, _) =>
                                     const Icon(Icons.broken_image, size: 40),

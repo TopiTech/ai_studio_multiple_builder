@@ -1101,14 +1101,20 @@ class WebViewCoordinator extends ChangeNotifier {
     int paneIndex,
     InAppWebViewController controller,
   ) async {
-    var currentUrl = _paneStates[paneIndex].currentUrl;
+    if (!isValidPaneIndex(paneIndex)) return null;
+    final cachedUrl = _paneStates[paneIndex].currentUrl;
+    // キャッシュされた URL はナビゲーションイベント到着前だと古いため、
+    // 注入直前は必ず WebView の実 URL を優先する（TOCTOU 対策）。
+    var currentUrl = '';
+    try {
+      currentUrl =
+          (await controller.getUrl().timeout(_webviewUrlTimeout))
+                  ?.toString()
+                  .trim() ??
+              '';
+    } catch (_) {}
     if (currentUrl.isEmpty) {
-      try {
-        currentUrl =
-            (await controller.getUrl().timeout(_webviewUrlTimeout))
-                    ?.toString() ??
-                '';
-      } catch (_) {}
+      currentUrl = cachedUrl;
     }
     if (currentUrl.isEmpty) {
       return 'ページ読み込み待ちのためスキップ';

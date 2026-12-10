@@ -339,5 +339,80 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     });
+
+    testWidgets('A/B compare decodes images through bounded ResizeImage providers', (tester) async {
+      late GenerationSession session;
+      late WorkspaceController ctrl;
+
+      await tester.runAsync(() async {
+        session = await repo.createSession(
+          prompt: 'bounded compare images',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-3',
+          aspectRatio: '1:1',
+        );
+        for (var i = 0; i < 2; i++) {
+          await repo.saveImageBytes(
+            sessionId: session.id,
+            paneIndex: i,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-nano-banana-3',
+          );
+        }
+        ctrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        await ctrl.initialize();
+      });
+      addTearDown(ctrl.dispose);
+
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SynchronizedCompareView(
+            sessionId: session.id,
+            controller: ctrl,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('A/B'));
+      await tester.pumpAndSettle();
+
+      // Wipe uses both A and B providers, so both must be bounded.
+      await tester.tap(find.text('ワイプ'));
+      await tester.pumpAndSettle();
+      var images = tester.widgetList<Image>(find.byType(Image)).toList();
+      expect(images, isNotEmpty);
+      expect(
+        images.every((image) => image.image is ResizeImage),
+        isTrue,
+        reason: 'Wipe comparison must not decode full-resolution files',
+      );
+
+      // Flicker also renders both A/B images in its IndexedStack.
+      await tester.tap(find.text('フリッカー'));
+      await tester.pumpAndSettle();
+      images = tester.widgetList<Image>(find.byType(Image)).toList();
+      expect(images, isNotEmpty);
+      expect(
+        images.every((image) => image.image is ResizeImage),
+        isTrue,
+        reason: 'Flicker comparison must not decode full-resolution files',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   });
 }
