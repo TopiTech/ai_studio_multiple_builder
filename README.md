@@ -42,8 +42,6 @@ flutter run -d android
 
 ### Windows 用 `.exe` のビルドと起動のみの手順
 
-`flutter run -d windows` は起動のたびにビルドが走るため、通常利用では一度 `.exe` をビルドしておき、以降はビルド済み `.exe` を直接起動するのが高速です（ソースコードを変更したときだけ再ビルドしてください）。
-
 1. **`.exe` をビルドする（Release ビルド）**
 
    ```powershell
@@ -52,7 +50,7 @@ flutter run -d android
 
    ビルド完了後、`build\windows\x64\runner\Release\ai_studio_multiple_builder.exe` が生成されます。
 
-2. **ビルドせずに起動だけ行う**
+2. **起動**
 
    ```powershell
    # PowerShell の場合
