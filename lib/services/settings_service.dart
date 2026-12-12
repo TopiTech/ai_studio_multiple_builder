@@ -265,6 +265,116 @@ class SettingsService {
     return value is num ? value.toDouble() : null;
   }
 
+  /// Keys written by [save] (plus the legacy plaintext API key it removes).
+  /// They are snapshotted before writing so a partial failure can be undone.
+  static const List<String> _snapshotPrefKeys = [
+    _kGeminiApiKey,
+    _kDefaultMode,
+    _kDefaultWebViewContentMode,
+    _kDefaultLayout,
+    _kAiStudioUrl,
+    _kAiStudioImageUrl,
+    _kApiModelId,
+    _kCustomApiModelId,
+    _kAspectRatio,
+    _kUserAgentPreset,
+    _kCustomUserAgent,
+    _kAutoCapture,
+    _kSelectorJson,
+    _kWebViewAccountMode,
+    _kPaneAccountAssignments,
+    _kAccount1Label,
+    _kAccount2Label,
+    _kAccount3Label,
+    _kAccount4Label,
+    _kBroadcastStaggerEnabled,
+    _kBroadcastStaggerIntervalMs,
+    _kAdvancedMode,
+    _kImageResolution,
+    _kThinkingLevel,
+    _kHeadlessMode,
+    _kPaneGenerationOverrides,
+    _kAutoResizeReferenceImages,
+    _kApiSystemInstruction,
+    _kApiTemperature,
+  ];
+
+  Future<({bool known, String? value})> _readApiKeyForRollback() async {
+    try {
+      return (
+        known: true,
+        value: await _secureStorage.read(key: _kGeminiApiKey),
+      );
+    } catch (e) {
+      // 例外メッセージに secure storage の内部情報やキーが含まれ得るため、
+      // API キー関連の例外本文はログに出力しない。
+      debugPrint(
+        'SettingsService: failed to read previous API key '
+        '(${e.runtimeType})',
+      );
+      return (known: false, value: null);
+    }
+  }
+
+  Future<void> _restoreApiKey(
+    ({bool known, String? value}) previous, {
+    required String causeLabel,
+  }) async {
+    if (!previous.known) return;
+    try {
+      final value = previous.value;
+      if (value == null || value.trim().isEmpty) {
+        await _secureStorage.delete(key: _kGeminiApiKey);
+      } else {
+        await _secureStorage.write(key: _kGeminiApiKey, value: value);
+      }
+    } catch (e) {
+      throw StateError(
+        '設定の保存に失敗し、API キーの復元にも失敗しました '
+        '($causeLabel / ${e.runtimeType})',
+      );
+    }
+  }
+
+  Future<void> _restorePrefsSnapshot(
+    SharedPreferences prefs,
+    Map<String, Object?> snapshot, {
+    required String causeLabel,
+  }) async {
+    final failures = <String>[];
+    for (final entry in snapshot.entries) {
+      final target = entry.value;
+      final current = prefs.get(entry.key);
+      final unchanged = target is List<String> && current is List<String>
+          ? listEquals(target, current)
+          : current == target;
+      if (unchanged) continue;
+      final bool restored;
+      if (target == null) {
+        restored = await prefs.remove(entry.key);
+      } else if (target is String) {
+        restored = await prefs.setString(entry.key, target);
+      } else if (target is bool) {
+        restored = await prefs.setBool(entry.key, target);
+      } else if (target is int) {
+        restored = await prefs.setInt(entry.key, target);
+      } else if (target is double) {
+        restored = await prefs.setDouble(entry.key, target);
+      } else if (target is List<String>) {
+        restored = await prefs.setStringList(entry.key, target);
+      } else {
+        restored = false;
+      }
+      if (!restored) failures.add(entry.key);
+    }
+    if (failures.isNotEmpty) {
+      throw StateError(
+        '設定の保存に失敗し、以前の設定への復元にも失敗しました '
+        '($causeLabel): ${failures.join(', ')}',
+      );
+    }
+  }
+
   Future<void> save(AppSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     final normalizedModelId = AppSettings.normalizeModelId(settings.apiModelId);
@@ -280,20 +390,22 @@ class SettingsService {
         : '';
 
     final trimmedApiKey = settings.geminiApiKey.trim();
-    if (trimmedApiKey.isEmpty) {
-      await _secureStorage.delete(key: _kGeminiApiKey);
-    } else {
-      await _secureStorage.write(
-        key: _kGeminiApiKey,
-        value: trimmedApiKey,
-      );
-    }
     final normalizedTemperature = AppSettings.normalizeApiTemperature(
       settings.apiTemperature,
     );
+    // Snapshot both stores before any mutation so a failure can be rolled
+    // back. The API key is confirmed last, after every other setting is
+    // durable, so a SharedPreferences failure can never leave a newer key
+    // stored next to older settings.
+    final previousPrefs = <String, Object?>{
+      for (final key in _snapshotPrefKeys) key: prefs.get(key),
+    };
+    final previousApiKey = await _readApiKeyForRollback();
     if (prefs.containsKey(_kGeminiApiKey)) {
       final removed = await prefs.remove(_kGeminiApiKey);
       if (!removed) {
+        const failure = '旧平文 API キーの削除に失敗しました。';
+        await _restorePrefsSnapshot(prefs, previousPrefs, causeLabel: failure);
         throw StateError('旧平文 API キーの削除に失敗しました。');
       }
     }
@@ -364,7 +476,27 @@ class SettingsService {
           : prefs.setDouble(_kApiTemperature, normalizedTemperature),
     ]);
     if (writeResults.any((saved) => !saved)) {
+      const failure = '設定の一部を永続化できませんでした。';
+      await _restorePrefsSnapshot(prefs, previousPrefs, causeLabel: failure);
       throw StateError('設定の一部を永続化できませんでした。');
+    }
+
+    // 機密値はここで初めて確定する。
+    try {
+      if (trimmedApiKey.isEmpty) {
+        await _secureStorage.delete(key: _kGeminiApiKey);
+      } else {
+        await _secureStorage.write(key: _kGeminiApiKey, value: trimmedApiKey);
+      }
+    } catch (error) {
+      final causeLabel = error.runtimeType.toString();
+      await _restorePrefsSnapshot(
+        prefs,
+        previousPrefs,
+        causeLabel: causeLabel,
+      );
+      await _restoreApiKey(previousApiKey, causeLabel: causeLabel);
+      rethrow;
     }
   }
 }

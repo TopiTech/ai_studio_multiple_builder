@@ -59,6 +59,48 @@ void main() {
   });
 
   group('GeminiApiService', () {
+    test('drops malformed aspect ratios and keeps well-formed ones', () async {
+      final bodies = <Map<String, dynamic>>[];
+      final mockClient = MockClient((request) async {
+        bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(jsonEncode({'candidates': <dynamic>[]}), 200);
+      });
+      final service = GeminiApiService(
+        httpClient: mockClient,
+        maxRetries: 0,
+        baseRetryDelayMs: 50,
+      );
+      addTearDown(service.dispose);
+
+      Future<void> send(String aspectRatio) async {
+        await service.generateSingleImage(
+          paneIndex: 0,
+          apiKey: 'k',
+          modelId: 'gemini-nano-banana-2.1',
+          prompt: 'test',
+          referenceImages: const [],
+          aspectRatio: aspectRatio,
+        );
+      }
+
+      await send('16:9');
+      await send(' auto ');
+      await send('16x9');
+      await send('0:1');
+      await send('16 : 9');
+      await send('999:1');
+
+      final configs = bodies
+          .map((b) => b['generationConfig'] as Map<String, dynamic>)
+          .toList();
+      expect(configs, hasLength(6));
+      final first = configs[0]['imageConfig'] as Map<String, dynamic>;
+      expect(first['aspectRatio'], '16:9');
+      for (final config in configs.skip(1)) {
+        expect(config.containsKey('imageConfig'), isFalse);
+      }
+    });
+
     test('generates 4 images in parallel using mock HTTP client', () async {
       final samplePng = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
       final sampleB64 = base64Encode(samplePng);

@@ -145,6 +145,7 @@ class GeminiApiService {
       'https://generativelanguage.googleapis.com/v1beta';
   static final RegExp _validFileNamePattern = RegExp(r'^files/[a-zA-Z0-9._-]+$');
   static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K', '8K'};
+  static final RegExp _aspectRatioPattern = RegExp(r'^[1-9][0-9]?:[1-9][0-9]?$');
   static const Set<String> _supportedThinkingLevels = {
     'minimal',
     'low',
@@ -169,6 +170,15 @@ class GeminiApiService {
   static String? _sanitizeThinkingLevel(String? raw) {
     final normalized = raw?.trim().toLowerCase() ?? '';
     return _supportedThinkingLevels.contains(normalized) ? normalized : null;
+  }
+
+  /// Accepts only well-formed `W:H` ratios (1-2 digits per side, no zeros).
+  /// `auto` and malformed values return null so the request omits
+  /// `imageConfig.aspectRatio` instead of failing with HTTP 400.
+  static String? _sanitizeAspectRatio(String? raw) {
+    final normalized = raw?.trim() ?? '';
+    if (normalized.isEmpty) return null;
+    return _aspectRatioPattern.hasMatch(normalized) ? normalized : null;
   }
 
   void dispose() {
@@ -860,10 +870,8 @@ class GeminiApiService {
     }
     parts.addAll(referenceParts);
 
-    final trimmedAspectRatio = aspectRatio.trim();
-    final hasExplicitAspectRatio =
-        trimmedAspectRatio.isNotEmpty &&
-        trimmedAspectRatio.toLowerCase() != 'auto';
+    final safeAspectRatio = _sanitizeAspectRatio(aspectRatio);
+    final hasExplicitAspectRatio = safeAspectRatio != null;
     final safeImageSize = _sanitizeImageSize(imageSize);
     final safeThinkingLevel = _sanitizeThinkingLevel(thinkingLevel);
     final thinkingLevelWireValue = safeThinkingLevel == null
@@ -890,7 +898,7 @@ class GeminiApiService {
         if (safeTemp != null) 'temperature': safeTemp,
         if (hasImageConfig)
           'imageConfig': {
-            if (hasExplicitAspectRatio) 'aspectRatio': trimmedAspectRatio,
+            if (safeAspectRatio != null) 'aspectRatio': safeAspectRatio,
             if (safeImageSize != null) 'imageSize': safeImageSize,
           },
         if (thinkingLevelWireValue != null)
