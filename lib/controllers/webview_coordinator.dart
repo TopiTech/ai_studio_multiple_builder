@@ -203,7 +203,9 @@ class WebViewCoordinator extends ChangeNotifier {
       _webViewContentMode() == WebViewContentMode.image;
 
   bool get _isHeadlessBusy =>
-      _headlessBatch.isRunning || _headlessBatch.isCleaningUp;
+      _headlessBatch.isRunning ||
+      _headlessBatch.isStarting ||
+      _headlessBatch.isCleaningUp;
 
   static bool isValidPaneIndex(int paneIndex) => paneIndex >= 0 && paneIndex < 4;
 
@@ -382,6 +384,21 @@ class WebViewCoordinator extends ChangeNotifier {
     String? note,
   }) {
     var changed = false;
+    final latestCaptured = _latestCapturedImage;
+    if (latestCaptured != null && latestCaptured.record.id == imageId) {
+      _latestCapturedImage = CapturedImageEvent(
+        seq: latestCaptured.seq,
+        sessionId: latestCaptured.sessionId,
+        record: latestCaptured.record.copyWith(
+          status: status,
+          isFavorite: isFavorite,
+          note: note,
+        ),
+        isAutoCapture: latestCaptured.isAutoCapture,
+        capturedAt: latestCaptured.capturedAt,
+      );
+      changed = true;
+    }
     for (var i = 0; i < _paneStates.length; i++) {
       final latest = _paneStates[i].latestRecord;
       if (latest != null && latest.id == imageId) {
@@ -422,6 +439,10 @@ class WebViewCoordinator extends ChangeNotifier {
 
   void clearRejectedLatestRecords() {
     var changed = false;
+    if (_latestCapturedImage?.record.status == ReviewStatus.rejected) {
+      _latestCapturedImage = null;
+      changed = true;
+    }
     for (var i = 0; i < _paneStates.length; i++) {
       if (_paneStates[i].latestRecord?.status == ReviewStatus.rejected) {
         _paneStates[i] = _paneStates[i].copyWith(clearLatestRecord: true);
@@ -750,8 +771,9 @@ class WebViewCoordinator extends ChangeNotifier {
 
   void unregisterWebController(
     int paneIndex,
-    InAppWebViewController controller,
-  ) {
+    InAppWebViewController controller, {
+    bool notify = true,
+  }) {
     if (!isValidPaneIndex(paneIndex)) return;
     if (identical(_webControllers[paneIndex], controller)) {
       _webControllers[paneIndex] = null;
@@ -759,7 +781,11 @@ class WebViewCoordinator extends ChangeNotifier {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
           isWebLoading: false,
         );
-        _safeNotifyListeners();
+        if (notify) {
+          _safeNotifyListeners();
+        } else {
+          scheduleMicrotask(_safeNotifyListeners);
+        }
       }
     }
   }
@@ -1888,6 +1914,7 @@ class WebViewCoordinator extends ChangeNotifier {
 
     final activeTargets = <int>[];
     var hasAnyInitializedController = false;
+    var paneStatusUpdated = false;
     for (final paneIndex in targets) {
       if (_isDisposed) return;
       final controller = _webControllers[paneIndex];
@@ -1895,6 +1922,7 @@ class WebViewCoordinator extends ChangeNotifier {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
           lastStatusMessage: 'WebView 未初期化',
         );
+        paneStatusUpdated = true;
         continue;
       }
       hasAnyInitializedController = true;
@@ -1904,12 +1932,16 @@ class WebViewCoordinator extends ChangeNotifier {
         _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
           lastStatusMessage: rejection,
         );
+        paneStatusUpdated = true;
         continue;
       }
       activeTargets.add(paneIndex);
     }
 
     if (hasAnyInitializedController && activeTargets.isEmpty) {
+      if (paneStatusUpdated) {
+        _safeNotifyListeners();
+      }
       _setGlobalNotice(
         'WebView ${targets.length} 画面中 0 画面へ送信しました（送信可能な AI Studio 画面がありません）。',
         notify: true,
@@ -1925,6 +1957,9 @@ class WebViewCoordinator extends ChangeNotifier {
     );
 
     if (activeTargets.isEmpty) {
+      if (paneStatusUpdated) {
+        _safeNotifyListeners();
+      }
       _setGlobalNotice(
         'WebView ${targets.length} 画面中 0 画面へ一斉送信しました。',
         notify: false,

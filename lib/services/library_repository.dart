@@ -212,6 +212,9 @@ class LibraryRepository {
           'ON images(session_id, status, is_favorite)',
         );
         await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_images_status ON images(status)',
+        );
+        await db.execute(
           'CREATE INDEX idx_sessions_created_at ON sessions(created_at DESC)',
         );
         await _createPromptTables(db);
@@ -242,6 +245,9 @@ class LibraryRepository {
         await db.execute(
           'CREATE INDEX IF NOT EXISTS idx_images_session_status_fav '
           'ON images(session_id, status, is_favorite)',
+        );
+        await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_images_status ON images(status)',
         );
       },
     );
@@ -800,19 +806,19 @@ class LibraryRepository {
       for (final entry in plan.entries) {
         final outFile = File(p.join(targetDir.path, entry.outName));
         final existed = await outFile.exists();
-        await entry.sourceFile.copy(outFile.path);
         if (!existed) {
           createdFiles.add(outFile);
         }
+        await entry.sourceFile.copy(outFile.path);
       }
 
       if (plan.metadataJsonBytes != null) {
         final metaFile = File(p.join(targetDir.path, plan.metadataFileName));
         final existed = await metaFile.exists();
-        await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
         if (!existed) {
           createdFiles.add(metaFile);
         }
+        await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
       }
     } catch (_) {
       for (final file in createdFiles) {
@@ -1237,25 +1243,33 @@ class LibraryRepository {
       final effectiveProtected = _effectiveProtectedSessionIds(
         protectedSessionIds,
       );
-      for (final sessionId in affectedSessionIds) {
-        if (_isProtectedSessionMatch(sessionId, effectiveProtected)) continue;
-        final remaining = await txn.query(
-          'images',
-          columns: ['id'],
-          where: 'session_id = ?',
-          whereArgs: [sessionId],
-          limit: 1,
+      final candidateSessionIds = affectedSessionIds
+          .where((id) => !_isProtectedSessionMatch(id, effectiveProtected))
+          .toList();
+      for (var start = 0; start < candidateSessionIds.length; start += chunkSize) {
+        final end = (start + chunkSize).clamp(0, candidateSessionIds.length);
+        final chunk = candidateSessionIds.sublist(start, end);
+        final placeholders = List.filled(chunk.length, '?').join(', ');
+        final emptyRows = await txn.rawQuery(
+          'SELECT s.id FROM sessions s '
+          'WHERE s.id IN ($placeholders) '
+          'AND NOT EXISTS (SELECT 1 FROM images i WHERE i.session_id = s.id)',
+          chunk,
         );
-        if (remaining.isEmpty) {
-          final removedSession = await txn.delete(
-            'sessions',
-            where: 'id = ?',
-            whereArgs: [sessionId],
-          );
-          if (removedSession > 0) {
-            deletedSessionIds.add(sessionId);
-          }
-        }
+        if (emptyRows.isEmpty) continue;
+        final emptyIds = <String>[
+          for (final row in emptyRows)
+            if (row['id'] is String && (row['id'] as String).isNotEmpty)
+              row['id'] as String,
+        ];
+        if (emptyIds.isEmpty) continue;
+        final delPlaceholders = List.filled(emptyIds.length, '?').join(', ');
+        await txn.delete(
+          'sessions',
+          where: 'id IN ($delPlaceholders)',
+          whereArgs: emptyIds,
+        );
+        deletedSessionIds.addAll(emptyIds);
       }
 
       return (
@@ -1702,9 +1716,13 @@ class LibraryRepository {
   Future<ApiCostSummary> getApiCostSummary({DateTime? now}) async {
     final db = await _getDb();
     final ref = now ?? DateTime.now();
-    final todayStartMs = DateTime(ref.year, ref.month, ref.day)
+    final todayStartMs = (ref.isUtc
+            ? DateTime.utc(ref.year, ref.month, ref.day)
+            : DateTime(ref.year, ref.month, ref.day))
         .millisecondsSinceEpoch;
-    final monthStartMs = DateTime(ref.year, ref.month, 1)
+    final monthStartMs = (ref.isUtc
+            ? DateTime.utc(ref.year, ref.month, 1)
+            : DateTime(ref.year, ref.month, 1))
         .millisecondsSinceEpoch;
 
     final rows = await db.rawQuery(

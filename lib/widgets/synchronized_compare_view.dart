@@ -1118,35 +1118,56 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               height: 40,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               color: theme.colorScheme.surfaceContainerHighest,
-              child: Row(
-                children: [
-                  Chip(
-                    visualDensity: VisualDensity.compact,
-                    backgroundColor: showingB
-                        ? theme.colorScheme.secondaryContainer
-                        : theme.colorScheme.primaryContainer,
-                    label: Text(
-                      '表示中: $activeLabel (画面 ${activeRecord.paneIndex + 1})',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compactActions = constraints.maxWidth < 440;
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Chip(
+                                visualDensity: VisualDensity.compact,
+                                backgroundColor: showingB
+                                    ? theme.colorScheme.secondaryContainer
+                                    : theme.colorScheme.primaryContainer,
+                                label: Text(
+                                  '表示中: $activeLabel (画面 ${activeRecord.paneIndex + 1})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: () {
+                                setState(
+                                  () => _flickerToggledB = !_flickerToggledB,
+                                );
+                                _focusNode.requestFocus();
+                              },
+                              icon: const Icon(Icons.swap_horiz, size: 16),
+                              label: const Text('A/B 切替'),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonalIcon(
-                    onPressed: () {
-                      setState(() => _flickerToggledB = !_flickerToggledB);
-                      _focusNode.requestFocus();
-                    },
-                    icon: const Icon(Icons.swap_horiz, size: 16),
-                    label: const Text('A/B 切替'),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                  const Spacer(),
-                  _buildReviewButtons(activeRecord, foldUtilityActions: true),
-                ],
+                      const SizedBox(width: 4),
+                      _buildReviewButtons(
+                        activeRecord,
+                        compact: compactActions,
+                        foldUtilityActions: true,
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
             Expanded(
@@ -1195,8 +1216,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     Positioned(
                       bottom: 10,
                       left: 10,
-                      child: _OverlayBadge(
-                        text: '画像タップ または スペースキー長押しで A/B 切替（現在: $activeLabel）',
+                      right: 10,
+                      child: Align(
+                        alignment: Alignment.bottomLeft,
+                        child: _OverlayBadge(
+                          text: '画像タップ または スペースキー長押しで A/B 切替（現在: $activeLabel）',
+                        ),
                       ),
                     ),
                   ],
@@ -1314,6 +1339,8 @@ class _OverlayBadge extends StatelessWidget {
         ),
         child: Text(
           text,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(
             color: Colors.white,
             fontSize: 12,

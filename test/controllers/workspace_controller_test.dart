@@ -5107,6 +5107,112 @@ void main() {
         await broadcastFuture;
       },
     );
+
+    test(
+      'Batch4: pre-queued settings mutation finishes cleanly during headless start while post-start mutation is rejected',
+      () async {
+        final envGate = Completer<WebViewEnvironment?>();
+        final envStarted = Completer<void>();
+        final fakePlatform = FakePlatformWebViewEnvironment('pre-start-env');
+        final fakeEnv = WebViewEnvironment.fromPlatform(platform: fakePlatform);
+
+        final profileMgr = WebViewProfileManager(
+          supportsMultiAccountOverride: true,
+          environmentFactoryOverride: (_) async {
+            if (!envStarted.isCompleted) envStarted.complete();
+            return envGate.future;
+          },
+        );
+        final ctrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: profileMgr,
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.initialize();
+        await ctrl.setWebViewContentMode(WebViewContentMode.image);
+        await ctrl.setHeadlessMode(true);
+
+        final largeBytes = Uint8List(2048)
+          ..setRange(0, valid1x1Png.length, valid1x1Png);
+        final largeB64 = base64Encode(largeBytes);
+        for (var i = 0; i < 4; i++) {
+          final idx = i;
+          final fakeWeb = InAppWebViewController.fromPlatform(
+            platform: RecordingPlatformInAppWebViewController(
+              onLoadUrl: (_) {},
+              onEvaluateJavascript: (_) {},
+              onCallAsyncJavaScript: (body) async {
+                if (body.contains('filesInjected')) {
+                  unawaited(
+                    Future<void>.delayed(const Duration(milliseconds: 10)).then(
+                      (_) => ctrl.handleWebviewCapturedImage(
+                        paneIndex: idx,
+                        base64Data: largeB64,
+                        mimeType: 'image/png',
+                        isAutoCapture: true,
+                      ),
+                    ),
+                  );
+                  return CallAsyncJavaScriptResult(
+                    value: jsonEncode({
+                      'filesInjected': 0,
+                      'promptInjected': true,
+                      'submitted': true,
+                      'submitMethod': 'button.click',
+                      'rateLimited': false,
+                      'error': null,
+                    }),
+                  );
+                }
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'isGenerating': false,
+                    'isCapturing': false,
+                    'uncapturedCount': 0,
+                    'inFlightCount': 0,
+                    'batchSettled': true,
+                  }),
+                );
+              },
+            ),
+          );
+          ctrl.registerWebController(idx, fakeWeb);
+          ctrl.updateWebPaneVisitedUrl(idx, ctrl.activeAiStudioUrl);
+        }
+
+        // Queue a multi-account settings mutation that suspends on envGate.
+        final preQueuedSettings = ctrl.setWebViewAccountMode(
+          WebViewAccountMode.dual,
+        );
+        await envStarted.future.timeout(const Duration(seconds: 3));
+
+        // Start headless batch while preQueuedSettings is still awaiting envGate.
+        final batchFuture = ctrl.startHeadlessAutoBatch(
+          prompt: 'pre-queued race test',
+          targetCount: 4,
+          pollIntervalMs: 15,
+          roundTimeoutMs: 2000,
+          postResetDelayMs: 10,
+        );
+        expect(ctrl.headlessBatch.isStarting, isTrue);
+        expect(ctrl.headlessBatch.isRunning, isFalse);
+        expect(ctrl.isHeadlessAutoBatchRunning, isTrue);
+
+        // Post-start direct updateSettings must be rejected.
+        final postStartSettings = ctrl.updateSettings(
+          ctrl.settings.copyWith(headlessMode: false),
+        );
+
+        // Release pre-queued settings mutation: it must succeed without throwing StateError.
+        envGate.complete(fakeEnv);
+        await expectLater(preQueuedSettings, completes);
+        await expectLater(postStartSettings, throwsStateError);
+        await batchFuture;
+        expect(ctrl.headlessAutoBatchGeneratedCount, 4);
+      },
+    );
   });
 }
 

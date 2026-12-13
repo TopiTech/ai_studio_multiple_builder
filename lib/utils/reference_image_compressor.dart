@@ -21,6 +21,7 @@ class ReferenceImageCompressor {
   static const int defaultMaxDimension = 2048;
   static const int defaultJpegQuality = 88;
   static const int _recompressThresholdBytes = 1024 * 1024;
+  static const int _maxDecodePixels = 100000000;
 
   static Future<CompressedReferencePayload> maybeCompress({
     required Uint8List bytes,
@@ -65,7 +66,20 @@ class ReferenceImageCompressor {
 
   static CompressedReferencePayload? _compressInIsolate(_CompressArgs args) {
     try {
-      final decoded = img.decodeImage(args.bytes);
+      final decoder = img.findDecoderForData(args.bytes);
+      if (decoder == null) {
+        return null;
+      }
+      final info = decoder.startDecode(args.bytes);
+      if (info == null ||
+          info.width <= 0 ||
+          info.height <= 0 ||
+          info.width > _maxDecodePixels ||
+          info.height > _maxDecodePixels ||
+          info.width > _maxDecodePixels ~/ info.height) {
+        return null;
+      }
+      final decoded = decoder.decode(args.bytes, frame: 0);
       if (decoded == null) {
         return null;
       }
@@ -127,13 +141,11 @@ class ReferenceImageCompressor {
         }
       } else if (needsResize) {
         final pngBytes = Uint8List.fromList(img.encodePng(current, level: 6));
-        if (pngBytes.length < args.bytes.length) {
-          return CompressedReferencePayload(
-            bytes: pngBytes,
-            mimeType: 'image/png',
-            wasModified: true,
-          );
-        }
+        return CompressedReferencePayload(
+          bytes: pngBytes,
+          mimeType: 'image/png',
+          wasModified: true,
+        );
       }
 
       return null;

@@ -315,7 +315,9 @@ class WorkspaceController extends ChangeNotifier {
   final Map<int, GeminiCancelToken> _activePaneCancelTokens = {};
 
   bool get _isHeadlessBusy =>
-      _headlessBatch.isRunning || _headlessBatch.isCleaningUp;
+      _headlessBatch.isRunning ||
+      _headlessBatch.isStarting ||
+      _headlessBatch.isCleaningUp;
 
   bool get isAnyBatchOrBroadcastRunning =>
       _isBroadcasting ||
@@ -348,7 +350,8 @@ class WorkspaceController extends ChangeNotifier {
   static const List<int> headlessAutoBatchPresets =
       HeadlessBatchController.presets;
 
-  bool get isHeadlessAutoBatchRunning => _headlessBatch.isRunning;
+  bool get isHeadlessAutoBatchRunning =>
+      _headlessBatch.isRunning || _headlessBatch.isStarting;
   bool get headlessAutoBatchStopRequested => _headlessBatch.stopRequested;
   int get headlessAutoBatchTargetCount => _headlessBatch.targetCount;
   int get headlessAutoBatchGeneratedCount => _headlessBatch.generatedCount;
@@ -391,6 +394,9 @@ class WorkspaceController extends ChangeNotifier {
   int _webViewContentModeSeq = 0;
   Future<void>? _initializingFuture;
   Future<void>? _settingsMutationQueue;
+  int _latestSettingsMutationSeq = 0;
+  int _activeSettingsMutationSeq = 0;
+  int? _headlessSettingsLockFromSeq;
   final Set<Timer> _activeTimers = {};
   final Set<void Function()> _cancelWaiters = {};
 
@@ -482,12 +488,14 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<T> _enqueueSettingsMutation<T>(Future<T> Function() action) {
     final broadcastAtEnqueue = _broadcastCompletion;
+    final seq = ++_latestSettingsMutationSeq;
     Future<T> runAfterBroadcast() async {
       if (broadcastAtEnqueue != null) {
         try {
           await broadcastAtEnqueue;
         } catch (_) {}
       }
+      _activeSettingsMutationSeq = seq;
       return action();
     }
 
@@ -679,7 +687,13 @@ class WorkspaceController extends ChangeNotifier {
     final accountModeChanged =
         _settings.webViewAccountMode != normalized.webViewAccountMode;
     final headlessChanged = _settings.headlessMode != normalized.headlessMode;
-    if (_isHeadlessBusy &&
+    final lockFromSeq = _headlessSettingsLockFromSeq;
+    final headlessLocked =
+        _headlessBatch.isRunning ||
+        _headlessBatch.isCleaningUp ||
+        (_headlessBatch.isStarting &&
+            (lockFromSeq == null || _activeSettingsMutationSeq >= lockFromSeq));
+    if (headlessLocked &&
         (uaChanged ||
             activeUrlChanged ||
             paneAccountChanged ||
@@ -724,7 +738,7 @@ class WorkspaceController extends ChangeNotifier {
     if (!finalUaChanged &&
         finalActiveUrlChanged &&
         _mode == WorkspaceMode.webview &&
-        !_isHeadlessBusy) {
+        !headlessLocked) {
       await _webView.navigateAllActivePanesToActiveUrl();
     }
     if (!finalUaChanged && observerConfigChanged) {
@@ -1363,9 +1377,10 @@ class WorkspaceController extends ChangeNotifier {
 
   void unregisterWebController(
     int paneIndex,
-    InAppWebViewController controller,
-  ) {
-    _webView.unregisterWebController(paneIndex, controller);
+    InAppWebViewController controller, {
+    bool notify = true,
+  }) {
+    _webView.unregisterWebController(paneIndex, controller, notify: notify);
   }
 
   void updateWebPaneLoading(int paneIndex, bool loading, {String? url}) {
@@ -1607,6 +1622,7 @@ class WorkspaceController extends ChangeNotifier {
     final refHolds = _acquireTempRefHolds(
       _referenceImages.map((e) => e.filePath),
     );
+    _headlessSettingsLockFromSeq = _latestSettingsMutationSeq + 1;
     try {
       await _headlessBatch.startAutoBatch(
         prompt: prompt,
@@ -1657,6 +1673,7 @@ class WorkspaceController extends ChangeNotifier {
         },
       );
     } finally {
+      _headlessSettingsLockFromSeq = null;
       _releaseTempRefHolds(refHolds);
     }
   }
@@ -2216,6 +2233,7 @@ class WorkspaceController extends ChangeNotifier {
         setGlobalNotice: _setGlobalNotice,
       );
     } finally {
+      _headlessSettingsLockFromSeq = null;
       _releaseTempRefHolds(refHolds);
     }
   }

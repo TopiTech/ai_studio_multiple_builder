@@ -1910,5 +1910,258 @@ void main() {
         expect(loadedUrls, isNotEmpty);
       },
     );
+
+    test(
+      'Batch4: HeadlessBatchController protects _inFlightSaveCounts across round resets and stops immediately after triggerPaneAutoScanQuietly',
+      () async {
+        final batch = HeadlessBatchController();
+        addTearDown(batch.dispose);
+
+        final scanStarted = Completer<void>();
+        final scanGate = Completer<void>();
+        final scanPanes = <int>[];
+        final notices = <String?>[];
+        var resetGateUsed = false;
+        final resetGate = Completer<void>();
+        final round2StartGate = Completer<void>();
+
+        InAppWebViewController makeFakeController() =>
+            InAppWebViewController.fromPlatform(
+              platform: RecordingPlatformInAppWebViewController(
+                onLoadUrl: (_) {},
+                onEvaluateJavascript: (_) {},
+                onCallAsyncJavaScript: (_) async => CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'filesInjected': 0,
+                    'promptInjected': true,
+                    'submitted': true,
+                    'submitMethod': 'button.click',
+                    'rateLimited': false,
+                    'error': null,
+                  }),
+                ),
+              ),
+            );
+
+        final ctrls = {
+          0: makeFakeController(),
+          1: makeFakeController(),
+        };
+
+        // 1. Stop responsiveness after triggerPaneAutoScanQuietly.
+        final adapter1 = HeadlessBatchWebViewAdapter(
+          controllerForPane: (paneIndex) => ctrls[paneIndex],
+          isPaneWebLoading: (_) => false,
+          setPaneStatusMessage: (_, __, {notify = true}) {},
+          checkPaneOriginRejection: (_, __) async => null,
+          installObserverOnPane: (
+            _, {
+            bool forceConfigUpdate = false,
+            bool resetPostSubmit = false,
+          }) async {},
+          applyRunSettingsForBatch: (_) async => true,
+          inspectPaneGenerationStatus: (_) async => {
+            'isGenerating': false,
+            'isCapturing': false,
+            'uncapturedCount': 1,
+            'inFlightCount': 0,
+          },
+          triggerPaneAutoScanQuietly: (paneIndex, {bool installObserver = true}) async {
+            scanPanes.add(paneIndex);
+            if (!scanStarted.isCompleted) scanStarted.complete();
+            await scanGate.future;
+          },
+          parseJsReport: (raw) =>
+              raw is String ? jsonDecode(raw) as Map<String, dynamic> : null,
+          prepareBatchSession: ({
+            required prompt,
+            required referenceImagePaths,
+            required aspectRatio,
+          }) {},
+          computeBroadcastDelays: ({
+            required targets,
+            required staggerEnabled,
+            required intervalMs,
+          }) => {for (final t in targets) t: 0},
+          computeWebviewExtraSubmitDelays: ({
+            required targets,
+            required accountForPane,
+          }) => {for (final t in targets) t: 0},
+          accountIndexForPane: (_) => 0,
+          targetUrlForPane: (_) => 'https://aistudio.google.com/prompts/new_chat',
+        );
+
+        final runFuture = batch.startAutoBatch(
+          prompt: 'stop mid scan',
+          targetCount: 4,
+          pollIntervalMs: 10,
+          roundTimeoutMs: 1000,
+          postResetDelayMs: 10,
+          isBroadcasting: () => false,
+          isHeadlessActive: () => true,
+          isWebViewImageMode: () => true,
+          activeAiStudioUrl: () => AppSettings.defaultAiStudioImageUrl,
+          currentSettings: () => const AppSettings(headlessMode: true),
+          currentReferenceImages: () => const [],
+          selectedVisiblePaneIndices: () => const [0, 1],
+          pendingSettingsMutation: () => null,
+          setGlobalNotice: (msg, {notify = true}) => notices.add(msg),
+          refreshLibrary: () async {},
+          webAdapter: adapter1,
+        );
+
+        await scanStarted.future.timeout(const Duration(seconds: 3));
+        expect(
+          batch.requestStop(onNotice: (n) => notices.add(n)),
+          isTrue,
+        );
+        scanGate.complete();
+        await runFuture;
+
+        // Pane 1 must NOT have been scanned after stop was requested during pane 0 scan.
+        expect(scanPanes, [0]);
+        expect(notices.last, contains('停止しました'));
+
+        // 2. Late Round 1 token captured before Round 2 starts must NOT decrement Round 2's in-flight save count.
+        final batch2 = HeadlessBatchController();
+        addTearDown(batch2.dispose);
+        (int?, int?)? lateTokenFromRound1Reset;
+        var round2Checked = false;
+        final ctrl2 = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (_) {},
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (_) async {
+              final token = batch2.snapshotCaptureBatchToken();
+              if (token.$2 == 1) {
+                batch2.recordCapturedImage(
+                  paneIndex: 0,
+                  captureRunSeq: token.$1,
+                  captureRound: token.$2,
+                  remainingInBatch: 0,
+                );
+              } else if (token.$2 == 2) {
+                // Start a legitimate Round 2 save.
+                final trackedR2 = batch2.beginInFlightSave(
+                  paneIndex: 0,
+                  captureRunSeq: token.$1,
+                  captureRound: token.$2,
+                );
+                expect(trackedR2, isTrue);
+                expect(batch2.hasInFlightSaveForPane(0), isTrue);
+
+                // Completing the earlier Round 1 token must NOT decrement Round 2!
+                final trackedR1 = lateTokenFromRound1Reset != null;
+                batch2.endInFlightSave(
+                  tracked: trackedR1,
+                  paneIndex: 0,
+                  captureRunSeq: lateTokenFromRound1Reset?.$1,
+                  captureRound: lateTokenFromRound1Reset?.$2,
+                );
+                expect(batch2.hasInFlightSaveForPane(0), isTrue);
+                round2Checked = true;
+
+                batch2.recordCapturedImage(
+                  paneIndex: 0,
+                  captureRunSeq: token.$1,
+                  captureRound: token.$2,
+                  remainingInBatch: 0,
+                );
+                batch2.endInFlightSave(
+                  tracked: trackedR2,
+                  paneIndex: 0,
+                  captureRunSeq: token.$1,
+                  captureRound: token.$2,
+                );
+              }
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'filesInjected': 0,
+                  'promptInjected': true,
+                  'submitted': true,
+                  'submitMethod': 'button.click',
+                  'rateLimited': false,
+                  'error': null,
+                }),
+              );
+            },
+          ),
+        );
+        var originCalls = 0;
+        final adapter2 = HeadlessBatchWebViewAdapter(
+          controllerForPane: (paneIndex) => paneIndex == 0 ? ctrl2 : null,
+          isPaneWebLoading: (_) => false,
+          setPaneStatusMessage: (_, __, {notify = true}) {},
+          checkPaneOriginRejection: (_, __) async {
+            originCalls++;
+            if (originCalls == 2 && !resetGateUsed) {
+              resetGateUsed = true;
+              // Snapshot token during Round 2 pre-submit reset/origin check.
+              lateTokenFromRound1Reset = batch2.snapshotCaptureBatchToken();
+              if (!round2StartGate.isCompleted) round2StartGate.complete();
+              await resetGate.future;
+            }
+            return null;
+          },
+          installObserverOnPane: (
+            _, {
+            bool forceConfigUpdate = false,
+            bool resetPostSubmit = false,
+          }) async {},
+          applyRunSettingsForBatch: (_) async => true,
+          inspectPaneGenerationStatus: (_) async => {
+            'isGenerating': false,
+            'isCapturing': false,
+            'uncapturedCount': 0,
+            'inFlightCount': 0,
+            'batchSettled': true,
+          },
+          triggerPaneAutoScanQuietly: (_, {bool installObserver = true}) async {},
+          parseJsReport: (raw) =>
+              raw is String ? jsonDecode(raw) as Map<String, dynamic> : null,
+          prepareBatchSession: ({
+            required prompt,
+            required referenceImagePaths,
+            required aspectRatio,
+          }) {},
+          computeBroadcastDelays: ({
+            required targets,
+            required staggerEnabled,
+            required intervalMs,
+          }) => {for (final t in targets) t: 0},
+          computeWebviewExtraSubmitDelays: ({
+            required targets,
+            required accountForPane,
+          }) => {for (final t in targets) t: 0},
+          accountIndexForPane: (_) => 0,
+          targetUrlForPane: (_) => 'https://aistudio.google.com/prompts/new_chat',
+        );
+
+        final batch2Future = batch2.startAutoBatch(
+          prompt: 'round token isolation',
+          targetCount: 2,
+          pollIntervalMs: 10,
+          roundTimeoutMs: 1000,
+          postResetDelayMs: 10,
+          isBroadcasting: () => false,
+          isHeadlessActive: () => true,
+          isWebViewImageMode: () => true,
+          activeAiStudioUrl: () => AppSettings.defaultAiStudioImageUrl,
+          currentSettings: () => const AppSettings(headlessMode: true),
+          currentReferenceImages: () => const [],
+          selectedVisiblePaneIndices: () => const [0],
+          pendingSettingsMutation: () => null,
+          setGlobalNotice: (_, {notify = true}) {},
+          refreshLibrary: () async {},
+          webAdapter: adapter2,
+        );
+
+        await round2StartGate.future.timeout(const Duration(seconds: 3));
+        expect(lateTokenFromRound1Reset?.$2, 1);
+        resetGate.complete();
+        await batch2Future;
+        expect(round2Checked, isTrue);
+      },
+    );
   });
 }

@@ -330,29 +330,25 @@ class GeneratedImageRecord {
   };
 
   factory GeneratedImageRecord.fromDbMap(Map<String, dynamic> map) {
-    final paneIndexRaw = map['pane_index'];
-    final createdAtRaw = map['created_at'];
-    final durationRaw = map['duration_ms'];
-    final favRaw = map['is_favorite'];
+    final paneIndex = ModelParseUtils.tryFiniteInt(map['pane_index']) ?? 0;
+    final favValue = ModelParseUtils.tryFiniteInt(map['is_favorite']) ?? 0;
 
     return GeneratedImageRecord(
-      id: map['id'] as String,
-      sessionId: map['session_id'] as String,
-      paneIndex: paneIndexRaw is num ? paneIndexRaw.toInt() : 0,
-      filePath: map['file_path'] as String,
+      id: (map['id'] as String?) ?? '',
+      sessionId: (map['session_id'] as String?) ?? '',
+      paneIndex: paneIndex,
+      filePath: (map['file_path'] as String?) ?? '',
       mimeType: ImageMediaUtils.sanitizeMimeType(map['mime_type'] as String?),
       status: ReviewStatus.fromName(map['status'] as String?),
-      isFavorite: (favRaw is num ? favRaw.toInt() : 0) == 1,
+      isFavorite: favValue == 1,
       note: (map['note'] as String?) ?? '',
       sourceMode: WorkspaceMode.values.firstWhere(
         (e) => e.name == map['source_mode'],
         orElse: () => WorkspaceMode.webview,
       ),
       modelId: (map['model_id'] as String?) ?? '',
-      createdAt: DateTime.fromMillisecondsSinceEpoch(
-        createdAtRaw is num ? createdAtRaw.toInt() : 0,
-      ),
-      durationMs: durationRaw is num ? durationRaw.toInt() : null,
+      createdAt: ModelParseUtils.dateTimeFromEpochMs(map['created_at']),
+      durationMs: ModelParseUtils.tryFiniteInt(map['duration_ms']),
       captionText: map['caption_text'] as String?,
     );
   }
@@ -455,9 +451,8 @@ class GenerationSession {
       } catch (_) {}
     }
 
-    final createdAtRaw = map['created_at'];
     return GenerationSession(
-      id: map['id'] as String,
+      id: (map['id'] as String?) ?? '',
       prompt: (map['prompt'] as String?) ?? '',
       referenceImagePaths: refs,
       sourceMode: WorkspaceMode.values.firstWhere(
@@ -466,9 +461,7 @@ class GenerationSession {
       ),
       modelId: (map['model_id'] as String?) ?? '',
       aspectRatio: (map['aspect_ratio'] as String?) ?? '1:1',
-      createdAt: DateTime.fromMillisecondsSinceEpoch(
-        createdAtRaw is num ? createdAtRaw.toInt() : 0,
-      ),
+      createdAt: ModelParseUtils.dateTimeFromEpochMs(map['created_at']),
       images: images,
     );
   }

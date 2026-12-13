@@ -48,7 +48,8 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
   void initState() {
     super.initState();
     final initial = widget.controller.paneOverrideForPane(widget.paneIndex);
-    _selectedModel = initial?.modelId;
+    final rawModel = initial?.modelId?.trim();
+    _selectedModel = (rawModel == null || rawModel.isEmpty) ? null : rawModel;
     _selectedRes = initial?.imageResolution;
     _selectedThink = initial?.thinkingLevel;
   }

@@ -236,5 +236,50 @@ void main() {
         AppSettings.forCurrentPlatform().userAgentPreset,
       );
     });
+
+    test('save() preserves unreadable secure API key when load() failed to read keyring', () async {
+      final lockedStore = _TemporarilyLockedSecureStorage('AIzaLockedSecret');
+      final service = SettingsService(secureStorage: lockedStore);
+
+      // Keyring is locked on load(): read throws, returned key is empty.
+      final loaded = await service.load();
+      expect(loaded.geminiApiKey, isEmpty);
+
+      // Saving an unrelated setting with empty geminiApiKey must NOT delete the unreadable key.
+      lockedStore.locked = false;
+      await service.save(
+        loaded.copyWith(defaultMode: WorkspaceMode.api),
+      );
+      expect(lockedStore.storedKey, 'AIzaLockedSecret');
+
+      // Once reloaded while unlocked, the secret is readable again; an explicit clear removes it.
+      final unlockedLoad = await service.load();
+      expect(unlockedLoad.geminiApiKey, 'AIzaLockedSecret');
+      await service.save(unlockedLoad.copyWith(geminiApiKey: ''));
+      expect(lockedStore.storedKey, isNull);
+    });
   });
+}
+
+class _TemporarilyLockedSecureStorage implements SecureStorage {
+  _TemporarilyLockedSecureStorage(this.storedKey);
+
+  String? storedKey;
+  bool locked = true;
+
+  @override
+  Future<String?> read({required String key}) async {
+    if (locked) throw StateError('Keyring locked');
+    return storedKey;
+  }
+
+  @override
+  Future<void> write({required String key, required String? value}) async {
+    storedKey = value;
+  }
+
+  @override
+  Future<void> delete({required String key}) async {
+    storedKey = null;
+  }
 }

@@ -1253,6 +1253,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         edgeToEdge: true,
       ),
     );
+    final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
 
     return Column(
       children: [
@@ -1298,7 +1299,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(14),
                                 onTap: () => ctrl.setFocusedPaneIndex(i),
-                                onLongPress: () => ctrl.toggleTargetPane(i),
+                                onLongPress: isBusy
+                                    ? null
+                                    : () => ctrl.toggleTargetPane(i),
                                 child: Container(
                                   height: 26,
                                   padding: const EdgeInsets.symmetric(
@@ -1392,11 +1395,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                   padding: const EdgeInsets.only(right: 2),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(6),
-                    onTap: () => runGuardedUiAction(
-                      context,
-                      () => ctrl.togglePaneAccount(focusedIndex),
-                      errorPrefix: 'アカウント切替に失敗しました',
-                    ),
+                    onTap: isBusy
+                        ? null
+                        : () => runGuardedUiAction(
+                            context,
+                            () => ctrl.togglePaneAccount(focusedIndex),
+                            errorPrefix: 'アカウント切替に失敗しました',
+                          ),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 5,
@@ -1442,14 +1447,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                 iconSize: 16,
                 icon: const Icon(Icons.home_outlined),
-                onPressed: () => runGuardedUiAction(
-                  context,
-                  () => ctrl.openUrlInPane(
-                    focusedIndex,
-                    ctrl.webView.targetUrlForPane(focusedIndex),
-                  ),
-                  errorPrefix: 'ページの移動に失敗しました',
-                ),
+                onPressed: isBusy
+                    ? null
+                    : () => runGuardedUiAction(
+                        context,
+                        () => ctrl.openUrlInPane(
+                          focusedIndex,
+                          ctrl.webView.targetUrlForPane(focusedIndex),
+                        ),
+                        errorPrefix: 'ページの移動に失敗しました',
+                      ),
               ),
               if (showCapture)
                 IconButton(
@@ -1462,11 +1469,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                   ),
                   iconSize: 16,
                   icon: const Icon(Icons.download_for_offline_outlined),
-                  onPressed: () => runGuardedUiAction(
-                    context,
-                    () => ctrl.manualCaptureFromPane(focusedIndex),
-                    errorPrefix: '画像回収に失敗しました',
-                  ),
+                  onPressed: isBusy
+                      ? null
+                      : () => runGuardedUiAction(
+                          context,
+                          () => ctrl.manualCaptureFromPane(focusedIndex),
+                          errorPrefix: '画像回収に失敗しました',
+                        ),
                 ),
               IconButton(
                 tooltip: 'リロード',
@@ -1475,11 +1484,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                 iconSize: 16,
                 icon: const Icon(Icons.refresh),
-                onPressed: () => runGuardedUiAction(
-                  context,
-                  () => ctrl.reloadPane(focusedIndex),
-                  errorPrefix: 'リロードに失敗しました',
-                ),
+                onPressed: isBusy
+                    ? null
+                    : () => runGuardedUiAction(
+                        context,
+                        () => ctrl.reloadPane(focusedIndex),
+                        errorPrefix: 'リロードに失敗しました',
+                      ),
               ),
               if (isFocusMode)
                 IconButton(

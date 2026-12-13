@@ -76,6 +76,7 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
   Future<void> _confirmPurgeRejected() async {
     final stats = _stats;
     if (stats == null || stats.rejectedImageCount == 0 || _isMutating) return;
+    final mutatingController = widget.controller;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -97,8 +98,12 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    final mutatingController = widget.controller;
+    if (confirmed != true ||
+        !mounted ||
+        !identical(widget.controller, mutatingController) ||
+        _isMutating) {
+      return;
+    }
     setState(() => _isMutating = true);
     try {
       final res = await mutatingController.purgeRejectedLibraryImages();
@@ -135,6 +140,7 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
         _isMutating) {
       return;
     }
+    final mutatingController = widget.controller;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -156,8 +162,12 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    final mutatingController = widget.controller;
+    if (confirmed != true ||
+        !mounted ||
+        !identical(widget.controller, mutatingController) ||
+        _isMutating) {
+      return;
+    }
     setState(() => _isMutating = true);
     try {
       final res = await mutatingController.cleanupOrphanLibraryFiles();

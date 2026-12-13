@@ -106,6 +106,10 @@ async function aiStudioApplyRunSettings(payload) {
 
   async function restorePanelClosed(openedByScript) {
     if (!openedByScript) return;
+    const visiblePanel = findFirstVisible(
+      sel.runSettingsPanelSelectors || ['ms-run-settings'],
+    );
+    if (!visiblePanel) return;
     const toggleBtn = findFirstVisible(sel.runSettingsToggleSelectors || []);
     if (!toggleBtn) return;
     try {
@@ -146,8 +150,11 @@ async function aiStudioApplyRunSettings(payload) {
       const priority = aliases.length - i;
       if (t === a) return 1000 + priority;
       const isAsciiWord = /^[a-z0-9:._-]+$/i.test(a);
+      const isNumericAlias = /^\d+$/.test(a);
       const escaped = a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const boundaryRe = isAsciiWord
+      const boundaryRe = isNumericAlias
+        ? new RegExp('(?:^|[^a-z0-9:]|\\b\\d+[x×])' + escaped + '(?:$|[x×](?=\\d)|[^a-z0-9:])', 'i')
+        : isAsciiWord
         ? new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:$|[^a-z0-9:])', 'i')
         : new RegExp('(?:^|[\\s()\\[\\]/:：,、。・_-])' + escaped + '(?:$|[\\s()\\[\\]/:：,、。・_-])', 'i');
       if (boundaryRe.test(t)) return 500 + priority;

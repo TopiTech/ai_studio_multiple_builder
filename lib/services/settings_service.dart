@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -60,7 +61,9 @@ class SettingsService {
   SettingsService({SecureStorage? secureStorage})
     : _secureStorage =
           secureStorage ??
-          ((!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST'))
+          ((!kReleaseMode &&
+                  !kIsWeb &&
+                  Platform.environment.containsKey('FLUTTER_TEST'))
               ? InMemorySecureStorage()
               : const FlutterSecureStorageAdapter());
 
@@ -95,6 +98,25 @@ class SettingsService {
   static const _kApiTemperature = 'api_temperature';
 
   final SecureStorage _secureStorage;
+  Future<void>? _saveTail;
+  bool _lastSecureReadFailed = false;
+
+  Future<T> _enqueueSave<T>(Future<T> Function() action) {
+    final prev = _saveTail;
+    final next = prev == null
+        ? action()
+        : prev.catchError((_) {}).then((_) => action());
+    final tail = next.then((_) {}, onError: (_) {});
+    _saveTail = tail;
+    unawaited(
+      tail.whenComplete(() {
+        if (identical(_saveTail, tail)) {
+          _saveTail = null;
+        }
+      }),
+    );
+    return next;
+  }
 
   List<int> _parsePaneAssignments(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
@@ -124,8 +146,10 @@ class SettingsService {
 
   Future<String> _loadAndMigrateApiKey(SharedPreferences prefs) async {
     String? secureApiKey;
+    var readSucceeded = false;
     try {
       secureApiKey = await _secureStorage.read(key: _kGeminiApiKey);
+      readSucceeded = true;
     } catch (e) {
       // 例外メッセージに secure storage の内部情報やキーが含まれ得るため、
       // API キー関連の例外本文はログに出力しない。
@@ -135,13 +159,25 @@ class SettingsService {
       );
     }
 
+    _lastSecureReadFailed = !readSucceeded;
     final legacyApiKey = _safeGetString(prefs, _kGeminiApiKey);
     final trimmedLegacy = legacyApiKey?.trim() ?? '';
+    if (!readSucceeded) {
+      // キーリングのロック等の一時的な読み取り失敗時は、
+      // 既存の安全な保存値を旧値で上書きしたり削除したりしない。
+      return trimmedLegacy;
+    }
+
     if ((secureApiKey == null || secureApiKey.trim().isEmpty) &&
         trimmedLegacy.isNotEmpty) {
       try {
         await _secureStorage.write(key: _kGeminiApiKey, value: trimmedLegacy);
-        await prefs.remove(_kGeminiApiKey);
+        final removed = await prefs.remove(_kGeminiApiKey);
+        if (!removed) {
+          debugPrint(
+            'SettingsService: failed to remove migrated legacy API key',
+          );
+        }
       } catch (e) {
         // 例外メッセージに平文キーやストレージ内部情報が含まれ得るため、
         // API キー関連の例外本文はログに出力しない。
@@ -154,7 +190,12 @@ class SettingsService {
     }
 
     if (prefs.containsKey(_kGeminiApiKey)) {
-      await prefs.remove(_kGeminiApiKey);
+      final removed = await prefs.remove(_kGeminiApiKey);
+      if (!removed) {
+        debugPrint(
+          'SettingsService: failed to remove residual legacy API key',
+        );
+      }
     }
     return secureApiKey?.trim() ?? '';
   }
@@ -373,7 +414,11 @@ class SettingsService {
     }
   }
 
-  Future<void> save(AppSettings settings) async {
+  Future<void> save(AppSettings settings) {
+    return _enqueueSave(() => _saveSerialized(settings));
+  }
+
+  Future<void> _saveSerialized(AppSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     final normalizedModelId = AppSettings.normalizeModelId(settings.apiModelId);
     final safeModelId = AppSettings.isValidModelId(normalizedModelId)
@@ -505,18 +550,31 @@ class SettingsService {
     // 機密値はここで初めて確定する。
     try {
       if (trimmedApiKey.isEmpty) {
-        await _secureStorage.delete(key: _kGeminiApiKey);
+        if (!_lastSecureReadFailed && previousApiKey.known) {
+          await _secureStorage.delete(key: _kGeminiApiKey);
+        }
       } else {
         await _secureStorage.write(key: _kGeminiApiKey, value: trimmedApiKey);
+        _lastSecureReadFailed = false;
       }
     } catch (error) {
       final causeLabel = error.runtimeType.toString();
-      await _restorePrefsSnapshot(
-        prefs,
-        previousPrefs,
-        causeLabel: causeLabel,
-      );
+      Object? prefsRollbackError;
+      StackTrace? prefsRollbackStack;
+      try {
+        await _restorePrefsSnapshot(
+          prefs,
+          previousPrefs,
+          causeLabel: causeLabel,
+        );
+      } catch (e, st) {
+        prefsRollbackError = e;
+        prefsRollbackStack = st;
+      }
       await _restoreApiKey(previousApiKey, causeLabel: causeLabel);
+      if (prefsRollbackError != null) {
+        Error.throwWithStackTrace(prefsRollbackError, prefsRollbackStack!);
+      }
       rethrow;
     }
   }

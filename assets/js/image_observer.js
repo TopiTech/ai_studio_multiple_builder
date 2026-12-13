@@ -238,9 +238,11 @@ function aiStudioInstallImageObserver(config) {
       const header = img.src.substring(0, idx);
       const headerLower = header.toLowerCase();
       if (!headerLower.includes(';base64') || headerLower.includes('svg')) return null;
+      const b64 = img.src.substring(idx + 1);
+      if (!b64 || b64.length > 68 * 1024 * 1024) return null;
       const mimeMatch = header.match(/data:(image\/[^;]+)/i);
       return {
-        base64: img.src.substring(idx + 1),
+        base64: b64,
         mimeType: mimeMatch ? mimeMatch[1] : 'image/png',
         width: w,
         height: h
@@ -654,6 +656,9 @@ function aiStudioInstallImageObserver(config) {
     for (const img of Array.from(pendingLoads)) {
       if (!img || !img.isConnected || img.complete) {
         pendingLoads.delete(img);
+        if (window.__aiStudioMultiPendingLoads) {
+          window.__aiStudioMultiPendingLoads.delete(img);
+        }
       }
     }
     return pendingLoads;

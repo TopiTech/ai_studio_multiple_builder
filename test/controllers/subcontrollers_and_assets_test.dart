@@ -1,14 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
 import 'package:ai_studio_multiple_builder/models/app_settings.dart';
+import 'package:ai_studio_multiple_builder/models/generation_models.dart';
 import 'package:ai_studio_multiple_builder/services/ai_studio_js_bridge.dart';
 import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -80,13 +83,16 @@ void main() {
       );
       expect(broadcast, contains('if (!el || !el.isConnected) return false;'));
       expect(broadcast, contains('if (!report.submitted) {\n        window.__aiStudioMultiLastSubmitAt = null;\n      }'));
+      expect(broadcast, contains('const safePayload = payload && typeof payload === \'object\' ? payload : {};'));
 
       final observer = AiStudioJsBridge.buildImageObserverScript(
         paneIndex: 0,
         selectors: SelectorConfig.defaults,
       );
       expect(observer, contains('blob.size === 0 || blob.size > 50 * 1024 * 1024'));
+      expect(observer, contains('b64.length > 68 * 1024 * 1024'));
       expect(observer, contains('prunePendingLoads()'));
+      expect(observer, contains('window.__aiStudioMultiPendingLoads.delete(img);'));
 
       final runSettings = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
         selectors: SelectorConfig.defaults,
@@ -95,6 +101,14 @@ void main() {
       expect(
         runSettings,
         contains("if (tag === 'MAT-BUTTON-TOGGLE-GROUP' || role === 'radiogroup') {\n      if (isControlDisabled(ctrl)) return { status: 'disabled' };"),
+      );
+      expect(
+        runSettings,
+        contains('const visiblePanel = findFirstVisible('),
+      );
+      expect(
+        runSettings,
+        contains('const isNumericAlias = /^\\d+\$/.test(a);'),
       );
     });
 
@@ -419,6 +433,96 @@ void main() {
       );
       expect(writtenFiles.length, 1);
       expect(deletedUris, ['content://tree/doc/1']);
+    });
+
+    test('Batch4: LibraryController.deleteSession deduplicates concurrent calls for the same sessionId', () async {
+      final gatedRepo = _MidDeletionRepo(
+        databasePathOverride: p.join(tempDir.path, 'dedup_del.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'dedup_del_imgs')),
+      );
+      addTearDown(gatedRepo.close);
+
+      final library = LibraryController(repository: gatedRepo);
+      addTearDown(library.dispose);
+
+      final s = await library.createSession(
+        prompt: 'dedup delete',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+      );
+
+      final gate = Completer<void>();
+      gatedRepo.deleteGate = gate;
+
+      final f1 = library.deleteSession(s.id);
+      final f2 = library.deleteSession(s.id);
+      expect(identical(f1, f2), isTrue);
+      expect(library.isSessionDeleted(s.id), isTrue);
+
+      gate.complete();
+      await Future.wait([f1, f2]);
+      expect(library.isSessionDeleted(s.id), isTrue);
+    });
+
+    test('Batch4: WebViewCoordinator notifies on broadcast early return, syncs latestCapturedImage on review/purge, and defers notify when unregisterWebController notify=false', () async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.setWebViewContentMode(WebViewContentMode.image);
+
+      // 1. broadcastToWebviews early return notifies WebViewCoordinator listeners.
+      var webViewTicks = 0;
+      controller.webView.addListener(() => webViewTicks++);
+      await controller.broadcastPromptAndImages(prompt: 'uninitialized panes');
+      expect(webViewTicks, greaterThanOrEqualTo(1));
+      expect(controller.paneStates[0].lastStatusMessage, 'WebView 未初期化');
+
+      // 2. updateImageReview updates latestCapturedImage and purgeRejectedLibraryImages clears it.
+      final largeBytes = Uint8List(2048)
+        ..setRange(0, valid1x1Png.length, valid1x1Png);
+      await controller.handleWebviewCapturedImage(
+        paneIndex: 0,
+        base64Data: base64Encode(largeBytes),
+        mimeType: 'image/png',
+      );
+      final capturedId = controller.latestCapturedImage!.record.id;
+      await controller.updateImageReview(
+        imageId: capturedId,
+        status: ReviewStatus.rejected,
+        isFavorite: true,
+        note: 'updated note',
+      );
+      expect(controller.latestCapturedImage?.record.status, ReviewStatus.rejected);
+      expect(controller.latestCapturedImage?.record.isFavorite, isTrue);
+      expect(controller.latestCapturedImage?.record.note, 'updated note');
+
+      await controller.purgeRejectedLibraryImages();
+      expect(controller.latestCapturedImage, isNull);
+
+      // 3. unregisterWebController(notify: false) does not notify synchronously.
+      final fakeCtrl = InAppWebViewController.fromPlatform(
+        platform: RecordingPlatformInAppWebViewController(
+          onLoadUrl: (_) {},
+          onEvaluateJavascript: (_) {},
+        ),
+      );
+      controller.registerWebController(0, fakeCtrl);
+      controller.updateWebPaneLoading(0, true, url: 'https://aistudio.google.com/prompts/new_chat');
+      final ticksBefore = webViewTicks;
+      controller.unregisterWebController(0, fakeCtrl, notify: false);
+      expect(controller.paneStates[0].isWebLoading, isFalse);
+      expect(webViewTicks, ticksBefore);
+      await Future<void>.delayed(Duration.zero);
+      expect(webViewTicks, ticksBefore + 1);
     });
   });
 }

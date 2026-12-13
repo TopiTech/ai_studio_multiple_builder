@@ -129,6 +129,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _confirmDelete(GenerationSession session) async {
     if (_deletingSessionIds.contains(session.id)) return;
+    final targetController = widget.controller;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -148,15 +149,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ],
       ),
     );
-    if (ok == true && mounted && !_deletingSessionIds.contains(session.id)) {
+    if (ok == true &&
+        mounted &&
+        identical(widget.controller, targetController) &&
+        !_deletingSessionIds.contains(session.id)) {
       setState(() => _deletingSessionIds.add(session.id));
       try {
-        await widget.controller.deleteSession(session.id);
-        if (mounted) {
+        await targetController.deleteSession(session.id);
+        if (mounted && identical(widget.controller, targetController)) {
           setState(() => _selectedSessionIds.remove(session.id));
         }
       } catch (e) {
-        if (!mounted) return;
+        if (!mounted || !identical(widget.controller, targetController)) return;
         ScaffoldMessenger.maybeOf(
           context,
         )?.showSnackBar(SnackBar(content: Text('セッションの削除に失敗しました: $e')));

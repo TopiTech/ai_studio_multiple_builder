@@ -3,6 +3,35 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+/// Defensive parsing helpers shared across data models.
+class ModelParseUtils {
+  const ModelParseUtils._();
+
+  static const int minEpochMs = -8640000000000000;
+  static const int maxEpochMs = 8640000000000000;
+
+  static int? tryFiniteInt(Object? raw) {
+    if (raw is int) return raw;
+    if (raw is num && raw.isFinite) {
+      return raw.clamp(-9223372036854774784.0, 9223372036854774784.0).toInt();
+    }
+    return null;
+  }
+
+  static DateTime dateTimeFromEpochMs(Object? raw) {
+    if (raw is int) {
+      return DateTime.fromMillisecondsSinceEpoch(
+        raw.clamp(minEpochMs, maxEpochMs),
+      );
+    }
+    if (raw is num && raw.isFinite) {
+      final clamped = raw.clamp(minEpochMs.toDouble(), maxEpochMs.toDouble());
+      return DateTime.fromMillisecondsSinceEpoch(clamped.toInt());
+    }
+    return DateTime.fromMillisecondsSinceEpoch(0);
+  }
+}
+
 enum WorkspaceMode {
   webview,
   api;
@@ -1038,9 +1067,11 @@ class AppSettings {
 
   String get effectiveApiModelId {
     final custom = normalizeModelId(customApiModelId);
-    if (custom.isNotEmpty) return custom;
+    if (custom.isNotEmpty && isValidModelId(custom)) return custom;
     final preset = normalizeModelId(apiModelId);
-    return preset.isNotEmpty ? preset : defaultApiModelId;
+    return (preset.isNotEmpty && isValidModelId(preset))
+        ? preset
+        : defaultApiModelId;
   }
 
   GeminiImageModelPreset? get activeModelPreset =>
@@ -1084,7 +1115,10 @@ class AppSettings {
       return normalizeModelId(overrideModel);
     }
     if (baseModelId != null && baseModelId.trim().isNotEmpty) {
-      return normalizeModelId(baseModelId);
+      final normalizedBase = normalizeModelId(baseModelId);
+      if (normalizedBase.isNotEmpty && isValidModelId(normalizedBase)) {
+        return normalizedBase;
+      }
     }
     return effectiveApiModelId;
   }

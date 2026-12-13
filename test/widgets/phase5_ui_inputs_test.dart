@@ -9,6 +9,8 @@ import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:ai_studio_multiple_builder/widgets/pane_override_dialog.dart';
+import 'package:ai_studio_multiple_builder/widgets/prompt_library_sheets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -508,5 +510,126 @@ void main() {
     expect(saved?.modelId, 'gemini-2.5-flash-image');
     expect(saved?.imageResolution, isNull);
     expect(saved?.thinkingLevel, isNull);
+  });
+
+  testWidgets(
+      'Batch5: PromptTemplatesModal handles narrow 320px width and long category badge without overflow, and PaneOverrideDialog normalizes empty modelId',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    late Directory tempDir;
+    late LibraryRepository repo;
+    late WorkspaceController controller;
+
+    await tester.runAsync(() async {
+      tempDir = await Directory.systemTemp.createTemp('p5_batch5_ui_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'repo.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+      final settingsService = SettingsService();
+      await settingsService.save(
+        const AppSettings(
+          defaultMode: WorkspaceMode.api,
+          defaultLayout: PaneLayout.dual,
+          geminiApiKey: 'AIzaTestKey',
+          advancedMode: true,
+        ),
+      );
+      controller = WorkspaceController(
+        settingsService: settingsService,
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(
+          httpClient: MockClient((_) async => http.Response('{}', 200)),
+        ),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      await controller.initialize();
+      await controller.savePromptTemplate(
+        title: 'Narrow Viewport Template',
+        content: 'prompt content',
+        category: 'VeryLongCategoryNameThatShouldBeEllipsizedSafelyWithoutOverflow',
+      );
+      // Inject an override with empty-string modelId alongside non-null resolution.
+      await controller.updateSettings(
+        controller.settings.copyWith(
+          paneGenerationOverrides: const [
+            PaneGenerationOverride(
+              modelId: '',
+              imageResolution: ImageResolution.twoK,
+            ),
+            null,
+            null,
+            null,
+          ],
+        ),
+      );
+    });
+
+    addTearDown(() async {
+      controller.dispose();
+      await tester.runAsync(() async {
+        await repo.close();
+        await deleteTempDirWithRetry(tempDir);
+      });
+    });
+
+    final promptCtrl = TextEditingController();
+    addTearDown(promptCtrl.dispose);
+
+    final errors = <FlutterErrorDetails>[];
+    final prevOnError = FlutterError.onError;
+    FlutterError.onError = errors.add;
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Column(
+                children: [
+                  TextButton(
+                    onPressed: () => showPromptTemplatesModal(
+                      ctx,
+                      controller: controller,
+                      promptController: promptCtrl,
+                    ),
+                    child: const Text('open_templates'),
+                  ),
+                  TextButton(
+                    onPressed: () => showPaneOverrideDialog(
+                      ctx,
+                      controller: controller,
+                      paneIndex: 0,
+                    ),
+                    child: const Text('open_override'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('open_templates'));
+      await tester.pumpAndSettle();
+      expect(find.text('Narrow Viewport Template'), findsOneWidget);
+
+      Navigator.of(tester.element(find.text('Narrow Viewport Template'))).pop();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('open_override'));
+      await tester.pumpAndSettle();
+      expect(find.text('画面1 の個別設定'), findsOneWidget);
+
+      expect(errors, isEmpty);
+    } finally {
+      FlutterError.onError = prevOnError;
+    }
   });
 }

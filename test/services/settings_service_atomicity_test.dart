@@ -228,4 +228,57 @@ void main() {
     expect(onDisk.getString('default_mode'), 'webview');
     expect(onDisk.getBool('advanced_mode'), false);
   });
+
+  test('concurrent save() calls serialize cleanly without torn state or rollback overwrite', () async {
+    _installStore(_FlakyWritePrefsStore(SharedPreferencesStorePlatform.instance));
+    final secure = _DelayedSecureStorage();
+    final service = SettingsService(secureStorage: secure);
+
+    // Start save 1 (slower secure write) and immediately start save 2.
+    final save1 = service.save(
+      const AppSettings(
+        defaultMode: WorkspaceMode.api,
+        advancedMode: true,
+        geminiApiKey: 'AIzaFirstKey',
+      ),
+    );
+    final save2 = service.save(
+      const AppSettings(
+        defaultMode: WorkspaceMode.webview,
+        advancedMode: false,
+        geminiApiKey: 'AIzaSecondKey',
+      ),
+    );
+    await Future.wait([save1, save2]);
+
+    final finalLoaded = await service.load();
+    expect(finalLoaded.defaultMode, WorkspaceMode.webview);
+    expect(finalLoaded.advancedMode, isFalse);
+    expect(finalLoaded.geminiApiKey, 'AIzaSecondKey');
+  });
+}
+
+class _DelayedSecureStorage implements SecureStorage {
+  final Map<String, String> _store = {};
+  int _writeCount = 0;
+
+  @override
+  Future<String?> read({required String key}) async => _store[key];
+
+  @override
+  Future<void> write({required String key, required String? value}) async {
+    final call = ++_writeCount;
+    // First write takes longer than second to catch unserialized race conditions.
+    await Future<void>.delayed(Duration(milliseconds: call == 1 ? 40 : 5));
+    if (value == null) {
+      _store.remove(key);
+    } else {
+      _store[key] = value;
+    }
+  }
+
+  @override
+  Future<void> delete({required String key}) async {
+    _store.remove(key);
+  }
 }

@@ -1,3 +1,5 @@
+import 'app_settings.dart';
+
 /// ユーザーが保存するプロンプトテンプレートと送信履歴のモデル。
 class PromptTemplate {
   const PromptTemplate({
@@ -41,15 +43,12 @@ class PromptTemplate {
   }
 
   factory PromptTemplate.fromMap(Map<String, Object?> map) {
-    final rawUpdated = map['updated_at'];
     return PromptTemplate(
       id: map['id'] as String? ?? '',
       title: map['title'] as String? ?? '',
       content: map['content'] as String? ?? '',
       category: map['category'] as String? ?? '',
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(
-        rawUpdated is num ? rawUpdated.toInt() : 0,
-      ),
+      updatedAt: ModelParseUtils.dateTimeFromEpochMs(map['updated_at']),
     );
   }
 }
@@ -75,13 +74,10 @@ class PromptHistoryEntry {
   }
 
   factory PromptHistoryEntry.fromMap(Map<String, Object?> map) {
-    final rawUsed = map['used_at'];
     return PromptHistoryEntry(
       id: map['id'] as String? ?? '',
       prompt: map['prompt'] as String? ?? '',
-      usedAt: DateTime.fromMillisecondsSinceEpoch(
-        rawUsed is num ? rawUsed.toInt() : 0,
-      ),
+      usedAt: ModelParseUtils.dateTimeFromEpochMs(map['used_at']),
     );
   }
 }

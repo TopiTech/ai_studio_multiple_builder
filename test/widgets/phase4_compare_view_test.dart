@@ -521,5 +521,74 @@ void main() {
         await tester.pump();
       },
     );
+
+    testWidgets(
+      'Batch5: Flicker mode header and hint overlay badge do not overflow on narrow 340px viewport',
+      (tester) async {
+        late GenerationSession session;
+        late WorkspaceController ctrl;
+
+        await tester.runAsync(() async {
+          session = await repo.createSession(
+            prompt: 'narrow flicker overflow check',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-nano-banana-3',
+            aspectRatio: '1:1',
+          );
+          for (var i = 0; i < 2; i++) {
+            await repo.saveImageBytes(
+              sessionId: session.id,
+              paneIndex: i,
+              bytes: valid1x1Png,
+              mimeType: 'image/png',
+              sourceMode: WorkspaceMode.api,
+              modelId: 'gemini-nano-banana-3',
+            );
+          }
+          ctrl = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await ctrl.initialize();
+        });
+        addTearDown(ctrl.dispose);
+
+        await tester.binding.setSurfaceSize(const Size(340, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final errors = <FlutterErrorDetails>[];
+        final prevOnError = FlutterError.onError;
+        FlutterError.onError = errors.add;
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: SynchronizedCompareView(
+                sessionId: session.id,
+                controller: ctrl,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.tap(find.text('A/B'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('フリッカー'));
+          await tester.pumpAndSettle();
+
+          expect(find.text('A/B 切替'), findsOneWidget);
+          expect(errors, isEmpty);
+        } finally {
+          FlutterError.onError = prevOnError;
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }

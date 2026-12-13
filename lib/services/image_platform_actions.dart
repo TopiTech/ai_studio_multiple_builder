@@ -152,6 +152,23 @@ class ImagePlatformActions {
     return null;
   }
 
+  static String sanitizeFileName(
+    String rawName, {
+    String fallback = 'image.png',
+  }) {
+    final lastSegment = rawName.split(RegExp(r'[/\\]')).last.trim();
+    var sanitized = lastSegment
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F<>:"/\\|?*]'), '_')
+        .trim();
+    if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+      return fallback;
+    }
+    if (sanitized.length > 200) {
+      sanitized = sanitized.substring(0, 200);
+    }
+    return sanitized;
+  }
+
   /// Saves an image file via the platform save dialog (native Save As on desktop
   /// or Storage Access Framework on Android), returning `null` if canceled.
   Future<Uri?> saveImageFile(
@@ -168,11 +185,12 @@ class ImagePlatformActions {
     if (bytes.isEmpty) {
       throw StateError('画像ファイルが空です');
     }
+    final safeFileName = sanitizeFileName(fileName);
     final initialDirectory = await _resolveDefaultDownloadsDirectory();
     final launcher = _saveFileLauncher;
     if (launcher != null) {
       return launcher(
-        fileName: fileName,
+        fileName: safeFileName,
         bytes: bytes,
         mimeType: mimeType,
         dialogTitle: dialogTitle,
@@ -180,7 +198,7 @@ class ImagePlatformActions {
       );
     }
     return FilePicker.saveFile(
-      fileName: fileName,
+      fileName: safeFileName,
       bytes: bytes,
       mimeType: mimeType,
       dialogTitle: dialogTitle ?? '画像を保存',

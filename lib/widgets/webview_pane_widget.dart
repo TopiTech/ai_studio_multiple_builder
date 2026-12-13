@@ -63,6 +63,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
         (_registeredOwner ?? oldWidget.controller).unregisterWebController(
           _registeredPaneIndex ?? oldWidget.paneIndex,
           active,
+          notify: false,
         );
         _registeredOwner = widget.controller;
         _registeredPaneIndex = widget.paneIndex;

@@ -71,6 +71,7 @@ class LibraryController extends ChangeNotifier {
   final Map<String, GenerationSession> _sessionsById = {};
   final Set<String> _deletedSessionIds = {};
   final Set<String> _deletingSessionIds = {};
+  final Map<String, Future<void>> _inFlightDeletes = {};
 
   int _libraryRefreshSeq = 0;
   int _libraryMutationSeq = 0;
@@ -116,6 +117,7 @@ class LibraryController extends ChangeNotifier {
     _sessionsById.clear();
     _deletedSessionIds.clear();
     _deletingSessionIds.clear();
+    _inFlightDeletes.clear();
     super.dispose();
   }
 
@@ -480,7 +482,21 @@ class LibraryController extends ChangeNotifier {
     await refreshLibrary();
   }
 
-  Future<void> deleteSession(String sessionId) async {
+  Future<void> deleteSession(String sessionId) {
+    if (_isDisposed) return Future<void>.value();
+    final existing = _inFlightDeletes[sessionId];
+    if (existing != null) return existing;
+    late final Future<void> tracked;
+    tracked = _deleteSessionInternal(sessionId).whenComplete(() {
+      if (identical(_inFlightDeletes[sessionId], tracked)) {
+        _inFlightDeletes.remove(sessionId);
+      }
+    });
+    _inFlightDeletes[sessionId] = tracked;
+    return tracked;
+  }
+
+  Future<void> _deleteSessionInternal(String sessionId) async {
     if (_isDisposed) return;
     _deletingSessionIds.add(sessionId);
     _libraryMutationSeq++;

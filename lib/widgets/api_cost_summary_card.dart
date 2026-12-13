@@ -78,6 +78,7 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
   Future<void> _confirmClearLogs() async {
     final summary = _summary;
     if (summary == null || summary.totalImages == 0 || _isClearing) return;
+    final clearingController = widget.controller;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -99,8 +100,12 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    final clearingController = widget.controller;
+    if (confirmed != true ||
+        !mounted ||
+        !identical(widget.controller, clearingController) ||
+        _isClearing) {
+      return;
+    }
     setState(() => _isClearing = true);
     try {
       await clearingController.clearApiCostLogs();

@@ -1,3 +1,5 @@
+import 'app_settings.dart';
+
 /// SQLite に記録する Gemini API 画像生成の概算コストログ。
 class ApiCostLogEntry {
   const ApiCostLogEntry({
@@ -29,7 +31,7 @@ class ApiCostLogEntry {
 
   factory ApiCostLogEntry.fromMap(Map<String, Object?> map) {
     final rawCreated = map['created_at'];
-    final rawImageCount = map['image_count'];
+    final safeImageCount = ModelParseUtils.tryFiniteInt(map['image_count']);
     final rawEstimated = (map['estimated_usd'] as num?)?.toDouble() ?? 0.0;
     final safeEstimated =
         (!rawEstimated.isFinite || rawEstimated < 0) ? 0.0 : rawEstimated;
@@ -37,13 +39,10 @@ class ApiCostLogEntry {
       id: map['id'] as String? ?? '',
       modelId: map['model_id'] as String? ?? '',
       resolution: map['resolution'] as String? ?? '1K',
-      imageCount: (rawImageCount is num && rawImageCount.isFinite && rawImageCount > 0)
-          ? rawImageCount.toInt()
-          : 0,
+      imageCount:
+          (safeImageCount != null && safeImageCount > 0) ? safeImageCount : 0,
       estimatedUsd: safeEstimated,
-      createdAt: DateTime.fromMillisecondsSinceEpoch(
-        (rawCreated is num && rawCreated.isFinite) ? rawCreated.toInt() : 0,
-      ),
+      createdAt: ModelParseUtils.dateTimeFromEpochMs(rawCreated),
     );
   }
 }

@@ -2349,6 +2349,198 @@ void main() {
       expect(a.hashCode, equals(c.hashCode));
       expect(a, isNot(equals(b)));
     });
+
+    test('Batch3: GeminiApiService retries Files API upload on 429/503, strips query from ClientException, and skips empty/corrupt first part when valid part follows', () async {
+      final samplePng = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+
+      // 1. Files API retries 429 and 503 and strips upload_id query param from ClientException.
+      var startAttempts = 0;
+      final uploadRetrySvc = GeminiApiService(
+        httpClient: MockClient((req) async {
+          if (req.url.queryParameters['upload_id'] == 'secret_session_tok') {
+            throw http.ClientException(
+              'connection reset',
+              req.url,
+            );
+          }
+          if (req.url.path.contains('/upload/v1beta/files')) {
+            startAttempts++;
+            if (startAttempts == 1) {
+              return http.Response('rate limit', 429);
+            }
+            if (startAttempts == 2) {
+              return http.Response('unavailable', 503);
+            }
+            return http.Response(
+              '',
+              200,
+              headers: {
+                'x-goog-upload-url':
+                    'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=secret_session_tok',
+              },
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+        maxRetries: 2,
+        baseRetryDelayMs: 50,
+      );
+      addTearDown(uploadRetrySvc.dispose);
+      final bigRef = File(p.join(tempDir.path, 'big_retry.png'));
+      await bigRef.writeAsBytes(
+        Uint8List(GeminiApiService.maxSingleReferenceBytes + 128),
+      );
+      final uploadErr = await uploadRetrySvc.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'AIzaValidKey',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'test',
+        referenceImages: [
+          ReferenceImageItem(
+            filePath: bigRef.path,
+            fileName: 'big_retry.png',
+            mimeType: 'image/png',
+          ),
+        ],
+        aspectRatio: '1:1',
+        useFilesApiFallback: true,
+      );
+      expect(startAttempts, 3);
+      expect(uploadErr.isSuccess, isFalse);
+      expect(uploadErr.errorMessage, isNot(contains('secret_session_tok')));
+      expect(uploadErr.errorMessage, isNot(contains('upload_id=')));
+
+      // 2. Multi-part response: empty/corrupt first part falls through to valid second part.
+      final multiPartSvc = GeminiApiService(
+        httpClient: MockClient((_) async {
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {
+                        'inlineData': {'mimeType': 'image/png', 'data': ''},
+                      },
+                      {
+                        'inlineData': {
+                          'mimeType': 'image/png',
+                          'data': '%%%bad%%%',
+                        },
+                      },
+                      {
+                        'inlineData': {
+                          'mimeType': 'image/png',
+                          'data': base64Encode(samplePng),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(multiPartSvc.dispose);
+      final multiRes = await multiPartSvc.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'AIzaValidKey',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'test',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+      );
+      expect(multiRes.isSuccess, isTrue);
+      expect(multiRes.imageBytes, samplePng);
+    });
+
+    test('Batch3: LibraryRepository.getApiCostSummary handles UTC DateTime, purgeRejectedImages deletes empty sessions in batch, and ImagePlatformActions sanitizes filenames', () async {
+      final repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'batch3_repo.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'batch3_imgs')),
+      );
+      addTearDown(repo.close);
+
+      // UTC boundary check
+      await repo.recordApiCostLog(
+        modelId: 'gemini-nano-banana-3',
+        resolution: '1K',
+        imageCount: 1,
+        estimatedUsd: 0.05,
+        createdAt: DateTime.utc(2026, 5, 10, 0, 10),
+      );
+      await repo.recordApiCostLog(
+        modelId: 'gemini-nano-banana-3',
+        resolution: '1K',
+        imageCount: 2,
+        estimatedUsd: 0.10,
+        createdAt: DateTime.utc(2026, 5, 9, 23, 50),
+      );
+      final utcSummary = await repo.getApiCostSummary(
+        now: DateTime.utc(2026, 5, 10, 12, 0),
+      );
+      expect(utcSummary.todayImages, 1);
+      expect(utcSummary.todayUsd, closeTo(0.05, 1e-9));
+      expect(utcSummary.monthImages, 3);
+
+      // purgeRejectedImages set-based session cleanup
+      final sRejectedOnly = await repo.createSession(
+        prompt: 'all rejected',
+        referenceImagePaths: const <String>[],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'm',
+        aspectRatio: '1:1',
+      );
+      final imgRej = await repo.saveImageBytes(
+        sessionId: sRejectedOnly.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'm',
+      );
+      await repo.updateImageReview(
+        imageId: imgRej.id,
+        status: ReviewStatus.rejected,
+      );
+      final purgeRes = await repo.purgeRejectedImages();
+      expect(purgeRes.deletedImages, 1);
+      expect(purgeRes.deletedSessions, 1);
+      expect(purgeRes.deletedSessionIds, contains(sRejectedOnly.id));
+      expect(await repo.getSessionById(sRejectedOnly.id), isNull);
+
+      // ImagePlatformActions filename sanitization
+      String? capturedFileName;
+      final actions = ImagePlatformActions(
+        saveFileLauncher: ({
+          required fileName,
+          required bytes,
+          required mimeType,
+          dialogTitle,
+          initialDirectory,
+        }) async {
+          capturedFileName = fileName;
+          return Uri.parse('file:///tmp/$fileName');
+        },
+      );
+      final tmpImg = File(p.join(tempDir.path, 'src.png'));
+      await tmpImg.writeAsBytes(valid1x1Png);
+      await actions.saveImageFile(
+        tmpImg.path,
+        fileName: r'../../evil\sub:name*?.png',
+        mimeType: 'image/png',
+      );
+      expect(capturedFileName, 'sub_name__.png');
+
+      await actions.saveImageFile(
+        tmpImg.path,
+        fileName: '..',
+        mimeType: 'image/png',
+      );
+      expect(capturedFileName, 'image.png');
+    });
   });
 }
 

@@ -81,6 +81,9 @@ class HeadlessBatchController extends ChangeNotifier {
   bool _isRunning = false;
   bool get isRunning => _isRunning;
 
+  bool _isStarting = false;
+  bool get isStarting => _isStarting;
+
   bool _stopRequested = false;
   bool get stopRequested => _stopRequested;
 
@@ -125,6 +128,7 @@ class HeadlessBatchController extends ChangeNotifier {
     if (_isDisposed) return;
     _isDisposed = true;
     _stopRequested = true;
+    _isStarting = false;
     _isRunning = false;
     _roundActivePanes.clear();
     _inFlightSaveCounts.clear();
@@ -137,7 +141,7 @@ class HeadlessBatchController extends ChangeNotifier {
   }
 
   void setTargetCount(int count) {
-    if (_isRunning) return;
+    if (_isRunning || _isStarting) return;
     final clamped = count.clamp(minTargetCount, maxTargetCount);
     if (_targetCount == clamped) return;
     _targetCount = clamped;
@@ -156,7 +160,7 @@ class HeadlessBatchController extends ChangeNotifier {
   }
 
   bool requestStop({required void Function(String notice) onNotice}) {
-    if (!_isRunning) return false;
+    if (!_isRunning && !_isStarting) return false;
     _stopRequested = true;
     onNotice(
       'ヘッドレス自動生成の停止を要求しました（現在 $_generatedCount / $_targetCount 枚）。',
@@ -365,7 +369,7 @@ class HeadlessBatchController extends ChangeNotifier {
     void Function(String trimmedPrompt)? onBatchStarted,
   }) async {
     if (_isDisposed) return;
-    if (isBroadcasting() || _isRunning || _isCleaningUp) return;
+    if (isBroadcasting() || _isStarting || _isRunning || _isCleaningUp) return;
 
     if (!isHeadlessActive()) {
       setGlobalNotice('指定枚数の自動連続生成はヘッドレスモード専用機能です。', notify: true);
@@ -401,7 +405,8 @@ class HeadlessBatchController extends ChangeNotifier {
 
     final pendingSettings = pendingSettingsMutation();
     final currentRunSeq = ++_runSeq;
-    _isRunning = true;
+    _isStarting = pendingSettings != null;
+    _isRunning = pendingSettings == null;
     _stopRequested = false;
     _generatedCount = 0;
     _round = 0;
@@ -434,6 +439,11 @@ class HeadlessBatchController extends ChangeNotifier {
       if (!isHeadlessActive() || !isWebViewImageMode()) {
         stopReason = 'モードが変更されたため自動生成を開始できませんでした。';
         return;
+      }
+      if (_isStarting || !_isRunning) {
+        _isStarting = false;
+        _isRunning = true;
+        _safeNotifyListeners();
       }
 
       final refsSnapshot = List<ReferenceImageItem>.of(
@@ -503,15 +513,14 @@ class HeadlessBatchController extends ChangeNotifier {
           break;
         }
 
-        _round++;
-        final roundNumber = _round;
+        final nextRoundNumber = _round + 1;
         setGlobalNotice(
-          'ヘッドレス自動生成 実行中: $_generatedCount / $resolvedTarget 枚（周回 $roundNumber・${roundCandidates.length}画面へ送信）',
+          'ヘッドレス自動生成 実行中: $_generatedCount / $resolvedTarget 枚（周回 $nextRoundNumber・${roundCandidates.length}画面へ送信）',
           notify: false,
         );
         _safeNotifyListeners();
 
-        if (roundNumber > 1) {
+        if (nextRoundNumber > 1) {
           if (hasAnyInFlightSave) {
             stopReason = '画像の保存完了を確認できなかったため、画面をリセットせず自動生成を停止しました。';
             break;
@@ -582,6 +591,9 @@ class HeadlessBatchController extends ChangeNotifier {
         _roundCapturedAnyPanes.clear();
         _roundActivePanes.clear();
         _inFlightSaveCounts.clear();
+        _round = nextRoundNumber;
+        final roundNumber = _round;
+        _safeNotifyListeners();
         final submittedPanes = <int>[];
         var roundRateLimited = false;
         final perPanePrompts = resolveRoundPrompts?.call(
@@ -860,6 +872,11 @@ class HeadlessBatchController extends ChangeNotifier {
                     paneIndex,
                     installObserver: needInstall,
                   );
+                  if (_isDisposed ||
+                      _stopRequested ||
+                      currentRunSeq != _runSeq) {
+                    break;
+                  }
                 }
               }
               continue;
@@ -917,9 +934,16 @@ class HeadlessBatchController extends ChangeNotifier {
                 paneIndex,
                 installObserver: needInstall,
               );
+              if (_isDisposed || _stopRequested || currentRunSeq != _runSeq) {
+                break;
+              }
             }
 
             allPendingDone = false;
+          }
+
+          if (_isDisposed || _stopRequested || currentRunSeq != _runSeq) {
+            break;
           }
 
           if (anyActiveInPoll) {
@@ -1003,6 +1027,7 @@ class HeadlessBatchController extends ChangeNotifier {
       if (currentRunSeq == _runSeq) {
         _isCleaningUp = true;
         try {
+          _isStarting = false;
           _isRunning = false;
           final wasStopped = _stopRequested;
           _stopRequested = false;

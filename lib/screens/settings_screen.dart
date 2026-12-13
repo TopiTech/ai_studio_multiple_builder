@@ -71,6 +71,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       oldWidget.controller.removeListener(_handleExternalSettingsChange);
       widget.controller.addListener(_handleExternalSettingsChange);
       _pendingSliderStaggerMs = null;
+      _testingConnection = false;
+      _isSaving = false;
       _connectionMessage = null;
       _connectionOk = false;
       _selectorError = null;
@@ -268,9 +270,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final acc4Label = _account4LabelCtrl.text.trim().isEmpty
         ? 'アカウント4'
         : _account4LabelCtrl.text.trim();
+    final activeCtrl = widget.controller;
     try {
       final validSelectors = parsedSelectors;
-      await widget.controller.mutateSettings(
+      await activeCtrl.mutateSettings(
         (current) => current.copyWith(
           geminiApiKey: apiKey,
           customApiModelId: normalizedCustomModel,
@@ -284,8 +287,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           selectorConfig: validSelectors,
         ),
       );
-      if (!mounted) return;
-      final saved = widget.controller.settings;
+      if (!mounted || !identical(widget.controller, activeCtrl)) return;
+      final saved = activeCtrl.settings;
       _lastSyncedSettings = saved;
       if (_apiKeyCtrl.text == submittedApiKeyText) {
         _apiKeyCtrl.text = saved.geminiApiKey;
@@ -320,11 +323,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(const SnackBar(content: Text('設定を保存しました。')));
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.controller, activeCtrl)) return;
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text('設定の保存に失敗しました: $e')));
     } finally {
-      if (mounted) {
+      if (mounted && identical(widget.controller, activeCtrl)) {
         setState(() => _isSaving = false);
       }
     }
@@ -332,6 +335,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _testConnection() async {
     if (_testingConnection) return;
+    final activeCtrl = widget.controller;
     setState(() {
       _testingConnection = true;
       _connectionMessage = null;
@@ -339,11 +343,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final customModel = AppSettings.normalizeModelId(_customModelCtrl.text);
     final modelId = customModel.isNotEmpty
         ? customModel
-        : widget.controller.settings.apiModelId;
+        : activeCtrl.settings.apiModelId;
     var ok = false;
     var msg = '';
     try {
-      (ok, msg) = await widget.controller.testApiConnection(
+      (ok, msg) = await activeCtrl.testApiConnection(
         apiKey: _apiKeyCtrl.text.trim(),
         modelId: modelId,
       );
@@ -351,7 +355,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ok = false;
       msg = '接続エラー: $e';
     } finally {
-      if (mounted) {
+      if (mounted && identical(widget.controller, activeCtrl)) {
         setState(() {
           _testingConnection = false;
           _connectionOk = ok;

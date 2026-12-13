@@ -50,7 +50,9 @@ class AiStudioJsBridge {
   static String _loadFromLocalFileSync(String assetPath) {
     final cached = _assetCache[assetPath];
     if (cached != null) return cached;
-    if (!kIsWeb) {
+    if (!kReleaseMode &&
+        !kIsWeb &&
+        Platform.environment.containsKey('FLUTTER_TEST')) {
       final file = File(assetPath);
       if (file.existsSync()) {
         final content = file.readAsStringSync().replaceAll('\r\n', '\n');

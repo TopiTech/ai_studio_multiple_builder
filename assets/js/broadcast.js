@@ -1,9 +1,12 @@
 async function aiStudioBroadcast(payload) {
-  const sel = payload.selectors;
+  const safePayload = payload && typeof payload === 'object' ? payload : {};
+  const sel = (safePayload.selectors && typeof safePayload.selectors === 'object')
+    ? safePayload.selectors
+    : {};
 
   function findFirst(list, preferVisible = false) {
     let fallback = null;
-    for (const s of list) {
+    for (const s of (Array.isArray(list) ? list : [])) {
       try {
         const matches = document.querySelectorAll(s);
         for (const el of matches) {
@@ -23,7 +26,7 @@ async function aiStudioBroadcast(payload) {
   function findPromptInput() {
     let fallback = null;
     const candidates = [];
-    for (const s of sel.promptInputSelectors) {
+    for (const s of (Array.isArray(sel.promptInputSelectors) ? sel.promptInputSelectors : [])) {
       try {
         const matches = document.querySelectorAll(s);
         for (const el of matches) {
@@ -203,7 +206,7 @@ async function aiStudioBroadcast(payload) {
 
   function findButtonBySelectorsInScope(scope, selectors) {
     let fallback = null;
-    for (const s of selectors) {
+    for (const s of (Array.isArray(selectors) ? selectors : [])) {
       try {
         const matches = scope.querySelectorAll(s);
         for (const raw of matches) {
@@ -287,7 +290,7 @@ async function aiStudioBroadcast(payload) {
   function findFileInput(inputEl) {
     const container = findPromptContainer(inputEl);
     if (container) {
-      for (const s of sel.fileInputSelectors) {
+      for (const s of (Array.isArray(sel.fileInputSelectors) ? sel.fileInputSelectors : [])) {
         try {
           const el = container.querySelector(s);
           if (el) return el;
@@ -295,7 +298,7 @@ async function aiStudioBroadcast(payload) {
       }
     }
     let fallback = null;
-    for (const s of sel.fileInputSelectors) {
+    for (const s of (Array.isArray(sel.fileInputSelectors) ? sel.fileInputSelectors : [])) {
       try {
         const matches = document.querySelectorAll(s);
         for (const el of matches) {
@@ -377,9 +380,9 @@ async function aiStudioBroadcast(payload) {
       report.rateLimitText = preRateLimit;
     }
     // 1. 参照画像の注入 (input[type="file"] またはドロップ/ペースト)
-    if (Array.isArray(payload.files) && payload.files.length > 0) {
+    if (Array.isArray(safePayload.files) && safePayload.files.length > 0) {
       const dt = new DataTransfer();
-      for (const f of payload.files) {
+      for (const f of safePayload.files) {
         dt.items.add(base64ToFile(f.base64, f.name, f.mimeType));
       }
 
@@ -408,7 +411,7 @@ async function aiStudioBroadcast(payload) {
     }
 
     // 2. プロンプトテキストの注入
-    if (payload.prompt && payload.prompt.length > 0) {
+    if (safePayload.prompt && safePayload.prompt.length > 0) {
       const inputEl = findPromptInput();
       if (!inputEl) {
         report.error = 'プロンプト入力欄が見つかりませんでした';
@@ -426,15 +429,15 @@ async function aiStudioBroadcast(payload) {
           : HTMLInputElement.prototype;
         const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
         if (descriptor && descriptor.set) {
-          descriptor.set.call(inputEl, payload.prompt);
+          descriptor.set.call(inputEl, safePayload.prompt);
         } else {
-          inputEl.value = payload.prompt;
+          inputEl.value = safePayload.prompt;
         }
         inputEl.dispatchEvent(new InputEvent('input', {
           bubbles: true,
           cancelable: true,
           composed: true,
-          data: payload.prompt,
+          data: safePayload.prompt,
           inputType: 'insertText'
         }));
         inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
@@ -449,19 +452,19 @@ async function aiStudioBroadcast(payload) {
             selection.addRange(range);
           }
           insertedByCommand = Boolean(
-            document.execCommand && document.execCommand('insertText', false, payload.prompt)
+            document.execCommand && document.execCommand('insertText', false, safePayload.prompt)
           );
         } catch (_) {}
         if (
           !insertedByCommand ||
-          normalizeTextForCompare(readInputValue(inputEl)) !== normalizeTextForCompare(payload.prompt)
+          normalizeTextForCompare(readInputValue(inputEl)) !== normalizeTextForCompare(safePayload.prompt)
         ) {
-          inputEl.textContent = payload.prompt;
+          inputEl.textContent = safePayload.prompt;
           inputEl.dispatchEvent(new InputEvent('input', {
             bubbles: true,
             cancelable: true,
             composed: true,
-            data: payload.prompt,
+            data: safePayload.prompt,
             inputType: 'insertText'
           }));
           inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
@@ -497,8 +500,8 @@ async function aiStudioBroadcast(payload) {
     };
 
     // 3. 送信ボタンのクリック（有効化待機・誤爆防止・送信開始確認付き）
-    if (payload.autoSubmit) {
-      const delayMs = (sel.submitDelayMs || 650) + (payload.extraSubmitDelayMs || 0);
+    if (safePayload.autoSubmit) {
+      const delayMs = (sel.submitDelayMs || 650) + (safePayload.extraSubmitDelayMs || 0);
       await new Promise((r) => setTimeout(r, delayMs));
 
       const countVisibleStopButtons = () => {
@@ -519,7 +522,7 @@ async function aiStudioBroadcast(payload) {
       const beforeTurnCount = document.querySelectorAll('ms-chat-turn').length;
       const beforeStopCount = countVisibleStopButtons();
 
-      const maxEnableWaitMs = (Array.isArray(payload.files) && payload.files.length > 0) ? 6000 : 2500;
+      const maxEnableWaitMs = (Array.isArray(safePayload.files) && safePayload.files.length > 0) ? 6000 : 2500;
       const enableWaitStart = Date.now();
       let submitBtn = findSubmitButton(activeInput);
       while ((!submitBtn || isButtonDisabled(submitBtn)) && (Date.now() - enableWaitStart) < maxEnableWaitMs) {

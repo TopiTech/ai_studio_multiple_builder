@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
 import 'package:ai_studio_multiple_builder/models/app_settings.dart';
@@ -10,9 +11,11 @@ import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:ai_studio_multiple_builder/utils/reference_image_compressor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -979,6 +982,111 @@ void main() {
       );
       final orderedByPane = emptySession.copyWith(images: [newerPane0, olderPane3]);
       expect(orderedByPane.latestImageByCreatedAt?.id, 'img0');
+    });
+
+    test('ReferenceImageCompressor rejects extreme header dimensions before pixel decode and always resizes oversized transparent images', () async {
+      // 20000x20000 PNG IHDR (400 MP > 100 MP cap) with valid CRC and empty IEND.
+      final hugeHeaderPng = Uint8List.fromList([
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0,
+        78, 32, 0, 0, 78, 32, 8, 6, 0, 0, 0, 227, 112, 70, 57, 0, 0, 0, 0, 73,
+        69, 78, 68, 174, 66, 96, 130,
+      ]);
+      final hugeRes = await ReferenceImageCompressor.maybeCompress(
+        bytes: hugeHeaderPng,
+        mimeType: 'image/png',
+      );
+      expect(hugeRes.wasModified, isFalse);
+      expect(hugeRes.bytes, same(hugeHeaderPng));
+
+      // Create an oversized (64x64) transparent WebP (tightly compressed so a
+      // resized 48x48 level-6 PNG can be larger in bytes) to verify resizing
+      // is never skipped for transparent images exceeding maxDimension.
+      final transparentImg = img.Image(width: 64, height: 64, numChannels: 4);
+      for (var y = 0; y < 64; y++) {
+        for (var x = 0; x < 64; x++) {
+          transparentImg.setPixelRgba(x, y, (x * 4) % 256, (y * 4) % 256, 128, y < 32 ? 0 : 200);
+        }
+      }
+      final originalTransparentWebp = Uint8List.fromList(
+        img.encodeWebP(transparentImg, lossless: true),
+      );
+      final resizedRes = await ReferenceImageCompressor.maybeCompress(
+        bytes: originalTransparentWebp,
+        mimeType: 'image/webp',
+        maxDimension: 48,
+      );
+      expect(resizedRes.wasModified, isTrue);
+      expect(resizedRes.mimeType, 'image/png');
+      final decodedResized = img.decodePng(resizedRes.bytes)!;
+      expect(decodedResized.width, 48);
+      expect(decodedResized.height, 48);
+    });
+
+    test('AppSettings.effectiveApiModelId and effectiveModelIdForPane reject invalid model IDs', () {
+      const invalidCustom = AppSettings(
+        apiModelId: 'gemini-3-pro-image',
+        customApiModelId: '../evil',
+      );
+      expect(invalidCustom.effectiveApiModelId, 'gemini-3-pro-image');
+
+      const bothInvalid = AppSettings(
+        apiModelId: 'bad model',
+        customApiModelId: 'bad/path',
+      );
+      expect(bothInvalid.effectiveApiModelId, AppSettings.defaultApiModelId);
+
+      expect(
+        bothInvalid.effectiveModelIdForPane(0, baseModelId: '../traversal'),
+        AppSettings.defaultApiModelId,
+      );
+      expect(
+        invalidCustom.effectiveModelIdForPane(0, baseModelId: 'models/gemini-2.5-flash-image'),
+        'gemini-2.5-flash-image',
+      );
+    });
+
+    test('Model fromMap/fromDbMap handle out-of-range timestamps, NaN, and null strings safely', () {
+      final farFutureCost = ApiCostLogEntry.fromMap({
+        'id': null,
+        'model_id': null,
+        'resolution': null,
+        'image_count': double.infinity,
+        'estimated_usd': -1.0,
+        'created_at': 999999999999999999,
+      });
+      expect(farFutureCost.createdAt.millisecondsSinceEpoch, ModelParseUtils.maxEpochMs);
+      expect(farFutureCost.imageCount, 0);
+      expect(farFutureCost.estimatedUsd, 0.0);
+
+      final corruptImage = GeneratedImageRecord.fromDbMap({
+        'id': null,
+        'session_id': null,
+        'pane_index': double.nan,
+        'file_path': null,
+        'is_favorite': double.infinity,
+        'created_at': -999999999999999999,
+        'duration_ms': double.nan,
+      });
+      expect(corruptImage.id, '');
+      expect(corruptImage.sessionId, '');
+      expect(corruptImage.filePath, '');
+      expect(corruptImage.paneIndex, 0);
+      expect(corruptImage.isFavorite, isFalse);
+      expect(corruptImage.durationMs, isNull);
+      expect(corruptImage.createdAt.millisecondsSinceEpoch, ModelParseUtils.minEpochMs);
+
+      final corruptSession = GenerationSession.fromDbMap({
+        'id': null,
+        'created_at': double.nan,
+      });
+      expect(corruptSession.id, '');
+      expect(corruptSession.createdAt.millisecondsSinceEpoch, 0);
+
+      final corruptTemplate = PromptTemplate.fromMap({'updated_at': 1e30});
+      expect(corruptTemplate.updatedAt.millisecondsSinceEpoch, ModelParseUtils.maxEpochMs);
+
+      final corruptHistory = PromptHistoryEntry.fromMap({'used_at': -1e30});
+      expect(corruptHistory.usedAt.millisecondsSinceEpoch, ModelParseUtils.minEpochMs);
     });
   });
 }

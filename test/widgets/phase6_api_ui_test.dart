@@ -1075,6 +1075,226 @@ void main() {
         await tester.pump();
       },
     );
+
+    testWidgets(
+      'Batch5: confirmation dialogs abort when widget.controller changes mid-dialog, SettingsScreen ignores stale testConnection, and compact WebView bar disables busy controls',
+      (tester) async {
+        tester.view.physicalSize = const Size(500, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        late Directory tempDir;
+        late _StubCostRepo repoA;
+        late _StubCostRepo repoB;
+        var clearBCount = 0;
+        final testConnGate = Completer<http.Response>();
+
+        await tester.runAsync(() async {
+          tempDir = await Directory.systemTemp.createTemp('p6_batch5_swap_');
+          repoA = _StubCostRepo(
+            databasePathOverride: p.join(tempDir.path, 'a.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'a_imgs')),
+            onGetSummary: () async => const ApiCostSummary(
+              todayUsd: 0.1,
+              todayImages: 1,
+              monthUsd: 0.1,
+              monthImages: 1,
+              totalUsd: 0.2,
+              totalImages: 2,
+            ),
+          );
+          repoB = _StubCostRepo(
+            databasePathOverride: p.join(tempDir.path, 'b.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'b_imgs')),
+            onGetSummary: () async => const ApiCostSummary(
+              todayUsd: 0.5,
+              todayImages: 5,
+              monthUsd: 0.5,
+              monthImages: 5,
+              totalUsd: 1.0,
+              totalImages: 10,
+            ),
+            onClear: () async {
+              clearBCount++;
+            },
+          );
+        });
+
+        final ctrlA = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repoA,
+          geminiApiService: GeminiApiService(
+            httpClient: MockClient((_) => testConnGate.future),
+          ),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        final ctrlB = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repoB,
+          geminiApiService: GeminiApiService(
+            httpClient: MockClient((_) async => http.Response('{}', 200)),
+          ),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        await tester.runAsync(() async {
+          await ctrlA.initialize();
+          await ctrlB.initialize();
+          await ctrlA.updateSettings(
+            ctrlA.settings.copyWith(geminiApiKey: 'AIzaTestKeyA'),
+          );
+        });
+        addTearDown(() async {
+          if (!testConnGate.isCompleted) {
+            testConnGate.complete(http.Response('{"displayName":"ModelA"}', 200));
+          }
+          ctrlA.dispose();
+          ctrlB.dispose();
+          await tester.runAsync(() async {
+            await repoA.close();
+            await repoB.close();
+            await deleteTempDirWithRetry(tempDir);
+          });
+        });
+
+        // 1. ApiCostSummaryCard aborts clear when controller swaps while confirmation dialog is open.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ApiCostSummaryCard(controller: ctrlA)),
+          ),
+        );
+        await _pumpUntilIdle(
+          tester,
+          () => find
+              .byKey(const ValueKey('api_cost_clear_button'))
+              .evaluate()
+              .isNotEmpty,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('api_cost_clear_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('API コスト履歴をリセット'), findsOneWidget);
+
+        // Swap controller behind the open dialog.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ApiCostSummaryCard(controller: ctrlB)),
+          ),
+        );
+        await tester.pump();
+        await tester.tap(find.text('リセット'));
+        await tester.pumpAndSettle();
+        expect(clearBCount, 0);
+
+        // 2. SettingsScreen resets _testingConnection and ignores stale result when controller swaps.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: SettingsScreen(controller: ctrlA)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.scrollUntilVisible(
+          find.text('API 接続テスト'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(find.text('API 接続テスト'));
+        await tester.tap(find.text('API 接続テスト'));
+        await tester.pump();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: SettingsScreen(controller: ctrlB)),
+          ),
+        );
+        await tester.pump();
+        testConnGate.complete(
+          http.Response('{"displayName":"StaleModelA"}', 200),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('StaleModelA'), findsNothing);
+
+        // 3. Compact tabbed WebView bar disables reload/home/capture buttons while busy.
+        final webBroadcastGate = Completer<void>();
+        final fakeWeb = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (_) {},
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (_) async {
+              await webBroadcastGate.future;
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'filesInjected': 0,
+                  'promptInjected': true,
+                  'submitted': true,
+                  'submitMethod': 'button.click',
+                  'rateLimited': false,
+                  'error': null,
+                }),
+              );
+            },
+          ),
+        );
+        addTearDown(() {
+          if (!webBroadcastGate.isCompleted) webBroadcastGate.complete();
+        });
+        ctrlB.setMode(WorkspaceMode.webview);
+        ctrlB.setLayout(PaneLayout.dual);
+        ctrlB.registerWebController(0, fakeWeb);
+        ctrlB.updateWebPaneVisitedUrl(0, ctrlB.activeAiStudioUrl);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceScreen(controller: ctrlB, onOpenSettings: () {}),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final reloadButtonFinder = find.ancestor(
+          of: find.byTooltip('リロード'),
+          matching: find.byType(IconButton),
+        );
+        final reloadBefore = tester.widget<IconButton>(
+          reloadButtonFinder.first,
+        );
+        expect(reloadBefore.onPressed, isNotNull);
+
+        final broadcastFuture = ctrlB.broadcastPromptAndImages(
+          prompt: 'compact bar busy check',
+        );
+        await tester.pump();
+        expect(ctrlB.isAnyBatchOrBroadcastRunning, isTrue);
+
+        final reloadDuring = tester.widget<IconButton>(
+          reloadButtonFinder.first,
+        );
+        expect(reloadDuring.onPressed, isNull);
+
+        webBroadcastGate.complete();
+        for (var i = 0; i < 60 && ctrlB.isAnyBatchOrBroadcastRunning; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await broadcastFuture;
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }
 
