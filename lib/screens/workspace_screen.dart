@@ -67,6 +67,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_handlePromptRestoreSync);
       _lastPromptRestoreSeq = widget.controller.promptRestoreSeq;
+      if (_lastPromptRestoreSeq > 0) {
+        final restored = widget.controller.lastRestoredPrompt;
+        _promptController.value = TextEditingValue(
+          text: restored,
+          selection: TextSelection.collapsed(offset: restored.length),
+        );
+      }
       widget.controller.addListener(_handlePromptRestoreSync);
     }
   }
@@ -150,7 +157,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         setState(() => _isExporting = true);
         try {
           if (value == 'single') {
-            await saveSingleGeneratedImage(context, ctrl, latest.images.last);
+            final latestImage = latest.latestImageByCreatedAt;
+            if (latestImage != null) {
+              await saveSingleGeneratedImage(context, ctrl, latestImage);
+            }
           } else if (value == 'picked') {
             await exportSessionWithPicker(
               context,
@@ -471,8 +481,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       ),
     );
 
+    final isLayoutBusy =
+        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
     final apiLayoutButton = PopupMenuButton<PaneLayout>(
       tooltip: '画面数を選択',
+      enabled: !isLayoutBusy,
       initialValue: ctrl.layout,
       onSelected: ctrl.setLayout,
       itemBuilder: (context) => [
@@ -907,6 +920,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       ),
     );
 
+    final isLayoutBusy =
+        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
     final layoutSelector = SegmentedButton<PaneLayout>(
       showSelectedIcon: false,
       style: style,
@@ -916,7 +931,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           )
           .toList(),
       selected: {ctrl.layout},
-      onSelectionChanged: (set) => ctrl.setLayout(set.first),
+      onSelectionChanged: isLayoutBusy
+          ? null
+          : (set) => ctrl.setLayout(set.first),
     );
 
     final headlessChip = Tooltip(
@@ -964,11 +981,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 ),
             ],
             selected: {ctrl.settings.webViewAccountMode},
-            onSelectionChanged: (set) => runGuardedUiAction(
-              context,
-              () => ctrl.setWebViewAccountMode(set.first),
-              errorPrefix: 'アカウントモードの切替に失敗しました',
-            ),
+            onSelectionChanged: ctrl.isAnyBatchOrBroadcastRunning
+                ? null
+                : (set) => runGuardedUiAction(
+                    context,
+                    () => ctrl.setWebViewAccountMode(set.first),
+                    errorPrefix: 'アカウントモードの切替に失敗しました',
+                  ),
           )
         : null;
 

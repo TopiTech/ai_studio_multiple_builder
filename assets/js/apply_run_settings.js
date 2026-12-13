@@ -6,16 +6,6 @@ async function aiStudioApplyRunSettings(payload) {
     return String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
-  function isVisible(el) {
-    if (!el || !el.isConnected) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-      return false;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  }
-
   function getCleanText(el) {
     if (!el) return '';
     const parts = [];
@@ -492,41 +482,42 @@ async function aiStudioApplyRunSettings(payload) {
         return JSON.stringify(report);
       }
 
-      const panelState = await ensurePanelOpen();
-      const panel = findVisibleControlRoot(panelState.panel);
-      report.panelFound = Boolean(panel);
-      report.openedByScript = Boolean(panelState.openedByScript);
-
-      if (!panel) {
-        report.error = 'Run Settings パネルが見つかりませんでした';
-        return JSON.stringify(report);
-      }
-
-      const tasks = [
-        {
-          key: 'resolution',
-          value: payload.resolution,
-          selectors: sel.resolutionControlSelectors,
-          labels: ['resolution', 'output resolution', 'image size', 'media resolution', '解像度', '出力解像度', 'メディア解像度', '画像サイズ'],
-          kind: 'resolution',
-        },
-        {
-          key: 'thinkingLevel',
-          value: payload.thinkingLevel,
-          selectors: sel.thinkingControlSelectors,
-          labels: ['thinking level', 'thinking', '思考レベル', '思考強度', '思考'],
-          kind: 'thinking',
-        },
-        {
-          key: 'aspectRatio',
-          value: payload.aspectRatio,
-          selectors: sel.aspectRatioControlSelectors,
-          labels: ['aspect ratio', 'アスペクト比', '縦横比', '比率'],
-          kind: 'aspectRatio',
-        },
-      ];
-
+      let panelState = null;
       try {
+        panelState = await ensurePanelOpen();
+        const panel = findVisibleControlRoot(panelState.panel);
+        report.panelFound = Boolean(panel);
+        report.openedByScript = Boolean(panelState.openedByScript);
+
+        if (!panel) {
+          report.error = 'Run Settings パネルが見つかりませんでした';
+          return JSON.stringify(report);
+        }
+
+        const tasks = [
+          {
+            key: 'resolution',
+            value: payload.resolution,
+            selectors: sel.resolutionControlSelectors,
+            labels: ['resolution', 'output resolution', 'image size', 'media resolution', '解像度', '出力解像度', 'メディア解像度', '画像サイズ'],
+            kind: 'resolution',
+          },
+          {
+            key: 'thinkingLevel',
+            value: payload.thinkingLevel,
+            selectors: sel.thinkingControlSelectors,
+            labels: ['thinking level', 'thinking', '思考レベル', '思考強度', '思考'],
+            kind: 'thinking',
+          },
+          {
+            key: 'aspectRatio',
+            value: payload.aspectRatio,
+            selectors: sel.aspectRatioControlSelectors,
+            labels: ['aspect ratio', 'アスペクト比', '縦横比', '比率'],
+            kind: 'aspectRatio',
+          },
+        ];
+
         for (const task of tasks) {
           if (!task.value) {
             report.results[task.key] = { status: 'skipped' };
@@ -543,7 +534,9 @@ async function aiStudioApplyRunSettings(payload) {
           report.results[task.key] = await applyToControl(ctrl, aliases);
         }
       } finally {
-        await restorePanelClosed(panelState.openedByScript);
+        if (panelState) {
+          await restorePanelClosed(panelState.openedByScript);
+        }
       }
     } catch (e) {
       report.error = String(e);

@@ -173,9 +173,7 @@ class SettingsService {
       }
     }
 
-    final defaultUaPreset = (!kIsWeb && Platform.isWindows)
-        ? UserAgentPreset.systemDefault
-        : UserAgentPreset.desktopChrome;
+    final defaultUaPreset = AppSettings.defaultUserAgentPresetForPlatform();
 
     final rawModelId = _safeGetString(prefs, _kApiModelId) ?? '';
     final normalizedModelId = AppSettings.normalizeModelId(rawModelId);

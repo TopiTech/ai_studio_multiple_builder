@@ -97,6 +97,7 @@ class HeadlessBatchController extends ChangeNotifier {
   int get runSeq => _runSeq;
 
   final Set<int> _roundCapturedPanes = {};
+  final Set<int> _roundCapturedAnyPanes = {};
   final Set<int> _roundActivePanes = {};
   final Map<int, int> _inFlightSaveCounts = {};
   Completer<void>? _captureWakeup;
@@ -199,10 +200,11 @@ class HeadlessBatchController extends ChangeNotifier {
       return;
     }
     _generatedCount++;
-    if (remainingInBatch <= 0 &&
-        captureRound == _round &&
-        _roundActivePanes.contains(paneIndex)) {
-      _roundCapturedPanes.add(paneIndex);
+    if (captureRound == _round && _roundActivePanes.contains(paneIndex)) {
+      _roundCapturedAnyPanes.add(paneIndex);
+      if (remainingInBatch <= 0) {
+        _roundCapturedPanes.add(paneIndex);
+      }
     }
     final wakeup = _captureWakeup;
     if (wakeup != null && !wakeup.isCompleted) {
@@ -402,6 +404,7 @@ class HeadlessBatchController extends ChangeNotifier {
     _generatedCount = 0;
     _round = 0;
     _roundCapturedPanes.clear();
+    _roundCapturedAnyPanes.clear();
     _roundActivePanes.clear();
     _inFlightSaveCounts.clear();
     setGlobalNotice(
@@ -573,6 +576,7 @@ class HeadlessBatchController extends ChangeNotifier {
 
         final countBeforeRound = _generatedCount;
         _roundCapturedPanes.clear();
+        _roundCapturedAnyPanes.clear();
         _roundActivePanes.clear();
         _inFlightSaveCounts.clear();
         final submittedPanes = <int>[];
@@ -863,6 +867,16 @@ class HeadlessBatchController extends ChangeNotifier {
               continue;
             }
 
+            if (!rateLimited &&
+                !hasError &&
+                _roundCapturedAnyPanes.contains(paneIndex) &&
+                status['batchSettled'] == true &&
+                !hasInFlightSaveForPane(paneIndex)) {
+              _roundCapturedPanes.add(paneIndex);
+              failedPanes.remove(paneIndex);
+              continue;
+            }
+
             // 未回収かつ明示的エラーもない画面は、完了・保存確認が取れるまで
             // アイドル経過だけで待機を打ち切らない。
             final now = DateTime.now();
@@ -972,6 +986,7 @@ class HeadlessBatchController extends ChangeNotifier {
           final wasStopped = _stopRequested;
           _stopRequested = false;
           _roundCapturedPanes.clear();
+          _roundCapturedAnyPanes.clear();
           _roundActivePanes.clear();
           _inFlightSaveCounts.clear();
           wakeWaiters();

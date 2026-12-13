@@ -71,6 +71,7 @@ class GeminiImageGenerationResult {
     required this.durationMs,
     this.imageBytes,
     this.mimeType = 'image/png',
+    this.extraImages = const [],
     this.captionText,
     this.errorMessage,
     this.isCancelled = false,
@@ -80,9 +81,19 @@ class GeminiImageGenerationResult {
   final int durationMs;
   final Uint8List? imageBytes;
   final String mimeType;
+  final List<({Uint8List bytes, String mimeType})> extraImages;
   final String? captionText;
   final String? errorMessage;
   final bool isCancelled;
+
+  List<({Uint8List bytes, String mimeType})> get allImages {
+    final primary = imageBytes;
+    if (primary == null) return const [];
+    if (extraImages.isEmpty) {
+      return [(bytes: primary, mimeType: mimeType)];
+    }
+    return [(bytes: primary, mimeType: mimeType), ...extraImages];
+  }
 
   bool get isSuccess => imageBytes != null && errorMessage == null && !isCancelled;
 }
@@ -94,14 +105,12 @@ class GeminiApiService {
     int maxRetries = 3,
     int baseRetryDelayMs = 1000,
     Random? random,
-  }) : _client = httpClient ?? http.Client(),
-       _ownsClient = httpClient == null,
+  }) : _injectedClient = httpClient,
        _maxRetries = maxRetries.clamp(0, 6),
        _baseRetryDelayMs = baseRetryDelayMs.clamp(50, 30000),
        _random = random ?? Random();
 
-  final http.Client _client;
-  final bool _ownsClient;
+  final http.Client? _injectedClient;
   final http.Client Function()? transientClientFactory;
   final int _maxRetries;
   final int _baseRetryDelayMs;
@@ -110,6 +119,18 @@ class GeminiApiService {
   DateTime? _rateLimitCooldownUntil;
   final Set<Timer> _activeTimers = {};
   final Set<void Function()> _cancelWaiters = {};
+
+  ({http.Client client, bool isTransient}) _acquireClient() {
+    final factory = transientClientFactory;
+    if (factory != null) {
+      return (client: factory(), isTransient: true);
+    }
+    final injected = _injectedClient;
+    if (injected != null) {
+      return (client: injected, isTransient: false);
+    }
+    return (client: http.Client(), isTransient: true);
+  }
 
   /// Test visibility for the shared 429 cooldown state.
   @visibleForTesting
@@ -192,9 +213,6 @@ class GeminiApiService {
       cancel();
     }
     _cancelWaiters.clear();
-    if (_ownsClient) {
-      _client.close();
-    }
   }
 
   bool _isCancelled(
@@ -251,10 +269,9 @@ class GeminiApiService {
     if (_isDisposed) {
       throw const _CancelledException();
     }
-    final bool useTransient = transientClientFactory != null || _ownsClient;
-    final http.Client client = useTransient
-        ? (transientClientFactory?.call() ?? http.Client())
-        : _client;
+    final acquired = _acquireClient();
+    final bool useTransient = acquired.isTransient;
+    final http.Client client = acquired.client;
 
     final completer = Completer<http.Response>();
     final timeoutTimer = Timer(timeout, () {
@@ -323,10 +340,9 @@ class GeminiApiService {
     if (_isCancelled(cancelToken, secondaryToken)) {
       throw const _CancelledException();
     }
-    final bool useTransient = transientClientFactory != null || _ownsClient;
-    final http.Client client = useTransient
-        ? (transientClientFactory?.call() ?? http.Client())
-        : _client;
+    final acquired = _acquireClient();
+    final bool useTransient = acquired.isTransient;
+    final http.Client client = acquired.client;
     if (useTransient) {
       cancelToken?.attachClient(client);
       secondaryToken?.attachClient(client);
@@ -693,10 +709,9 @@ class GeminiApiService {
     if (fileNames.isEmpty) return;
     final trimmedKey = apiKey.trim();
     if (trimmedKey.isEmpty) return;
-    final useTransient = transientClientFactory != null || _ownsClient;
-    final client = useTransient
-        ? (transientClientFactory?.call() ?? http.Client())
-        : _client;
+    final acquired = _acquireClient();
+    final useTransient = acquired.isTransient;
+    final client = acquired.client;
     try {
       for (final rawName in fileNames) {
         final name = rawName.trim();
@@ -1254,6 +1269,7 @@ class GeminiApiService {
 
       Uint8List? imageBytes;
       String mimeType = 'image/png';
+      final extraImages = <({Uint8List bytes, String mimeType})>[];
       final textBuffer = StringBuffer();
 
       for (final part in responseParts) {
@@ -1263,9 +1279,7 @@ class GeminiApiService {
         if (part['thought'] == true) continue;
 
         final inlineData = part['inlineData'] ?? part['inline_data'];
-        if (inlineData is Map &&
-            inlineData['data'] is String &&
-            imageBytes == null) {
+        if (inlineData is Map && inlineData['data'] is String) {
           final rawMime =
               (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString();
           final trimmedMime = rawMime?.trim().toLowerCase() ?? '';
@@ -1291,21 +1305,31 @@ class GeminiApiService {
                 );
               }
               if (decodedBytes.isEmpty) {
+                if (imageBytes == null) {
+                  return GeminiImageGenerationResult(
+                    paneIndex: paneIndex,
+                    durationMs: stopwatch.elapsedMilliseconds,
+                    errorMessage: 'API レスポンスの画像データが空でした。',
+                  );
+                }
+                continue;
+              }
+              final safeMime = ImageMediaUtils.sanitizeMimeType(rawMime);
+              if (imageBytes == null) {
+                imageBytes = decodedBytes;
+                mimeType = safeMime;
+              } else {
+                extraImages.add((bytes: decodedBytes, mimeType: safeMime));
+              }
+            } on FormatException {
+              if (imageBytes == null) {
                 return GeminiImageGenerationResult(
                   paneIndex: paneIndex,
                   durationMs: stopwatch.elapsedMilliseconds,
-                  errorMessage: 'API レスポンスの画像データが空でした。',
+                  errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。',
                 );
               }
-              imageBytes = decodedBytes;
-            } on FormatException {
-              return GeminiImageGenerationResult(
-                paneIndex: paneIndex,
-                durationMs: stopwatch.elapsedMilliseconds,
-                errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。',
-              );
             }
-            mimeType = ImageMediaUtils.sanitizeMimeType(rawMime);
           }
         }
         if (part['text'] is String) {
@@ -1335,6 +1359,9 @@ class GeminiApiService {
         durationMs: stopwatch.elapsedMilliseconds,
         imageBytes: imageBytes,
         mimeType: mimeType,
+        extraImages: List<({Uint8List bytes, String mimeType})>.unmodifiable(
+          extraImages,
+        ),
         captionText: textBuffer.isEmpty ? null : textBuffer.toString(),
       );
     } on _CancelledException {

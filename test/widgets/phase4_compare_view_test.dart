@@ -423,5 +423,103 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets(
+      'ISSUE-010: clicking review action in Flicker mode keeps keyboard focus on compare view so Space toggles A/B instead of re-activating button',
+      (tester) async {
+        late GenerationSession session;
+        late WorkspaceController ctrl;
+
+        await tester.runAsync(() async {
+          session = await repo.createSession(
+            prompt: 'flicker focus restore',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-nano-banana-3',
+            aspectRatio: '1:1',
+          );
+          for (var i = 0; i < 2; i++) {
+            await repo.saveImageBytes(
+              sessionId: session.id,
+              paneIndex: i,
+              bytes: valid1x1Png,
+              mimeType: 'image/png',
+              sourceMode: WorkspaceMode.api,
+              modelId: 'gemini-nano-banana-3',
+            );
+          }
+          ctrl = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: repo,
+            geminiApiService: GeminiApiService(),
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+          );
+          await ctrl.initialize();
+        });
+        addTearDown(ctrl.dispose);
+
+        await tester.binding.setSurfaceSize(const Size(1200, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SynchronizedCompareView(
+              sessionId: session.id,
+              controller: ctrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('A/B'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('フリッカー'));
+        await tester.pumpAndSettle();
+        expect(find.text('表示中: A (画面 1)'), findsOneWidget);
+
+        // Clicking 採用 steals focus unless compare view reclaims focus.
+        await tester.tap(find.byTooltip('採用').first);
+        await tester.pump();
+        for (var i = 0; i < 30; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+          if (ctrl.findSessionById(session.id)?.images.first.status ==
+              ReviewStatus.picked) {
+            break;
+          }
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          ctrl.findSessionById(session.id)!.images.first.status,
+          ReviewStatus.picked,
+        );
+
+        // Holding Space must switch Flicker A/B without re-triggering 採用 button.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(find.text('表示中: B (画面 2)'), findsOneWidget);
+
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(find.text('表示中: A (画面 1)'), findsOneWidget);
+        expect(
+          ctrl.findSessionById(session.id)!.images.first.status,
+          ReviewStatus.picked,
+        );
+
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }

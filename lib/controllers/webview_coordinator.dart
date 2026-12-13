@@ -639,6 +639,7 @@ class WebViewCoordinator extends ChangeNotifier {
     resetSessionContext();
     final count = _activePaneCount();
     final navigatedPanes = <int>[];
+    final sameUrlPanes = <int>[];
     var loadedOrder = 0;
     for (var i = 0; i < count; i++) {
       if (_isDisposed ||
@@ -654,6 +655,9 @@ class WebViewCoordinator extends ChangeNotifier {
       final targetUrl = targetUrlForPane(i);
       if (isSameNormalizedUrl(_paneStates[i].currentUrl, targetUrl)) {
         await installObserverOnPane(i, forceConfigUpdate: true);
+        if (_isWebViewImageMode) {
+          sameUrlPanes.add(i);
+        }
         continue;
       }
       if (loadedOrder > 0) {
@@ -676,6 +680,20 @@ class WebViewCoordinator extends ChangeNotifier {
       try {
         await controller.loadUrl(urlRequest: URLRequest(url: WebUri(targetUrl)));
       } catch (_) {}
+    }
+    if (sameUrlPanes.isNotEmpty &&
+        !_isDisposed &&
+        navSeq == _navigationSeq &&
+        !_isBroadcasting() &&
+        !_isHeadlessBusy &&
+        _isWebViewImageMode) {
+      safeUnawaited(
+        Future.wait(
+          sameUrlPanes.map(
+            (paneIndex) => applyRunSettingsToPane(paneIndex, silent: true),
+          ),
+        ),
+      );
     }
     if (navigatedPanes.isNotEmpty) {
       safeUnawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
@@ -933,6 +951,7 @@ class WebViewCoordinator extends ChangeNotifier {
     if (targetPanes.isNotEmpty) {
       resetSessionContext();
     }
+    final navigatedPanes = <int>[];
     var loadedOrder = 0;
     for (final paneIndex in targetPanes) {
       if (_isDisposed ||
@@ -955,7 +974,10 @@ class WebViewCoordinator extends ChangeNotifier {
       }
       if (!identical(_webControllers[paneIndex], controller)) continue;
       loadedOrder++;
-      _markPendingRunSettingsSync(paneIndex);
+      if (_isWebViewImageMode) {
+        _markPendingRunSettingsSync(paneIndex);
+        navigatedPanes.add(paneIndex);
+      }
       try {
         await controller.loadUrl(
           urlRequest: URLRequest(url: WebUri(targetUrlForPane(paneIndex))),
@@ -967,6 +989,9 @@ class WebViewCoordinator extends ChangeNotifier {
         _isBroadcasting() ||
         _isHeadlessBusy) {
       return;
+    }
+    if (navigatedPanes.isNotEmpty) {
+      safeUnawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
     }
     if (targetPanes.isNotEmpty) {
       _setGlobalNotice(
@@ -996,6 +1021,7 @@ class WebViewCoordinator extends ChangeNotifier {
     if (cleared) {
       final navSeq = ++_navigationSeq;
       resetSessionContext();
+      final navigatedPanes = <int>[];
       for (final paneIndex in targetPanes) {
         if (_isDisposed ||
             navSeq != _navigationSeq ||
@@ -1004,7 +1030,10 @@ class WebViewCoordinator extends ChangeNotifier {
           return true;
         }
         _paneWasOnLoginPage[paneIndex] = false;
-        _markPendingRunSettingsSync(paneIndex);
+        if (_isWebViewImageMode) {
+          _markPendingRunSettingsSync(paneIndex);
+          navigatedPanes.add(paneIndex);
+        }
         try {
           await _webControllers[paneIndex]?.loadUrl(
             urlRequest: URLRequest(url: WebUri(targetUrlForPane(paneIndex))),
@@ -1017,6 +1046,11 @@ class WebViewCoordinator extends ChangeNotifier {
           _isHeadlessBusy) {
         return true;
       }
+      if (navigatedPanes.isNotEmpty) {
+        safeUnawaited(
+          _runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq),
+        );
+      }
       notice = '$label からログアウトしました。';
     } else {
       notice = '$label の Cookie 削除に失敗しました。';
@@ -1028,12 +1062,24 @@ class WebViewCoordinator extends ChangeNotifier {
   Future<void> reloadPane(int paneIndex) async {
     if (!isValidPaneIndex(paneIndex)) return;
     if (_rejectIfBroadcasting('画面をリロードする操作')) return;
-    if (_isWebViewImageMode) {
+    final globalNavSeq = _navigationSeq;
+    final paneNavSeq = ++_paneNavigationSeq[paneIndex];
+    final shouldSync = _isWebViewImageMode;
+    if (shouldSync) {
       _pendingRunSettingsSyncOnLoad[paneIndex] = true;
     }
     try {
       await _webControllers[paneIndex]?.reload();
     } catch (_) {}
+    if (shouldSync && _webControllers[paneIndex] != null) {
+      safeUnawaited(
+        _runFallbackRunSettingsSync(
+          [paneIndex],
+          navSeq: globalNavSeq,
+          paneNavSeqs: {paneIndex: paneNavSeq},
+        ),
+      );
+    }
   }
 
   Future<void> openUrlInPane(int paneIndex, String url) async {
@@ -1047,14 +1093,27 @@ class WebViewCoordinator extends ChangeNotifier {
       _safeNotifyListeners();
       return;
     }
+    final globalNavSeq = _navigationSeq;
+    final paneNavSeq = ++_paneNavigationSeq[paneIndex];
+    final shouldSync =
+        _isWebViewImageMode && isConfiguredAiStudioDestination(url);
     try {
-      if (_isWebViewImageMode && isConfiguredAiStudioDestination(url)) {
+      if (shouldSync) {
         _pendingRunSettingsSyncOnLoad[paneIndex] = true;
       }
       await _webControllers[paneIndex]?.loadUrl(
         urlRequest: URLRequest(url: WebUri(url.trim())),
       );
     } catch (_) {}
+    if (shouldSync && _webControllers[paneIndex] != null) {
+      safeUnawaited(
+        _runFallbackRunSettingsSync(
+          [paneIndex],
+          navSeq: globalNavSeq,
+          paneNavSeqs: {paneIndex: paneNavSeq},
+        ),
+      );
+    }
   }
 
   Future<void> openAllPanesToAiStudio() async {
@@ -1433,14 +1492,14 @@ class WebViewCoordinator extends ChangeNotifier {
           latestRecord: record,
           lastStatusMessage: '画像をライブラリに保存しました',
         );
+        _latestCapturedImage = CapturedImageEvent(
+          seq: ++_captureEventSeq,
+          sessionId: sessionId,
+          record: record,
+          isAutoCapture: isAutoCapture,
+          capturedAt: DateTime.now(),
+        );
       }
-      _latestCapturedImage = CapturedImageEvent(
-        seq: ++_captureEventSeq,
-        sessionId: sessionId,
-        record: record,
-        isAutoCapture: isAutoCapture,
-        capturedAt: DateTime.now(),
-      );
       _headlessBatch.recordCapturedImage(
         paneIndex: paneIndex,
         captureRunSeq: captureBatchRunSeq,

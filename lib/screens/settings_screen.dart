@@ -167,6 +167,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _saveAll() async {
     if (_isSaving) return;
+    if (widget.controller.isAnyBatchOrBroadcastRunning ||
+        widget.controller.hasActiveApiGeneration) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('生成・一斉送信中は設定を保存できません。完了または停止後にお試しください。'),
+        ),
+      );
+      return;
+    }
     final rawUrl = _aiStudioUrlCtrl.text.trim();
     final resolvedUrl = rawUrl.isEmpty
         ? AppSettings.defaultAiStudioUrl
@@ -632,10 +641,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ' / Temp: ${settings.apiTemperature?.toStringAsFixed(1) ?? "既定"}',
                         ),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: () => showApiAdvancedParamsDialog(
-                          context,
-                          controller: ctrl,
-                        ),
+                        enabled: !(ctrl.isAnyBatchOrBroadcastRunning ||
+                            ctrl.hasActiveApiGeneration),
+                        onTap: (ctrl.isAnyBatchOrBroadcastRunning ||
+                                ctrl.hasActiveApiGeneration)
+                            ? null
+                            : () => showApiAdvancedParamsDialog(
+                                context,
+                                controller: ctrl,
+                              ),
                       ),
                     ],
                   ],
@@ -1015,8 +1029,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         )
                           if (acct == 0 ||
                               acct <
-                                  settings.webViewAccountMode.maxAccountCount ||
-                              acct == 1)
+                                  settings.webViewAccountMode.maxAccountCount)
                             OutlinedButton.icon(
                               onPressed: _loggingOutAccounts.contains(acct)
                                   ? null

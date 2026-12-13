@@ -227,5 +227,14 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.containsKey('gemini_api_key'), isFalse);
     });
+
+    test('load() aligns unpersisted UserAgentPreset with AppSettings.forCurrentPlatform()', () async {
+      final loaded = await SettingsService(secureStorage: InMemorySecureStorage()).load();
+      expect(loaded.userAgentPreset, AppSettings.defaultUserAgentPresetForPlatform());
+      expect(
+        loaded.userAgentPreset,
+        AppSettings.forCurrentPlatform().userAgentPreset,
+      );
+    });
   });
 }

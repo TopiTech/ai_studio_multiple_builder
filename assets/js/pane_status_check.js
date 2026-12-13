@@ -1,30 +1,4 @@
 function aiStudioCheckPaneStatus(cfg) {
-  function isVisible(el) {
-    if (!el || !el.isConnected || el.hidden) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-      return false;
-    }
-    const docEl = document.documentElement;
-    const viewportHidden = Boolean(
-      docEl && (docEl.clientWidth === 0 || docEl.clientHeight === 0)
-    );
-    if (viewportHidden) {
-      let cur = el.parentElement;
-      while (cur && cur !== document.body && cur !== docEl) {
-        if (cur.hidden) return false;
-        const parentStyle = window.getComputedStyle(cur);
-        if (parentStyle.display === 'none' || parentStyle.visibility === 'hidden' || parentStyle.opacity === '0') {
-          return false;
-        }
-        cur = cur.parentElement;
-      }
-      return true;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  }
-
   const stopSelectors = [
     'button[aria-label*="Stop" i]',
     'button[aria-label*="停止"]',
@@ -204,6 +178,7 @@ function aiStudioCheckPaneStatus(cfg) {
   let uncapturedCount = 0;
   let inFlightCount = 0;
   let capturedSinceSubmit = 0;
+  let batchSettled = false;
   try {
     if (typeof window.__aiStudioMultiGetCaptureStatus === 'function') {
       const cap = window.__aiStudioMultiGetCaptureStatus();
@@ -213,6 +188,11 @@ function aiStudioCheckPaneStatus(cfg) {
         uncapturedCount = Number(cap.uncapturedCount) || 0;
         inFlightCount = Number(cap.inFlightCount) || 0;
         capturedSinceSubmit = Number(cap.capturedSinceSubmit) || 0;
+        batchSettled = Boolean(cap.batchSettled) &&
+          !isGenerating &&
+          !isCapturing &&
+          inFlightCount === 0 &&
+          uncapturedCount === 0;
       }
     }
   } catch (_) {}
@@ -223,6 +203,7 @@ function aiStudioCheckPaneStatus(cfg) {
     uncapturedCount,
     inFlightCount,
     capturedSinceSubmit,
+    batchSettled,
     rateLimited,
     errorText,
     imageCount: imgs.size

@@ -12,6 +12,8 @@ import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
 import 'package:ai_studio_multiple_builder/widgets/api_cost_summary_card.dart';
+import 'package:ai_studio_multiple_builder/widgets/api_pane_grid.dart';
+import 'package:ai_studio_multiple_builder/widgets/master_prompt_bar.dart';
 import 'package:ai_studio_multiple_builder/widgets/pane_override_dialog.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -756,6 +758,321 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('0枚'), findsWidgets);
         expect(calls1, 1);
+      },
+    );
+
+    testWidgets(
+      'ISSUE-009: PaneOverrideDialog unlocks resolution & thinking for custom model, ApiPaneGrid deduplicates downloads & locks busy overrides, WorkspaceScreen locks layout, and MasterPromptBar locks busy chips',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1400, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final saveStarted = Completer<void>();
+        final saveGate = Completer<Uri?>();
+        var saveCalls = 0;
+
+        final reqStarted = Completer<void>();
+        final reqGate = Completer<void>();
+        final service = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => MockClient((_) async {
+            if (!reqStarted.isCompleted) reqStarted.complete();
+            await reqGate.future;
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+
+        late Directory tempDir;
+        late LibraryRepository localRepo;
+        late WorkspaceController ctrl;
+
+        await tester.runAsync(() async {
+          tempDir = await Directory.systemTemp.createTemp('p6_issue009_');
+          localRepo = LibraryRepository(
+            databasePathOverride: p.join(tempDir.path, 'issue009.db'),
+            storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+          );
+          ctrl = WorkspaceController(
+            settingsService: SettingsService(),
+            libraryRepository: localRepo,
+            geminiApiService: service,
+            profileManager: WebViewProfileManager(
+              supportsMultiAccountOverride: false,
+            ),
+            imagePlatformActions: ImagePlatformActions(
+              saveFileLauncher: ({
+                required fileName,
+                required bytes,
+                required mimeType,
+                dialogTitle,
+                initialDirectory,
+              }) async {
+                saveCalls++;
+                if (!saveStarted.isCompleted) saveStarted.complete();
+                return saveGate.future;
+              },
+            ),
+          );
+          await ctrl.initialize();
+          await ctrl.updateSettings(
+            ctrl.settings.copyWith(
+              geminiApiKey: 'AIzaIssue009UiKey',
+              advancedMode: true,
+            ),
+          );
+          await ctrl.setPaneGenerationOverride(
+            0,
+            const PaneGenerationOverride(
+              modelId: 'gemini-custom-model-v9',
+              imageResolution: ImageResolution.eightK,
+              thinkingLevel: ThinkingLevel.high,
+            ),
+          );
+          ctrl.setMode(WorkspaceMode.api);
+
+          // Seed a session so ApiPaneGrid has a downloadable image on pane 0.
+          final session = await localRepo.createSession(
+            prompt: 'seed pane 0 image',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-custom-model-v9',
+            aspectRatio: '1:1',
+          );
+          await localRepo.saveImageBytes(
+            sessionId: session.id,
+            paneIndex: 0,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: 'gemini-custom-model-v9',
+          );
+          await ctrl.refreshLibrary();
+          await ctrl.restoreSessionToWorkspace(ctrl.sessions.single);
+        });
+        addTearDown(() async {
+          if (!reqGate.isCompleted) reqGate.complete();
+          if (!saveGate.isCompleted) saveGate.complete(null);
+          ctrl.dispose();
+          service.dispose();
+          await tester.runAsync(() async {
+            await localRepo.close();
+            await deleteTempDirWithRetry(tempDir);
+          });
+        });
+
+        // 1. Custom model in PaneOverrideDialog keeps all resolutions and thinking levels unlocked.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ApiPaneGrid(
+                controller: ctrl,
+                promptController: TextEditingController(),
+                onInspectSession: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('api_pane_override_button_0')));
+        await tester.pumpAndSettle();
+
+        final resDropdown = tester.widget<DropdownButtonFormField<ImageResolution?>>(
+          find.descendant(
+            of: find.byKey(const ValueKey('pane_override_resolution_dropdown')),
+            matching: find.byType(DropdownButtonFormField<ImageResolution?>),
+          ),
+        );
+        final thinkDropdown = tester.widget<DropdownButtonFormField<ThinkingLevel?>>(
+          find.descendant(
+            of: find.byKey(const ValueKey('pane_override_thinking_dropdown')),
+            matching: find.byType(DropdownButtonFormField<ThinkingLevel?>),
+          ),
+        );
+        expect(resDropdown.initialValue, ImageResolution.eightK);
+        expect(thinkDropdown.initialValue, ThinkingLevel.high);
+        expect(thinkDropdown.onChanged, isNotNull);
+
+        await tester.tap(find.text('キャンセル'));
+        await tester.pumpAndSettle();
+
+        // 2. WorkspaceScreen disables layoutSelector (wide) & apiLayoutButton (compact) & ApiPaneGrid disables override button during single-pane API regen.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceScreen(
+                controller: ctrl,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final regenFuture = ctrl.regenerateSingleApiPane(
+          paneIndex: 0,
+          prompt: 'wide layout busy guard',
+        );
+        await tester.runAsync(() => reqStarted.future);
+        await tester.pump();
+
+        final wideLayoutSelector = tester.widget<SegmentedButton<PaneLayout>>(
+          find.byType(SegmentedButton<PaneLayout>),
+        );
+        expect(wideLayoutSelector.onSelectionChanged, isNull);
+
+        final busyOverrideBtn = tester.widget<IconButton>(
+          find.byKey(const ValueKey('api_pane_override_button_0')),
+        );
+        expect(busyOverrideBtn.onPressed, isNull);
+
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(700, 900);
+        addTearDown(tester.view.reset);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        final compactLayoutMenu = tester.widget<PopupMenuButton<PaneLayout>>(
+          find.byType(PopupMenuButton<PaneLayout>),
+        );
+        expect(compactLayoutMenu.enabled, isFalse);
+
+        tester.view.physicalSize = const Size(1400, 900);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        reqGate.complete();
+        for (var i = 0; i < 60 && ctrl.hasActiveApiGeneration; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await regenFuture;
+        await tester.pumpAndSettle();
+
+        // 3. Overlapping clicks on ApiPaneGrid download button do not start a second export.
+        ctrl.setLayout(PaneLayout.single);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ApiPaneGrid(
+                controller: ctrl,
+                promptController: TextEditingController(),
+                onInspectSession: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final downloadBtn = find.byTooltip('画像をダウンロード').first;
+        await tester.tap(downloadBtn);
+        for (var i = 0; i < 40 && !saveStarted.isCompleted; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(saveStarted.isCompleted, isTrue);
+        // While exporting, ApiPaneGrid removes/disables download trigger so overlapping exports cannot fire.
+        expect(find.byTooltip('画像をダウンロード'), findsNothing);
+        expect(saveCalls, 1);
+
+        saveGate.complete(Uri.file(p.join(tempDir.path, 'exported.png')));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('画像をダウンロード'), findsOneWidget);
+
+        // 4. MasterPromptBar disables pane target & 自動送信 chips while busy.
+        final webBroadcastGate = Completer<void>();
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (_) {},
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (_) async {
+              await webBroadcastGate.future;
+              return CallAsyncJavaScriptResult(
+                value: jsonEncode({
+                  'filesInjected': 0,
+                  'promptInjected': true,
+                  'submitted': true,
+                  'submitMethod': 'button.click',
+                  'rateLimited': false,
+                  'error': null,
+                }),
+              );
+            },
+          ),
+        );
+        addTearDown(() {
+          if (!webBroadcastGate.isCompleted) webBroadcastGate.complete();
+        });
+        ctrl.setMode(WorkspaceMode.webview);
+        ctrl.setLayout(PaneLayout.quad);
+        ctrl.registerWebController(0, fakeCtrl);
+        ctrl.updateWebPaneVisitedUrl(0, ctrl.activeAiStudioUrl);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ListenableBuilder(
+                listenable: ctrl,
+                builder: (_, _) => MasterPromptBar(
+                  controller: ctrl,
+                  promptController: TextEditingController(),
+                  onOpenSettings: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final webBroadcastFuture = ctrl.broadcastPromptAndImages(
+          prompt: 'busy webview chip check',
+        );
+        await tester.pump();
+
+        final pane1Chip = tester.widget<FilterChip>(
+          find.widgetWithText(FilterChip, '画面1'),
+        );
+        final autoSubmitChip = tester.widget<FilterChip>(
+          find.widgetWithText(FilterChip, '自動送信'),
+        );
+        expect(pane1Chip.onSelected, isNull);
+        expect(autoSubmitChip.onSelected, isNull);
+
+        webBroadcastGate.complete();
+        for (var i = 0; i < 60 && ctrl.isAnyBatchOrBroadcastRunning; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await webBroadcastFuture;
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
       },
     );
   });

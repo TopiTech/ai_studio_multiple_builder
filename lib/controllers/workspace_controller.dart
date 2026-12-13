@@ -210,7 +210,7 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  AppSettings _settings = const AppSettings();
+  AppSettings _settings = AppSettings.forCurrentPlatform();
   AppSettings get settings => _settings;
 
   bool get isAdvancedMode => _settings.advancedMode;
@@ -747,14 +747,16 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   bool _rejectIfBroadcasting(String actionLabel) {
-    if (!isAnyBatchOrBroadcastRunning) {
+    if (!isAnyBatchOrBroadcastRunning && !hasActiveApiGeneration) {
       return false;
     }
     _lastGlobalNotice = _isHeadlessBusy
         ? 'ヘッドレス自動生成中は$actionLabelはできません。停止後にもう一度お試しください。'
         : ((_apiBatch.isRunning || _apiBatch.isStarting)
               ? 'API 連続生成中は$actionLabelはできません。停止後にもう一度お試しください。'
-              : '一斉送信中は$actionLabelはできません。完了後にもう一度お試しください。');
+              : (_isBroadcasting
+                    ? '一斉送信中は$actionLabelはできません。完了後にもう一度お試しください。'
+                    : 'Gemini API 生成中は$actionLabelはできません。完了後にもう一度お試しください。'));
     _safeNotifyListeners();
     return true;
   }
@@ -1070,6 +1072,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void toggleTargetPane(int index) {
+    if (_isDisposed || isAnyBatchOrBroadcastRunning) return;
     if (index < 0 || index >= 4) return;
     _targetPanes[index] = !_targetPanes[index];
     _safeNotifyListeners();
@@ -1434,6 +1437,11 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed || isAnyBatchOrBroadcastRunning) {
       return;
     }
+    if (_mode == WorkspaceMode.webview && isSyncingWebviewSettings) {
+      _lastGlobalNotice = 'WebView 設定を同期中のため完了をお待ちください。';
+      _safeNotifyListeners();
+      return;
+    }
 
     final trimmedPrompt = prompt.trim();
     if (trimmedPrompt.isEmpty && _referenceImages.isEmpty) {
@@ -1584,6 +1592,11 @@ class WorkspaceController extends ChangeNotifier {
     int postResetDelayMs = 1200,
   }) async {
     if (_isDisposed || isAnyBatchOrBroadcastRunning) return;
+    if (_mode == WorkspaceMode.webview && isSyncingWebviewSettings) {
+      _lastGlobalNotice = 'WebView 設定を同期中のため完了をお待ちください。';
+      _safeNotifyListeners();
+      return;
+    }
     final refHolds = _acquireTempRefHolds(
       _referenceImages.map((e) => e.filePath),
     );
@@ -1637,7 +1650,7 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setImageModelPreset(String modelId) async {
     final preset = GeminiImageModelPreset.findByModelId(modelId);
     if (_isDisposed || preset == null) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('画像モデルの変更');
       return;
     }
@@ -1661,7 +1674,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setImageResolution(ImageResolution resolution) async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('解像度の変更');
       return;
     }
@@ -1682,7 +1695,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setThinkingLevel(ThinkingLevel level) async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('思考強度の変更');
       return;
     }
@@ -1703,7 +1716,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> setAspectRatio(String aspectRatio) async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('アスペクト比の変更');
       return;
     }
@@ -1902,7 +1915,7 @@ class WorkspaceController extends ChangeNotifier {
     PaneGenerationOverride? override,
   ) async {
     if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('ペイン個別設定の変更');
       return;
     }
@@ -1935,7 +1948,7 @@ class WorkspaceController extends ChangeNotifier {
 
   Future<void> clearAllPaneGenerationOverrides() async {
     if (_isDisposed) return;
-    if (_isHeadlessBusy || _apiBatch.isRunning || _apiBatch.isStarting) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('ペイン個別設定のリセット');
       return;
     }
@@ -2076,6 +2089,11 @@ class WorkspaceController extends ChangeNotifier {
     double? maxCostUsd,
   }) async {
     if (_isDisposed || isAnyBatchOrBroadcastRunning) return;
+    if (_mode == WorkspaceMode.webview && isSyncingWebviewSettings) {
+      _lastGlobalNotice = 'WebView 設定を同期中のため完了をお待ちください。';
+      _safeNotifyListeners();
+      return;
+    }
     final trimmedPrompt = prompt.trim();
     var recordedPromptHistory = false;
     var batchRefsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
@@ -2329,6 +2347,7 @@ class WorkspaceController extends ChangeNotifier {
     }
 
     var successCount = 0;
+    var completedPaneCount = 0;
     var cancelledCount = 0;
     var roundCostUsd = 0.0;
     bool isAllTargetsCancelled() =>
@@ -2464,22 +2483,34 @@ class WorkspaceController extends ChangeNotifier {
               final paneResolution =
                   perPaneResolutions[result.paneIndex] ??
                   _settings.effectiveResolutionForPane(result.paneIndex);
-              final record = await _library.persistImageBytes(
-                sessionId: session.id,
-                paneIndex: result.paneIndex,
-                bytes: result.imageBytes!,
-                mimeType: result.mimeType,
-                sourceMode: WorkspaceMode.api,
-                modelId: paneModelId,
-                durationMs: result.durationMs,
-                captionText: result.captionText,
-              );
+              final allImages = result.allImages;
+              final savedRecords = <GeneratedImageRecord>[];
+              for (final img in allImages) {
+                if (_isDisposed ||
+                    paneTokens[result.paneIndex] !=
+                        _apiGenerationSeq[result.paneIndex] ||
+                    _library.isSessionDeleted(session.id)) {
+                  break;
+                }
+                final rec = await _library.persistImageBytes(
+                  sessionId: session.id,
+                  paneIndex: result.paneIndex,
+                  bytes: img.bytes,
+                  mimeType: img.mimeType,
+                  sourceMode: WorkspaceMode.api,
+                  modelId: paneModelId,
+                  durationMs: result.durationMs,
+                  captionText: result.captionText,
+                );
+                savedRecords.add(rec);
+              }
               if (_isDisposed ||
                   paneTokens[result.paneIndex] !=
                       _apiGenerationSeq[result.paneIndex]) {
                 return;
               }
-              if (_library.isSessionDeleted(session.id)) {
+              if (_library.isSessionDeleted(session.id) ||
+                  savedRecords.isEmpty) {
                 _webView.updatePaneState(
                   result.paneIndex,
                   (s) => s.copyWith(
@@ -2490,16 +2521,18 @@ class WorkspaceController extends ChangeNotifier {
                 );
                 return;
               }
-              final paneUsd = GeminiImageModelPreset.estimateApproxUsdForModel(
-                modelId: paneModelId,
-                resolution: paneResolution,
-              );
+              final paneUnitUsd =
+                  GeminiImageModelPreset.estimateApproxUsdForModel(
+                    modelId: paneModelId,
+                    resolution: paneResolution,
+                  );
+              final paneUsd = paneUnitUsd * savedRecords.length;
               roundCostUsd += paneUsd;
               try {
                 await _libraryRepository.recordApiCostLog(
                   modelId: paneModelId,
                   resolution: paneResolution.apiValue,
-                  imageCount: 1,
+                  imageCount: savedRecords.length,
                   estimatedUsd: paneUsd,
                 );
               } catch (_) {}
@@ -2508,13 +2541,14 @@ class WorkspaceController extends ChangeNotifier {
                       _apiGenerationSeq[result.paneIndex]) {
                 return;
               }
-              successCount++;
+              completedPaneCount++;
+              successCount += savedRecords.length;
               _runCoalesced(() {
                 _webView.updatePaneState(
                   result.paneIndex,
                   (s) => s.copyWith(
                     isApiGenerating: false,
-                    latestRecord: record,
+                    latestRecord: savedRecords.last,
                     clearApiError: true,
                     lastStatusMessage:
                         '完了 (${(result.durationMs / 1000).toStringAsFixed(1)}s)',
@@ -2522,12 +2556,14 @@ class WorkspaceController extends ChangeNotifier {
                   notify: false,
                 );
                 _webView.notifyPaneStatesChanged();
-                _library.recordSavedImage(
-                  session.id,
-                  record,
-                  promoteToLatest: true,
-                  notify: true,
-                );
+                for (var idx = 0; idx < savedRecords.length; idx++) {
+                  _library.recordSavedImage(
+                    session.id,
+                    savedRecords[idx],
+                    promoteToLatest: true,
+                    notify: idx == savedRecords.length - 1,
+                  );
+                }
               });
             } catch (e) {
               if (_isDisposed ||
@@ -2624,9 +2660,15 @@ class WorkspaceController extends ChangeNotifier {
         perPaneCancelTokens.values.every((t) => t.isCancelled);
     final anyCancelled = batchCancelled || cancelledCount > 0 || allPanesCancelled;
     if (!_apiBatch.isRunning) {
-      _lastGlobalNotice = anyCancelled
-          ? 'Gemini API: 生成を中止しました（${targets.length} 枚中 $successCount 枚保存済み）。'
-          : 'Gemini API: ${targets.length} 枚中 $successCount 枚の画像を生成・保存しました。';
+      if (successCount != completedPaneCount) {
+        _lastGlobalNotice = anyCancelled
+            ? 'Gemini API: 生成を中止しました（${targets.length} 画面中 $completedPaneCount 画面完了・計 $successCount 枚保存済み）。'
+            : 'Gemini API: ${targets.length} 画面中 $completedPaneCount 画面完了・計 $successCount 枚の画像を生成・保存しました。';
+      } else {
+        _lastGlobalNotice = anyCancelled
+            ? 'Gemini API: 生成を中止しました（${targets.length} 枚中 $successCount 枚保存済み）。'
+            : 'Gemini API: ${targets.length} 枚中 $successCount 枚の画像を生成・保存しました。';
+      }
     }
     await _refreshLibraryAfterOperation();
     return (
@@ -3020,6 +3062,11 @@ class WorkspaceController extends ChangeNotifier {
           contentModeSeq: contentModeSeqSnapshot,
           currentContentModeSeq: () => _webViewContentModeSeq,
         );
+        if (_isDisposed) return null;
+      } else if (session.sourceMode == WorkspaceMode.webview &&
+          !needsWebContentSwitchToImage &&
+          _settings.aiStudioImageUrl == preUpdateImageUrl) {
+        await _webView.applyRunSettingsToWebviews(silent: true);
         if (_isDisposed) return null;
       }
 

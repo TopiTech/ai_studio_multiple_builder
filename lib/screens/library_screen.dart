@@ -46,29 +46,46 @@ class _LibraryScreenState extends State<LibraryScreen> {
     super.initState();
     _searchController.text = widget.controller.librarySearchQuery;
     _scrollController.addListener(_onScroll);
+    widget.controller.library.addListener(_onLibraryChanged);
   }
 
   @override
   void didUpdateWidget(covariant LibraryScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.library.removeListener(_onLibraryChanged);
       _searchDebounce?.cancel();
       _selectedSessionIds.clear();
       _isSelectionMode = false;
       if (_searchController.text != widget.controller.librarySearchQuery) {
         _searchController.text = widget.controller.librarySearchQuery;
       }
+      widget.controller.library.addListener(_onLibraryChanged);
     }
   }
 
   @override
   void dispose() {
+    widget.controller.library.removeListener(_onLibraryChanged);
     _searchDebounce?.cancel();
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onLibraryChanged() {
+    if (_selectedSessionIds.isEmpty) return;
+    final lib = widget.controller.library;
+    final loadedIds = {for (final s in widget.controller.sessions) s.id};
+    final beforeCount = _selectedSessionIds.length;
+    _selectedSessionIds.removeWhere(
+      (id) => lib.isSessionDeleted(id) || !loadedIds.contains(id),
+    );
+    if (_selectedSessionIds.length != beforeCount && mounted) {
+      setState(() {});
+    }
   }
 
   void _onScroll() {
@@ -237,13 +254,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _downloadSingleFromSession(GenerationSession session) async {
-    if (_isBulkExporting || session.images.isEmpty) return;
+    final target = session.latestImageByCreatedAt;
+    if (_isBulkExporting || target == null) return;
     setState(() => _isBulkExporting = true);
     try {
       await saveSingleGeneratedImage(
         context,
         widget.controller,
-        session.images.last,
+        target,
       );
     } finally {
       if (mounted) {
@@ -319,7 +337,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
       listenable: ctrl.library,
       builder: (context, _) {
         final sessions = ctrl.sessions;
-        _selectedSessionIds.removeWhere(ctrl.library.isSessionDeleted);
         final hasActiveFilter =
             ctrl.librarySearchQuery.trim().isNotEmpty ||
             ctrl.libraryModeFilter != null ||
@@ -481,7 +498,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           ),
                           TextButton(
                             onPressed:
-                                (_isBulkExporting || _selectedSessionIds.isEmpty)
+                                (_isBulkExporting || selectedInLoaded == 0)
                                 ? null
                                 : () => setState(_selectedSessionIds.clear),
                             child: const Text('選択解除'),

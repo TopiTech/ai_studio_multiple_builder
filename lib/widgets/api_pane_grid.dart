@@ -60,7 +60,7 @@ class ApiPaneGrid extends StatelessWidget {
   }
 }
 
-class _ApiPaneCard extends StatelessWidget {
+class _ApiPaneCard extends StatefulWidget {
   const _ApiPaneCard({
     required this.paneIndex,
     required this.controller,
@@ -72,6 +72,36 @@ class _ApiPaneCard extends StatelessWidget {
   final WorkspaceController controller;
   final TextEditingController promptController;
   final void Function(String sessionId) onInspectSession;
+
+  @override
+  State<_ApiPaneCard> createState() => _ApiPaneCardState();
+}
+
+class _ApiPaneCardState extends State<_ApiPaneCard> {
+  bool _isExporting = false;
+
+  int get paneIndex => widget.paneIndex;
+  WorkspaceController get controller => widget.controller;
+  TextEditingController get promptController => widget.promptController;
+  void Function(String sessionId) get onInspectSession =>
+      widget.onInspectSession;
+
+  Future<void> _handleDownload(
+    BuildContext context,
+    GeneratedImageRecord record,
+  ) async {
+    if (_isExporting) return;
+    setState(() => _isExporting = true);
+    try {
+      await saveSingleGeneratedImage(context, controller, record);
+    } finally {
+      if (mounted) {
+        setState(() => _isExporting = false);
+      } else {
+        _isExporting = false;
+      }
+    }
+  }
 
   void _handleAddToReference(
     BuildContext context,
@@ -207,11 +237,15 @@ class _ApiPaneCard extends StatelessWidget {
                               ? theme.colorScheme.primary
                               : null,
                         ),
-                        onPressed: () => showPaneOverrideDialog(
-                          context,
-                          controller: controller,
-                          paneIndex: paneIndex,
-                        ),
+                        onPressed:
+                            (controller.isPaneApiBusy(paneIndex) ||
+                                controller.isAnyBatchOrBroadcastRunning)
+                            ? null
+                            : () => showPaneOverrideDialog(
+                                context,
+                                controller: controller,
+                                paneIndex: paneIndex,
+                              ),
                       ),
                     ],
                     if (record != null)
@@ -253,9 +287,11 @@ class _ApiPaneCard extends StatelessWidget {
                             _handleAddToReference(context, record),
                         onCopyOrShare: () =>
                             _handleCopyOrShare(context, record),
-                        onDownload: () => safeUnawaited(
-                          saveSingleGeneratedImage(context, controller, record),
-                        ),
+                        onDownload: _isExporting
+                            ? null
+                            : () => safeUnawaited(
+                                _handleDownload(context, record),
+                              ),
                         onRegenerate: () => runGuardedUiAction(
                           context,
                           () => controller.regenerateSingleApiPane(

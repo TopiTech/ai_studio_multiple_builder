@@ -464,7 +464,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                                     : '画面${i + 1}',
                               ),
                               selected: ctrl.targetPanes[i],
-                              onSelected: (_) => ctrl.toggleTargetPane(i),
+                              onSelected: isBusy
+                                  ? null
+                                  : (_) => ctrl.toggleTargetPane(i),
                               visualDensity: VisualDensity.compact,
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
@@ -538,8 +540,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         FilterChip(
                           label: const Text('自動送信'),
                           selected: _autoSubmitWebview,
-                          onSelected: (v) =>
-                              setState(() => _autoSubmitWebview = v),
+                          onSelected: isBusy
+                              ? null
+                              : (v) => setState(() => _autoSubmitWebview = v),
                           visualDensity: VisualDensity.compact,
                           materialTapTargetSize:
                               MaterialTapTargetSize.shrinkWrap,

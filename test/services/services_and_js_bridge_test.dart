@@ -2108,6 +2108,124 @@ void main() {
         'https://generativelanguage.googleapis.com/upload/session-mixed',
       );
     });
+
+    test('AiStudioJsBridge shares offstage-aware visibility helper and hardens cleanup in broadcast & apply_run_settings', () async {
+      AiStudioJsBridge.clearAssetCacheForTesting();
+      await AiStudioJsBridge.preloadAssets();
+
+      final broadcast = AiStudioJsBridge.buildBroadcastFunctionBody(
+        prompt: 'test',
+        referenceFiles: const [],
+        selectors: SelectorConfig.defaults,
+        autoSubmit: true,
+      );
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+      );
+      final runSettings = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
+        selectors: SelectorConfig.defaults,
+        resolution: '2K',
+      );
+      final statusCheck = AiStudioJsBridge.buildPaneStatusCheckFunctionBody(
+        selectors: SelectorConfig.defaults,
+      );
+
+      for (final script in [broadcast, observer, runSettings, statusCheck]) {
+        expect(script, contains('function __aiStudioIsViewportHidden()'));
+        expect(script, contains('function isVisible(el)'));
+      }
+
+      expect(observer, contains('const readyItems = [];'));
+      expect(observer, contains('batchSettled:'));
+      expect(statusCheck, contains('batchSettled,'));
+
+      expect(
+        broadcast,
+        contains('!__aiStudioIsViewportHidden() && !isVisible(clickedBtn)'),
+      );
+      expect(
+        broadcast,
+        contains('catch (e) {\n    report.error = String(e);\n    if (!report.submitted) {\n      window.__aiStudioMultiLastSubmitAt = null;\n    }'),
+      );
+      expect(
+        runSettings,
+        contains('finally {\n        if (panelState) {\n          await restorePanelClosed(panelState.openedByScript);\n        }\n      }'),
+      );
+    });
+
+    test('LibraryRepository handles missing subdirectories during storage scan and rolls back partial directory export failures', () async {
+      final dbPath = p.join(tempDir.path, 'resilient_repo.db');
+      final storageDir = Directory(p.join(tempDir.path, 'resilient_imgs'));
+      final localRepo = LibraryRepository(
+        databasePathOverride: dbPath,
+        storageDirOverride: storageDir,
+      );
+      addTearDown(localRepo.close);
+
+      final session = await localRepo.createSession(
+        prompt: 'rollback and scan',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+      );
+      await localRepo.saveImageBytes(
+        sessionId: session.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+      await localRepo.saveImageBytes(
+        sessionId: session.id,
+        paneIndex: 1,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+      final loaded = (await localRepo.getSessionById(session.id))!;
+
+      // Create an extra empty dir and verify stats/cleanup run cleanly even when
+      // a subdirectory disappears right before inspection.
+      final transientDir = Directory(p.join(storageDir.path, 'transient_gone'));
+      await transientDir.create(recursive: true);
+      await transientDir.delete();
+      final stats = await localRepo.computeStorageStats();
+      expect(stats.totalImageCount, 2);
+
+      // Force a copy failure on the second exported image by placing a directory
+      // at its target output filename, and verify the first copied file is rolled back.
+      final exportDir = Directory(p.join(tempDir.path, 'partial_export'));
+      await exportDir.create(recursive: true);
+      final probeDir = Directory(p.join(tempDir.path, 'probe_export'));
+      await localRepo.exportSessionImages(
+        session: loaded,
+        targetDirectoryPath: probeDir.path,
+        pickedOnly: false,
+      );
+      final probeNames = probeDir
+          .listSync()
+          .whereType<File>()
+          .map((f) => p.basename(f.path))
+          .where((name) => name.contains('_pane2_'))
+          .toList();
+      expect(probeNames, hasLength(1));
+
+      await Directory(p.join(exportDir.path, probeNames.single)).create();
+      await expectLater(
+        localRepo.exportSessionImages(
+          session: loaded,
+          targetDirectoryPath: exportDir.path,
+          pickedOnly: false,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      final leftoverFiles = exportDir.listSync().whereType<File>().toList();
+      expect(leftoverFiles, isEmpty);
+    });
   });
 }
 

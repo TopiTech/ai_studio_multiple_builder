@@ -400,6 +400,20 @@ class GenerationSession {
 
   int get favoriteCount => images.where((img) => img.isFavorite).length;
 
+  /// Returns the chronologically newest image in [images], breaking ties in
+  /// favor of later entries in [images], or `null` when [images] is empty.
+  GeneratedImageRecord? get latestImageByCreatedAt {
+    if (images.isEmpty) return null;
+    var latest = images.first;
+    for (var i = 1; i < images.length; i++) {
+      final candidate = images[i];
+      if (!candidate.createdAt.isBefore(latest.createdAt)) {
+        latest = candidate;
+      }
+    }
+    return latest;
+  }
+
   GenerationSession copyWith({List<GeneratedImageRecord>? images}) {
     return GenerationSession(
       id: id,

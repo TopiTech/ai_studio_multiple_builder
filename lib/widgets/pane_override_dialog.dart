@@ -62,17 +62,23 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
     final baseThink = controller.settings.thinkingLevel;
 
     final effectiveModelId = _selectedModel ?? baseModelPreset.id;
-    final effectivePreset =
-        GeminiImageModelPreset.findByModelId(effectiveModelId) ??
-        baseModelPreset;
+    final selectedPreset = GeminiImageModelPreset.findByModelId(
+      effectiveModelId,
+    );
     final hasCustomSelectedModel =
         _selectedModel != null &&
         _selectedModel!.isNotEmpty &&
         GeminiImageModelPreset.findByModelId(_selectedModel!) == null;
-    final availableResolutions = effectivePreset.supportedResolutions;
-    final availableThinking = effectivePreset.supportedThinkingLevels;
+    final resolvedPreset = selectedPreset ?? baseModelPreset;
+    final availableResolutions = hasCustomSelectedModel
+        ? ImageResolution.values
+        : resolvedPreset.supportedResolutions;
+    final availableThinking = hasCustomSelectedModel
+        ? ThinkingLevel.values
+        : resolvedPreset.supportedThinkingLevels;
     final thinkingLocked =
-        !effectivePreset.supportsThinking || availableThinking.length <= 1;
+        !hasCustomSelectedModel &&
+        (!resolvedPreset.supportsThinking || availableThinking.length <= 1);
     final safeRes =
         (_selectedRes != null && availableResolutions.contains(_selectedRes))
         ? _selectedRes
@@ -132,23 +138,31 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                   ),
               ],
               onChanged: (value) {
-                final newPreset =
-                    GeminiImageModelPreset.findByModelId(
-                      value ?? baseModelPreset.id,
-                    ) ??
-                    baseModelPreset;
+                final isCustom =
+                    value != null &&
+                    value.isNotEmpty &&
+                    GeminiImageModelPreset.findByModelId(value) == null;
+                final newPreset = isCustom
+                    ? null
+                    : (GeminiImageModelPreset.findByModelId(
+                            value ?? baseModelPreset.id,
+                          ) ??
+                          baseModelPreset);
                 final nextThinkingLocked =
-                    !newPreset.supportsThinking ||
-                    newPreset.supportedThinkingLevels.length <= 1;
+                    newPreset != null &&
+                    (!newPreset.supportsThinking ||
+                        newPreset.supportedThinkingLevels.length <= 1);
+                final nextResolutions =
+                    newPreset?.supportedResolutions ?? ImageResolution.values;
+                final nextThinking =
+                    newPreset?.supportedThinkingLevels ?? ThinkingLevel.values;
                 final resetRes =
                     _selectedRes != null &&
-                    !newPreset.supportedResolutions.contains(_selectedRes);
+                    !nextResolutions.contains(_selectedRes);
                 final resetThink =
                     nextThinkingLocked ||
                     (_selectedThink != null &&
-                        !newPreset.supportedThinkingLevels.contains(
-                          _selectedThink,
-                        ));
+                        !nextThinking.contains(_selectedThink));
                 setState(() {
                   _selectedModel = value;
                   if (resetRes) {
@@ -181,7 +195,7 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                   DropdownMenuItem<ImageResolution?>(
                     value: null,
                     child: Text(
-                      '共通設定 (${effectivePreset.normalizeResolution(baseRes).label})',
+                      '共通設定 (${resolvedPreset.normalizeResolution(baseRes).label})',
                     ),
                   ),
                   for (final res in availableResolutions)
@@ -209,7 +223,7 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                   DropdownMenuItem<ThinkingLevel?>(
                     value: null,
                     child: Text(
-                      '共通設定 (${effectivePreset.normalizeThinkingLevel(baseThink).label})',
+                      '共通設定 (${resolvedPreset.normalizeThinkingLevel(baseThink).label})',
                     ),
                   ),
                   for (final level in availableThinking)

@@ -1757,5 +1757,158 @@ void main() {
         contains('https://aistudio.google.com/prompts/new_chat?model=gemini-3-pro-image'),
       );
     });
+
+    test(
+      'ISSUE-005: completes round promptly after partial capture when batchSettled becomes true without waiting for round timeout',
+      () async {
+        final localTemp = await Directory.systemTemp.createTemp(
+          'headless_batch_settled_',
+        );
+        final localRepo = LibraryRepository(
+          databasePathOverride: p.join(localTemp.path, 'settled.db'),
+          storageDirOverride: Directory(p.join(localTemp.path, 'imgs')),
+        );
+        addTearDown(() async {
+          await localRepo.close();
+          try {
+            await localTemp.delete(recursive: true);
+          } catch (_) {}
+        });
+
+        final controller = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: localRepo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        await controller.setWebViewContentMode(WebViewContentMode.image);
+        await controller.setHeadlessMode(true);
+        controller.toggleTargetPane(2);
+        controller.toggleTargetPane(3);
+
+        final largeBytes = Uint8List(2048)
+          ..setRange(0, valid1x1Png.length, valid1x1Png);
+        final largeB64 = base64Encode(largeBytes);
+        final pollCountByPane = <int, int>{0: 0, 1: 0};
+        final loadedUrls = <String>[];
+        var reloadedBeforeSettled = false;
+        var batchSettledAllowed = false;
+
+        for (var paneIndex = 0; paneIndex < 2; paneIndex++) {
+          final idx = paneIndex;
+          final fakeCtrl = InAppWebViewController.fromPlatform(
+            platform: RecordingPlatformInAppWebViewController(
+              onLoadUrl: (url) {
+                if (controller.headlessAutoBatchRound == 1 &&
+                    !batchSettledAllowed) {
+                  reloadedBeforeSettled = true;
+                }
+                loadedUrls.add('$idx:$url');
+              },
+              onEvaluateJavascript: (_) {},
+              onCallAsyncJavaScript: (body) async {
+                if (body.contains('filesInjected')) {
+                  final round = controller.headlessAutoBatchRound;
+                  if (round == 1 && idx == 0) {
+                    // Emit 1 capture with remainingInBatch: 1 (e.g. a sibling
+                    // image candidate in the same batch later becomes rejected/gone).
+                    unawaited(
+                      Future<void>.delayed(
+                        const Duration(milliseconds: 10),
+                      ).then(
+                        (_) => controller.handleWebviewCapturedImage(
+                          paneIndex: 0,
+                          base64Data: largeB64,
+                          mimeType: 'image/png',
+                          isAutoCapture: true,
+                          remainingInBatch: 1,
+                        ),
+                      ),
+                    );
+                  } else {
+                    unawaited(
+                      Future<void>.delayed(
+                        const Duration(milliseconds: 10),
+                      ).then(
+                        (_) => controller.handleWebviewCapturedImage(
+                          paneIndex: idx,
+                          base64Data: largeB64,
+                          mimeType: 'image/png',
+                          isAutoCapture: true,
+                          remainingInBatch: 0,
+                        ),
+                      ),
+                    );
+                  }
+                  return CallAsyncJavaScriptResult(
+                    value: jsonEncode({
+                      'filesInjected': 0,
+                      'promptInjected': true,
+                      'submitted': true,
+                      'submitMethod': 'button.click',
+                      'rateLimited': false,
+                      'error': null,
+                    }),
+                  );
+                }
+                if (body.contains('restorePanelClosed')) {
+                  return CallAsyncJavaScriptResult(
+                    value: jsonEncode({'applied': true, 'errors': <String>[]}),
+                  );
+                }
+                if (!body.contains('batchSettled')) {
+                  return CallAsyncJavaScriptResult(value: null);
+                }
+                pollCountByPane[idx] = (pollCountByPane[idx] ?? 0) + 1;
+                if (controller.headlessAutoBatchRound == 1 &&
+                    idx == 0 &&
+                    (pollCountByPane[0] ?? 0) >= 3) {
+                  batchSettledAllowed = true;
+                }
+                final settled =
+                    controller.headlessAutoBatchRound != 1 ||
+                    idx != 0 ||
+                    batchSettledAllowed;
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'isGenerating': !settled,
+                    'isCapturing': false,
+                    'uncapturedCount': 0,
+                    'inFlightCount': 0,
+                    'rateLimited': false,
+                    'errorText': null,
+                    'batchSettled': settled,
+                    'imageCount': 1,
+                  }),
+                );
+              },
+            ),
+          );
+          controller.registerWebController(idx, fakeCtrl);
+          controller.updateWebPaneVisitedUrl(idx, controller.activeAiStudioUrl);
+        }
+
+        final stopwatch = Stopwatch()..start();
+        await controller.startHeadlessAutoBatch(
+          prompt: 'batch settled regression test',
+          targetCount: 3,
+          pollIntervalMs: 15,
+          roundTimeoutMs: 6000,
+          postResetDelayMs: 10,
+        );
+        stopwatch.stop();
+
+        expect(reloadedBeforeSettled, isFalse);
+        expect(batchSettledAllowed, isTrue);
+        expect(stopwatch.elapsedMilliseconds, lessThan(2500));
+        expect(controller.headlessAutoBatchRound, greaterThanOrEqualTo(2));
+        expect(controller.headlessAutoBatchGeneratedCount, greaterThanOrEqualTo(3));
+        expect(loadedUrls, isNotEmpty);
+      },
+    );
   });
 }

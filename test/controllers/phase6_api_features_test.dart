@@ -1166,6 +1166,67 @@ void main() {
         expect(controller.isApiAutoBatchRunning, isFalse);
       },
     );
+
+    test('GeminiApiService preserves multiple inlineData image parts per response and supports default-client dispose cleanly', () async {
+      final defaultService = GeminiApiService();
+      defaultService.dispose();
+
+      final img1B64 = base64Encode(valid1x1Png);
+      final secondPng = Uint8List.fromList([...valid1x1Png]);
+      final img2B64 = base64Encode(secondPng);
+
+      final client = _FullMethodMockClient(
+        onRequest: (_) async => http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'thought': true,
+                      'inlineData': {
+                        'mimeType': 'image/png',
+                        'data': img1B64,
+                      },
+                    },
+                    {
+                      'inlineData': {
+                        'mimeType': 'image/png',
+                        'data': img1B64,
+                      },
+                    },
+                    {
+                      'inlineData': {
+                        'mimeType': 'image/webp',
+                        'data': img2B64,
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        ),
+      );
+      final service = GeminiApiService(httpClient: client, maxRetries: 0);
+      addTearDown(service.dispose);
+
+      final res = await service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'AIzaTestKey123',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'two outputs',
+        referenceImages: const [],
+        aspectRatio: '1:1',
+      );
+
+      expect(res.isSuccess, isTrue);
+      expect(res.mimeType, 'image/png');
+      expect(res.extraImages, hasLength(1));
+      expect(res.extraImages.single.mimeType, 'image/webp');
+      expect(res.allImages, hasLength(2));
+    });
   });
 }
 

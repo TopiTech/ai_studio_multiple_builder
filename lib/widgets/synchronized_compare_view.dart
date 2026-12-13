@@ -180,6 +180,75 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     }
   }
 
+  void _requestCompareFocus() {
+    if (mounted) {
+      _focusNode.requestFocus();
+    }
+  }
+
+  Future<void> _updateCompareReview(
+    GeneratedImageRecord record, {
+    ReviewStatus? status,
+    bool? isFavorite,
+    required String errorPrefix,
+  }) async {
+    try {
+      await runGuardedUiAction(
+        context,
+        () => widget.controller.updateImageReview(
+          imageId: record.id,
+          status: status,
+          isFavorite: isFavorite,
+        ),
+        errorPrefix: errorPrefix,
+      );
+    } finally {
+      _requestCompareFocus();
+    }
+  }
+
+  ReviewActionButtons _buildReviewButtons(
+    GeneratedImageRecord record, {
+    bool compact = false,
+    bool foldUtilityActions = false,
+  }) {
+    return ReviewActionButtons(
+      record: record,
+      compact: compact,
+      foldUtilityActions: foldUtilityActions,
+      usesShareSheet: widget.controller.imagePlatformActions.usesShareSheet,
+      onTogglePicked: () => safeUnawaited(
+        _updateCompareReview(
+          record,
+          status: record.status == ReviewStatus.picked
+              ? ReviewStatus.unreviewed
+              : ReviewStatus.picked,
+          errorPrefix: '採用状態の更新に失敗しました',
+        ),
+      ),
+      onToggleRejected: () => safeUnawaited(
+        _updateCompareReview(
+          record,
+          status: record.status == ReviewStatus.rejected
+              ? ReviewStatus.unreviewed
+              : ReviewStatus.rejected,
+          errorPrefix: '却下状態の更新に失敗しました',
+        ),
+      ),
+      onToggleFavorite: () => safeUnawaited(
+        _updateCompareReview(
+          record,
+          isFavorite: !record.isFavorite,
+          errorPrefix: 'お気に入り更新に失敗しました',
+        ),
+      ),
+      onEditNote: () => _editNote(record),
+      onAddToReference: () => _handleAddToReference(record),
+      onCopyOrShare: () => _handleCopyOrShare(record),
+      onDownload: () => safeUnawaited(_downloadSingle(record)),
+    );
+  }
+
   void _toggleSyncZoom() {
     setState(() {
       _syncZoom = !_syncZoom;
@@ -187,6 +256,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         _propagateTransformFrom(0);
       }
     });
+    _requestCompareFocus();
   }
 
   @override
@@ -291,6 +361,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     };
     ScaffoldMessenger.maybeOf(context)
         ?.showSnackBar(SnackBar(content: Text(msg)));
+    _requestCompareFocus();
   }
 
   Future<void> _handleCopyOrShare(
@@ -300,17 +371,21 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     final resolvedPrompt =
         promptText ?? widget.controller.findSessionById(widget.sessionId)?.prompt;
     final usesShare = widget.controller.imagePlatformActions.usesShareSheet;
-    await runGuardedUiAction(context, () async {
-      await widget.controller.copyOrShareGeneratedImage(
-        record,
-        promptText: resolvedPrompt,
-      );
-      if (!usesShare && mounted) {
-        ScaffoldMessenger.maybeOf(
-          context,
-        )?.showSnackBar(const SnackBar(content: Text('画像をクリップボードにコピーしました。')));
-      }
-    }, errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました');
+    try {
+      await runGuardedUiAction(context, () async {
+        await widget.controller.copyOrShareGeneratedImage(
+          record,
+          promptText: resolvedPrompt,
+        );
+        if (!usesShare && mounted) {
+          ScaffoldMessenger.maybeOf(
+            context,
+          )?.showSnackBar(const SnackBar(content: Text('画像をクリップボードにコピーしました。')));
+        }
+      }, errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました');
+    } finally {
+      _requestCompareFocus();
+    }
   }
 
   Future<void> _restoreToWorkspace(GenerationSession session) async {
@@ -578,10 +653,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                           ),
                         ],
                         selected: {_viewMode},
-                        onSelectionChanged: (s) => setState(() {
-                          _viewMode = s.first;
-                          _flickerSpaceHeld = false;
-                        }),
+                        onSelectionChanged: (s) {
+                          setState(() {
+                            _viewMode = s.first;
+                            _flickerSpaceHeld = false;
+                          });
+                          _requestCompareFocus();
+                        },
                       ),
                       FilterChip(
                         label: const Text('同期ズーム'),
@@ -729,10 +807,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                     ],
                     selected: {_abSubMode},
-                    onSelectionChanged: (s) => setState(() {
-                      _abSubMode = s.first;
-                      _flickerSpaceHeld = false;
-                    }),
+                    onSelectionChanged: (s) {
+                      setState(() {
+                        _abSubMode = s.first;
+                        _flickerSpaceHeld = false;
+                      });
+                      _requestCompareFocus();
+                    },
                   ),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -751,6 +832,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                         onChanged: (v) {
                           if (v != null) setState(() => _compareIndexA = v);
+                          _requestCompareFocus();
                         },
                       ),
                     ],
@@ -772,6 +854,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                         onChanged: (v) {
                           if (v != null) setState(() => _compareIndexB = v);
+                          _requestCompareFocus();
                         },
                       ),
                     ],
@@ -835,7 +918,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     '画面 ${images[i].paneIndex + 1} (${images[i].status.label})',
                   ),
                   selected: idx == i,
-                  onSelected: (_) => setState(() => _selectedSingleIndex = i),
+                  onSelected: (_) {
+                    setState(() => _selectedSingleIndex = i);
+                    _requestCompareFocus();
+                  },
                 ),
               ),
             ),
@@ -1057,46 +1143,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     ),
                   ),
                   const Spacer(),
-                  ReviewActionButtons(
-                    record: activeRecord,
-                    compact: false,
-                    foldUtilityActions: true,
-                    usesShareSheet:
-                        widget.controller.imagePlatformActions.usesShareSheet,
-                    onTogglePicked: () => runGuardedUiAction(
-                      context,
-                      () => widget.controller.updateImageReview(
-                        imageId: activeRecord.id,
-                        status: activeRecord.status == ReviewStatus.picked
-                            ? ReviewStatus.unreviewed
-                            : ReviewStatus.picked,
-                      ),
-                      errorPrefix: '採用状態の更新に失敗しました',
-                    ),
-                    onToggleRejected: () => runGuardedUiAction(
-                      context,
-                      () => widget.controller.updateImageReview(
-                        imageId: activeRecord.id,
-                        status: activeRecord.status == ReviewStatus.rejected
-                            ? ReviewStatus.unreviewed
-                            : ReviewStatus.rejected,
-                      ),
-                      errorPrefix: '却下状態の更新に失敗しました',
-                    ),
-                    onToggleFavorite: () => runGuardedUiAction(
-                      context,
-                      () => widget.controller.updateImageReview(
-                        imageId: activeRecord.id,
-                        isFavorite: !activeRecord.isFavorite,
-                      ),
-                      errorPrefix: 'お気に入り更新に失敗しました',
-                    ),
-                    onEditNote: () => _editNote(activeRecord),
-                    onAddToReference: () => _handleAddToReference(activeRecord),
-                    onCopyOrShare: () => _handleCopyOrShare(activeRecord),
-                    onDownload: () =>
-                        safeUnawaited(_downloadSingle(activeRecord)),
-                  ),
+                  _buildReviewButtons(activeRecord, foldUtilityActions: true),
                 ],
               ),
             ),
@@ -1206,44 +1253,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                       ),
                     ),
-                    ReviewActionButtons(
-                      record: record,
+                    _buildReviewButtons(
+                      record,
                       compact: compactActions,
                       foldUtilityActions: foldUtilityActions,
-                      usesShareSheet:
-                          widget.controller.imagePlatformActions.usesShareSheet,
-                      onTogglePicked: () => runGuardedUiAction(
-                        context,
-                        () => widget.controller.updateImageReview(
-                          imageId: record.id,
-                          status: record.status == ReviewStatus.picked
-                              ? ReviewStatus.unreviewed
-                              : ReviewStatus.picked,
-                        ),
-                        errorPrefix: '採用状態の更新に失敗しました',
-                      ),
-                      onToggleRejected: () => runGuardedUiAction(
-                        context,
-                        () => widget.controller.updateImageReview(
-                          imageId: record.id,
-                          status: record.status == ReviewStatus.rejected
-                              ? ReviewStatus.unreviewed
-                              : ReviewStatus.rejected,
-                        ),
-                        errorPrefix: '却下状態の更新に失敗しました',
-                      ),
-                      onToggleFavorite: () => runGuardedUiAction(
-                        context,
-                        () => widget.controller.updateImageReview(
-                          imageId: record.id,
-                          isFavorite: !record.isFavorite,
-                        ),
-                        errorPrefix: 'お気に入り更新に失敗しました',
-                      ),
-                      onEditNote: () => _editNote(record),
-                      onAddToReference: () => _handleAddToReference(record),
-                      onCopyOrShare: () => _handleCopyOrShare(record),
-                      onDownload: () => safeUnawaited(_downloadSingle(record)),
                     ),
                   ],
                 );

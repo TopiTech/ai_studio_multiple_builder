@@ -4838,6 +4838,275 @@ void main() {
         );
       },
     );
+
+    test(
+      'ISSUE-006: guards sync/API-regen/toggleTargetPane races, syncs sameUrlPanes & image restore, and drops stale epoch captures',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('ws_issue006_');
+        final gatedRepo = _PersistThrowAfterDeleteRepo(
+          databasePathOverride: p.join(tempDir.path, 'issue006.db'),
+          storageDirOverride: Directory(p.join(tempDir.path, 'imgs')),
+        );
+        addTearDown(() async {
+          await gatedRepo.close();
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {}
+        });
+
+        final apiGate = Completer<void>();
+        var singleRegenCalls = 0;
+        final mockApi = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => _CapturingMockClient((_) async {
+            singleRegenCalls++;
+            await apiGate.future;
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(mockApi.dispose);
+
+        final ctrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: gatedRepo,
+          geminiApiService: mockApi,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.initialize();
+        await ctrl.updateSettings(
+          ctrl.settings.copyWith(geminiApiKey: 'AIzaIssue006TestKey'),
+        );
+
+        // 1. WebView sync lock blocks broadcastPromptAndImages & startHeadlessAutoBatch.
+        ctrl.setMode(WorkspaceMode.webview);
+        await ctrl.setWebViewContentMode(WebViewContentMode.image);
+        await ctrl.setHeadlessMode(true);
+
+        final syncGate = Completer<void>();
+        var applySettingsCalls = 0;
+        var broadcastCalls = 0;
+        final loadedUrls = <String>[];
+        final fakeCtrl = InAppWebViewController.fromPlatform(
+          platform: RecordingPlatformInAppWebViewController(
+            onLoadUrl: (url) => loadedUrls.add(url),
+            onEvaluateJavascript: (_) {},
+            onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                applySettingsCalls++;
+                if (!syncGate.isCompleted) {
+                  await syncGate.future;
+                }
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({'applied': true, 'errors': <String>[]}),
+                );
+              }
+              if (body.contains('filesInjected')) {
+                broadcastCalls++;
+                return CallAsyncJavaScriptResult(
+                  value: jsonEncode({
+                    'filesInjected': 0,
+                    'promptInjected': true,
+                    'submitted': true,
+                    'submitMethod': 'button.click',
+                    'rateLimited': false,
+                    'error': null,
+                  }),
+                );
+              }
+              return CallAsyncJavaScriptResult(value: null);
+            },
+          ),
+        );
+        ctrl.registerWebController(0, fakeCtrl);
+        ctrl.updateWebPaneVisitedUrl(0, ctrl.webView.targetUrlForPane(0));
+
+        final syncFuture = ctrl.applyRunSettingsToWebviews();
+        for (var i = 0; i < 40 && !ctrl.isSyncingWebviewSettings; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(ctrl.isSyncingWebviewSettings, isTrue);
+
+        await ctrl.broadcastPromptAndImages(prompt: 'blocked while syncing');
+        expect(broadcastCalls, 0);
+        expect(ctrl.lastGlobalNotice, contains('同期中'));
+
+        await ctrl.startHeadlessAutoBatch(
+          prompt: 'blocked batch while syncing',
+          targetCount: 1,
+        );
+        expect(broadcastCalls, 0);
+        expect(ctrl.lastGlobalNotice, contains('同期中'));
+
+        syncGate.complete();
+        await syncFuture;
+        expect(ctrl.isSyncingWebviewSettings, isFalse);
+
+        // 2. navigateAllActivePanesToActiveUrl syncs sameUrlPanes without loadUrl.
+        final applyBeforeNav = applySettingsCalls;
+        loadedUrls.clear();
+        await ctrl.webView.navigateAllActivePanesToActiveUrl();
+        for (var i = 0; i < 40 && applySettingsCalls <= applyBeforeNav; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(loadedUrls, isEmpty);
+        expect(applySettingsCalls, greaterThan(applyBeforeNav));
+
+        // 3. restoreSessionToWorkspace in WebView image mode with unchanged URL triggers applyRunSettingsToWebviews.
+        final matchingSession = GenerationSession(
+          id: 'webview_same_url_s1',
+          prompt: 'restore same url prompt',
+          referenceImagePaths: const [],
+          sourceMode: WorkspaceMode.webview,
+          modelId: ctrl.selectedImageModelId,
+          aspectRatio: '16:9',
+          createdAt: DateTime.now(),
+        );
+        final applyBeforeRestore = applySettingsCalls;
+        loadedUrls.clear();
+        await ctrl.restoreSessionToWorkspace(matchingSession);
+        expect(ctrl.settings.aspectRatio, '16:9');
+        expect(loadedUrls, isEmpty);
+        expect(applySettingsCalls, greaterThan(applyBeforeRestore));
+
+        // 4. Stale epoch capture during persistImage does not clobber latestCapturedImage.
+        final imgB64 = base64Encode(
+          Uint8List(1024)..setAll(0, valid1x1Png),
+        );
+        gatedRepo.persistStartGate = Completer<void>();
+        gatedRepo.persistProceedGate = Completer<void>();
+        final captureFuture = ctrl.handleWebviewCapturedImage(
+          paneIndex: 0,
+          base64Data: imgB64,
+          mimeType: 'image/png',
+          isAutoCapture: true,
+        );
+        await gatedRepo.persistStartGate!.future;
+        ctrl.webView.resetSessionContext();
+        gatedRepo.persistProceedGate!.complete();
+        await captureFuture;
+        expect(ctrl.latestCapturedImage, isNull);
+        gatedRepo.persistStartGate = null;
+        gatedRepo.persistProceedGate = null;
+
+        // 5. hasActiveApiGeneration blocks generation setting mutations and toggleTargetPane blocks during broadcast.
+        ctrl.setMode(WorkspaceMode.api);
+        final initialModelId = ctrl.settings.effectiveApiModelId;
+        final initialResolution = ctrl.settings.imageResolution;
+        final initialThinking = ctrl.settings.thinkingLevel;
+        final initialRatio = ctrl.settings.aspectRatio;
+
+        final regenFuture = ctrl.regenerateSingleApiPane(
+          paneIndex: 0,
+          prompt: 'active single regen',
+        );
+        for (var i = 0; i < 40 && !ctrl.hasActiveApiGeneration; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(ctrl.hasActiveApiGeneration, isTrue);
+
+        await ctrl.setImageModelPreset(
+          initialModelId == 'gemini-3-pro-image'
+              ? 'gemini-nano-banana-3'
+              : 'gemini-3-pro-image',
+        );
+        await ctrl.setImageResolution(ImageResolution.fourK);
+        await ctrl.setThinkingLevel(ThinkingLevel.high);
+        await ctrl.setAspectRatio('9:16');
+        await ctrl.setPaneGenerationOverride(
+          0,
+          const PaneGenerationOverride(modelId: 'gemini-custom-test'),
+        );
+
+        expect(ctrl.settings.effectiveApiModelId, initialModelId);
+        expect(ctrl.settings.imageResolution, initialResolution);
+        expect(ctrl.settings.thinkingLevel, initialThinking);
+        expect(ctrl.settings.aspectRatio, initialRatio);
+        expect(ctrl.paneOverrideForPane(0), isNull);
+
+        apiGate.complete();
+        await regenFuture;
+        expect(singleRegenCalls, 1);
+        expect(ctrl.hasActiveApiGeneration, isFalse);
+
+        // Now hold a full API broadcast open and verify toggleTargetPane is blocked.
+        final broadcastGate = Completer<void>();
+        final broadcastMockApi = GeminiApiService(
+          maxRetries: 0,
+          transientClientFactory: () => _CapturingMockClient((_) async {
+            await broadcastGate.future;
+            return http.Response(
+              jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'inlineData': {
+                            'mimeType': 'image/png',
+                            'data': base64Encode(valid1x1Png),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(broadcastMockApi.dispose);
+        final toggleCtrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: gatedRepo,
+          geminiApiService: broadcastMockApi,
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(toggleCtrl.dispose);
+        await toggleCtrl.initialize();
+        await toggleCtrl.updateSettings(
+          toggleCtrl.settings.copyWith(geminiApiKey: 'AIzaIssue006BroadcastKey'),
+        );
+        toggleCtrl.setMode(WorkspaceMode.api);
+        final toggleInitial1 = toggleCtrl.targetPanes[1];
+
+        final broadcastFuture = toggleCtrl.broadcastPromptAndImages(
+          prompt: 'hold toggle test',
+        );
+        for (var i = 0; i < 40 && !toggleCtrl.isBroadcasting; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(toggleCtrl.isAnyBatchOrBroadcastRunning, isTrue);
+        toggleCtrl.toggleTargetPane(1);
+        expect(toggleCtrl.targetPanes[1], toggleInitial1);
+
+        broadcastGate.complete();
+        await broadcastFuture;
+      },
+    );
   });
 }
 

@@ -795,13 +795,34 @@ class LibraryRepository {
     final targetDir = Directory(targetDirectoryPath);
     await targetDir.create(recursive: true);
 
-    for (final entry in plan.entries) {
-      await entry.sourceFile.copy(p.join(targetDir.path, entry.outName));
-    }
+    final createdFiles = <File>[];
+    try {
+      for (final entry in plan.entries) {
+        final outFile = File(p.join(targetDir.path, entry.outName));
+        final existed = await outFile.exists();
+        await entry.sourceFile.copy(outFile.path);
+        if (!existed) {
+          createdFiles.add(outFile);
+        }
+      }
 
-    if (plan.metadataJsonBytes != null) {
-      final metaFile = File(p.join(targetDir.path, plan.metadataFileName));
-      await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
+      if (plan.metadataJsonBytes != null) {
+        final metaFile = File(p.join(targetDir.path, plan.metadataFileName));
+        final existed = await metaFile.exists();
+        await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
+        if (!existed) {
+          createdFiles.add(metaFile);
+        }
+      }
+    } catch (_) {
+      for (final file in createdFiles) {
+        try {
+          if (await file.exists()) {
+            await file.delete();
+          }
+        } catch (_) {}
+      }
+      rethrow;
     }
 
     return plan.entries.length;
@@ -998,6 +1019,37 @@ class LibraryRepository {
     };
   }
 
+  Future<({List<File> files, List<Directory> directories})>
+  _listEntitiesSafely(Directory rootDir) async {
+    final files = <File>[];
+    final directories = <Directory>[];
+    if (!await rootDir.exists()) {
+      return (files: files, directories: directories);
+    }
+    final pendingDirs = <Directory>[rootDir];
+    while (pendingDirs.isNotEmpty) {
+      final currentDir = pendingDirs.removeLast();
+      try {
+        await for (final entity in currentDir.list(
+          recursive: false,
+          followLinks: false,
+        )) {
+          if (entity is File) {
+            files.add(entity);
+          } else if (entity is Directory) {
+            directories.add(entity);
+            pendingDirs.add(entity);
+          }
+        }
+      } on PathNotFoundException {
+        // Concurrent deletion or rollback cleanup removed this directory mid-walk.
+      } on FileSystemException {
+        if (currentDir.path == rootDir.path) rethrow;
+      }
+    }
+    return (files: files, directories: directories);
+  }
+
   Future<LibraryStorageStats> computeStorageStats({
     Set<String> protectedSessionIds = const {},
   }) async {
@@ -1018,52 +1070,45 @@ class LibraryRepository {
     var orphanBytes = 0;
     var emptyDirectoryCount = 0;
 
-    if (await rootDir.exists()) {
-      final allDirs = <Directory>[];
-      await for (final entity in rootDir.list(
-        recursive: true,
-        followLinks: false,
-      )) {
-        if (entity is File) {
-          var size = 0;
-          try {
-            size = await entity.length();
-          } catch (_) {}
-          totalBytes += size;
-          final key = _canonicalPathKey(entity.path);
-          var status = imageSnapshot.pathStatus[key];
-          if (status == null &&
-              !_inFlightSavePaths.contains(key) &&
+    final listed = await _listEntitiesSafely(rootDir);
+    if (listed.files.isNotEmpty || listed.directories.isNotEmpty) {
+      for (final entity in listed.files) {
+        var size = 0;
+        try {
+          size = await entity.length();
+        } catch (_) {}
+        totalBytes += size;
+        final key = _canonicalPathKey(entity.path);
+        var status = imageSnapshot.pathStatus[key];
+        if (status == null &&
+            !_inFlightSavePaths.contains(key) &&
+            !_isInsideProtectedSessionDir(
+              entity.path,
+              rootDir,
+              protectedSessionIds,
+            )) {
+          if (_completedSaveSeq != observedSaveSeq) {
+            observedSaveSeq = _completedSaveSeq;
+            imageSnapshot = await _queryDbImagePathStatus(db);
+            status = imageSnapshot.pathStatus[key];
+          }
+        }
+        if (status == null) {
+          if (!_inFlightSavePaths.contains(key) &&
               !_isInsideProtectedSessionDir(
                 entity.path,
                 rootDir,
                 protectedSessionIds,
               )) {
-            if (_completedSaveSeq != observedSaveSeq) {
-              observedSaveSeq = _completedSaveSeq;
-              imageSnapshot = await _queryDbImagePathStatus(db);
-              status = imageSnapshot.pathStatus[key];
-            }
+            orphanFileCount++;
+            orphanBytes += size;
           }
-          if (status == null) {
-            if (!_inFlightSavePaths.contains(key) &&
-                !_isInsideProtectedSessionDir(
-                  entity.path,
-                  rootDir,
-                  protectedSessionIds,
-                )) {
-              orphanFileCount++;
-              orphanBytes += size;
-            }
-          } else if (status == ReviewStatus.rejected.name) {
-            rejectedBytes += size;
-          }
-        } else if (entity is Directory) {
-          allDirs.add(entity);
+        } else if (status == ReviewStatus.rejected.name) {
+          rejectedBytes += size;
         }
       }
 
-      for (final dir in allDirs) {
+      for (final dir in listed.directories) {
         if (_isProtectedDirectory(dir.path, rootDir, protectedSessionIds)) {
           continue;
         }
@@ -1245,45 +1290,39 @@ class LibraryRepository {
 
     var deletedFiles = 0;
     var freedBytes = 0;
-    final directories = <Directory>[];
+    final listed = await _listEntitiesSafely(rootDir);
+    final directories = listed.directories.toList();
 
-    await for (final entity in rootDir.list(
-      recursive: true,
-      followLinks: false,
-    )) {
-      if (entity is File) {
-        final key = _canonicalPathKey(entity.path);
+    for (final entity in listed.files) {
+      final key = _canonicalPathKey(entity.path);
+      if (_inFlightSavePaths.contains(key) ||
+          _isInsideProtectedSessionDir(
+            entity.path,
+            rootDir,
+            protectedSessionIds,
+          )) {
+        continue;
+      }
+      if (!validPaths.contains(key)) {
+        if (_completedSaveSeq != observedSaveSeq) {
+          observedSaveSeq = _completedSaveSeq;
+          validPaths = await _queryDbImagePaths(db);
+        }
         if (_inFlightSavePaths.contains(key) ||
             _isInsideProtectedSessionDir(
               entity.path,
               rootDir,
               protectedSessionIds,
-            )) {
+            ) ||
+            validPaths.contains(key)) {
           continue;
         }
-        if (!validPaths.contains(key)) {
-          if (_completedSaveSeq != observedSaveSeq) {
-            observedSaveSeq = _completedSaveSeq;
-            validPaths = await _queryDbImagePaths(db);
-          }
-          if (_inFlightSavePaths.contains(key) ||
-              _isInsideProtectedSessionDir(
-                entity.path,
-                rootDir,
-                protectedSessionIds,
-              ) ||
-              validPaths.contains(key)) {
-            continue;
-          }
-          try {
-            final size = await entity.length();
-            await entity.delete();
-            deletedFiles++;
-            freedBytes += size;
-          } catch (_) {}
-        }
-      } else if (entity is Directory) {
-        directories.add(entity);
+        try {
+          final size = await entity.length();
+          await entity.delete();
+          deletedFiles++;
+          freedBytes += size;
+        } catch (_) {}
       }
     }
 

@@ -1,16 +1,6 @@
 async function aiStudioBroadcast(payload) {
   const sel = payload.selectors;
 
-  function isVisible(el) {
-    if (!el || !el.isConnected) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-      return false;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  }
-
   function findFirst(list, preferVisible = false) {
     let fallback = null;
     for (const s of list) {
@@ -545,7 +535,7 @@ async function aiStudioBroadcast(payload) {
         if (document.querySelectorAll('ms-chat-turn').length > beforeTurnCount) return true;
         if (countVisibleStopButtons() > beforeStopCount) return true;
         if (clickedBtn) {
-          if (!document.contains(clickedBtn) || !isVisible(clickedBtn)) return true;
+          if (!document.contains(clickedBtn) || (!__aiStudioIsViewportHidden() && !isVisible(clickedBtn))) return true;
           const curText = getCleanButtonText(clickedBtn).toLowerCase();
           if (curText === 'stop' || curText === 'cancel' || curText === '停止' || curText === 'キャンセル') return true;
           if (isButtonDisabled(clickedBtn)) return true;
@@ -636,6 +626,9 @@ async function aiStudioBroadcast(payload) {
     }
   } catch (e) {
     report.error = String(e);
+    if (!report.submitted) {
+      window.__aiStudioMultiLastSubmitAt = null;
+    }
   }
 
   return JSON.stringify(report);

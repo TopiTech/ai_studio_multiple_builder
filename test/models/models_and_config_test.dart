@@ -938,5 +938,47 @@ void main() {
       expect(nanCountCost.estimatedUsd, 0.0);
       expect(nanCountCost.createdAt.millisecondsSinceEpoch, 0);
     });
+
+    test('GenerationSession.latestImageByCreatedAt selects newest createdAt regardless of paneIndex order', () {
+      final emptySession = GenerationSession(
+        id: 'empty',
+        prompt: 'p',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+        createdAt: DateTime(2026, 1, 1),
+      );
+      expect(emptySession.latestImageByCreatedAt, isNull);
+
+      final newerPane0 = GeneratedImageRecord(
+        id: 'img0',
+        sessionId: 's1',
+        paneIndex: 0,
+        filePath: '/tmp/pane0.png',
+        mimeType: 'image/png',
+        status: ReviewStatus.unreviewed,
+        isFavorite: false,
+        note: '',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        createdAt: DateTime(2026, 1, 1, 12, 10),
+      );
+      final olderPane3 = GeneratedImageRecord(
+        id: 'img3',
+        sessionId: 's1',
+        paneIndex: 3,
+        filePath: '/tmp/pane3.png',
+        mimeType: 'image/png',
+        status: ReviewStatus.unreviewed,
+        isFavorite: false,
+        note: '',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        createdAt: DateTime(2026, 1, 1, 12, 5),
+      );
+      final orderedByPane = emptySession.copyWith(images: [newerPane0, olderPane3]);
+      expect(orderedByPane.latestImageByCreatedAt?.id, 'img0');
+    });
   });
 }

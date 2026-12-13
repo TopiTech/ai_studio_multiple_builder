@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -956,6 +957,21 @@ class AppSettings {
     if (raw == null || !raw.isFinite) return null;
     final clamped = raw.clamp(0.0, 2.0).toDouble();
     return (clamped * 100).round() / 100;
+  }
+
+  /// Returns the platform-appropriate default [UserAgentPreset] when no preset
+  /// has been persisted yet (Windows WebView2 uses `systemDefault` to match its
+  /// Client Hints and avoid Google OAuth / permissions mismatches).
+  static UserAgentPreset defaultUserAgentPresetForPlatform() {
+    if (!kIsWeb && Platform.isWindows) {
+      return UserAgentPreset.systemDefault;
+    }
+    return UserAgentPreset.desktopChrome;
+  }
+
+  /// Creates an [AppSettings] instance populated with platform defaults.
+  factory AppSettings.forCurrentPlatform() {
+    return AppSettings(userAgentPreset: defaultUserAgentPresetForPlatform());
   }
 
   const AppSettings({

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ai_studio_multiple_builder/controllers/workspace_controller.dart';
 import 'package:ai_studio_multiple_builder/main.dart';
@@ -4185,6 +4186,225 @@ void main() {
           find.widgetWithText(TextButton, '選択解除'),
         );
         expect(clearSelBtn.onPressed, isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'ISSUE-007/008/009: SafeFileImage offloads >=256KB files without handle lock, LibraryScreen prunes selections outside build, SettingsScreen hides Account 2 in single mode, and WorkspaceScreen syncs controller swap',
+      (tester) async {
+        // 1. SafeFileImage reads >=256KB files via worker isolate and leaves zero Windows lock.
+        const width = 300;
+        const height = 300;
+        const rowStride = width * 3;
+        const pixelBytes = rowStride * height;
+        const fileSize = 54 + pixelBytes; // 270,054 bytes (> 256 KB threshold)
+        expect(fileSize, greaterThanOrEqualTo(SafeFileImage.offThreadReadThresholdBytes));
+        final bmpBytes = Uint8List(fileSize);
+        final header = ByteData.sublistView(bmpBytes);
+        bmpBytes[0] = 0x42; // 'B'
+        bmpBytes[1] = 0x4D; // 'M'
+        header.setUint32(2, fileSize, Endian.little);
+        header.setUint32(10, 54, Endian.little);
+        header.setUint32(14, 40, Endian.little);
+        header.setInt32(18, width, Endian.little);
+        header.setInt32(22, height, Endian.little);
+        header.setUint16(26, 1, Endian.little);
+        header.setUint16(28, 24, Endian.little);
+
+        late File largeBmp;
+        await tester.runAsync(() async {
+          largeBmp = File(p.join(tempDir.path, 'large_off_thread_300x300.bmp'));
+          await largeBmp.writeAsBytes(bmpBytes, flush: true);
+
+          final completer = Completer<ImageInfo>();
+          final provider = SafeFileImage(largeBmp);
+          final stream = provider.resolve(ImageConfiguration.empty);
+          late ImageStreamListener listener;
+          listener = ImageStreamListener(
+            (info, _) {
+              stream.removeListener(listener);
+              completer.complete(info);
+            },
+            onError: (e, st) {
+              stream.removeListener(listener);
+              if (!completer.isCompleted) completer.completeError(e, st);
+            },
+          );
+          stream.addListener(listener);
+          final decoded = await completer.future;
+          expect(decoded.image.width, width);
+          expect(decoded.image.height, height);
+          decoded.dispose();
+
+          // Must delete cleanly on Windows right after load.
+          largeBmp.deleteSync();
+          expect(largeBmp.existsSync(), isFalse);
+        });
+
+        // 2. SettingsScreen hides Account 2 logout button when webViewAccountMode is single even if supportsMultiAccount is true.
+        final multiCapableCtrl = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: true,
+          ),
+        );
+        addTearDown(multiCapableCtrl.dispose);
+
+        late GenerationSession apiSession;
+        late GenerationSession webSession;
+        await tester.runAsync(() async {
+          await multiCapableCtrl.initialize();
+          apiSession = await repo.createSession(
+            prompt: 'issue008 api session',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+            aspectRatio: '1:1',
+          );
+          await repo.saveImageBytes(
+            sessionId: apiSession.id,
+            paneIndex: 0,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+          );
+          webSession = await repo.createSession(
+            prompt: 'issue008 web session',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.webview,
+            modelId: AppSettings.defaultApiModelId,
+            aspectRatio: '1:1',
+          );
+          await repo.saveImageBytes(
+            sessionId: webSession.id,
+            paneIndex: 0,
+            bytes: valid1x1Png,
+            mimeType: 'image/png',
+            sourceMode: WorkspaceMode.webview,
+            modelId: AppSettings.defaultApiModelId,
+          );
+          await multiCapableCtrl.refreshLibrary();
+        });
+
+        expect(
+          multiCapableCtrl.settings.webViewAccountMode,
+          WebViewAccountMode.single,
+        );
+        await tester.pumpWidget(
+          MaterialApp(home: SettingsScreen(controller: multiCapableCtrl)),
+        );
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('アカウント1 をログアウト'),
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('アカウント1 をログアウト'), findsOneWidget);
+        expect(find.text('アカウント2 をログアウト'), findsNothing);
+
+        // 3. LibraryScreen updates selections via controller listener cleanly without build() mutation errors.
+        await tester.binding.setSurfaceSize(const Size(1280, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: LibraryScreen(controller: multiCapableCtrl),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('複数選択モード'));
+        await tester.pumpAndSettle();
+
+        final checkboxes = find.byType(Checkbox);
+        expect(checkboxes, findsNWidgets(2));
+        await tester.tap(checkboxes.at(0));
+        await tester.pump();
+        await tester.tap(checkboxes.at(1));
+        await tester.pump();
+        expect(find.text('選択中: 2件'), findsOneWidget);
+        expect(
+          tester.widget<TextButton>(find.widgetWithText(TextButton, '選択解除')).onPressed,
+          isNotNull,
+        );
+
+        await tester.tap(find.widgetWithText(ChoiceChip, '有料 API'));
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('選択中: 1件'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.runAsync(() async {
+          await multiCapableCtrl.deleteSession(apiSession.id);
+        });
+        await tester.pumpAndSettle();
+        expect(find.text('選択中: 0件'), findsOneWidget);
+        expect(
+          tester.widget<TextButton>(find.widgetWithText(TextButton, '選択解除')).onPressed,
+          isNull,
+        );
+
+        // 4. WorkspaceScreen syncs _promptController when widget.controller changes in didUpdateWidget.
+        final ctrlB = WorkspaceController(
+          settingsService: SettingsService(),
+          libraryRepository: repo,
+          geminiApiService: GeminiApiService(),
+          profileManager: WebViewProfileManager(
+            supportsMultiAccountOverride: false,
+          ),
+        );
+        addTearDown(ctrlB.dispose);
+        await tester.runAsync(() async {
+          await ctrlB.initialize();
+          final restoredSession = GenerationSession(
+            id: 'ws_swap_restore_s1',
+            prompt: 'swapped controller restored prompt',
+            referenceImagePaths: const [],
+            sourceMode: WorkspaceMode.api,
+            modelId: AppSettings.defaultApiModelId,
+            aspectRatio: '1:1',
+            createdAt: DateTime.now(),
+          );
+          await ctrlB.restoreSessionToWorkspace(restoredSession);
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceScreen(
+                controller: multiCapableCtrl,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('swapped controller restored prompt'), findsNothing);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceScreen(
+                controller: ctrlB,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('swapped controller restored prompt'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../models/app_settings.dart';
 
 class AiStudioJsBridge {
+  static const String domUtilsAssetPath = 'assets/js/dom_utils.js';
   static const String broadcastAssetPath = 'assets/js/broadcast.js';
   static const String imageObserverAssetPath = 'assets/js/image_observer.js';
   static const String applyRunSettingsAssetPath =
@@ -15,6 +16,7 @@ class AiStudioJsBridge {
       'assets/js/pane_status_check.js';
 
   static const List<String> _allAssetPaths = [
+    domUtilsAssetPath,
     broadcastAssetPath,
     imageObserverAssetPath,
     applyRunSettingsAssetPath,
@@ -86,8 +88,9 @@ class AiStudioJsBridge {
       'autoSubmit': autoSubmit,
       'extraSubmitDelayMs': extraSubmitDelayMs < 0 ? 0 : extraSubmitDelayMs,
     });
+    final utilsTemplate = _template(domUtilsAssetPath);
     final template = _template(broadcastAssetPath);
-    return '$template\nreturn await aiStudioBroadcast($payloadJson);\n';
+    return '$utilsTemplate\n$template\nreturn await aiStudioBroadcast($payloadJson);\n';
   }
 
   /// Trusted Types (require-trusted-types-for 'script') に抵触しない
@@ -127,6 +130,7 @@ class AiStudioJsBridge {
       'settleMs': 1200,
       'maxIdleWaitMs': 9000,
     });
+    final utilsTemplate = _template(domUtilsAssetPath);
     final template = _template(imageObserverAssetPath);
     final resetLines = resetPostSubmit
         ? '  window.__aiStudioMultiLastSubmitAt = null;\n'
@@ -143,6 +147,7 @@ class AiStudioJsBridge {
               '  window.__aiStudioMultiDebouncePending = false;\n'
         : '';
     return '(function() {\n'
+        '$utilsTemplate\n'
         '$template\n'
         '$resetLines'
         '  return aiStudioInstallImageObserver($configJson);\n'
@@ -166,8 +171,9 @@ class AiStudioJsBridge {
       'aspectRatio': aspectRatio,
       'readyTimeoutMs': readyTimeoutMs.clamp(500, 15000),
     });
+    final utilsTemplate = _template(domUtilsAssetPath);
     final template = _template(applyRunSettingsAssetPath);
-    return '$template\nreturn await aiStudioApplyRunSettings($payloadJson);\n';
+    return '$utilsTemplate\n$template\nreturn await aiStudioApplyRunSettings($payloadJson);\n';
   }
 
   static String buildApplyRunSettingsScript({
@@ -196,7 +202,8 @@ class AiStudioJsBridge {
       'generatedImageSelectors': selectors.generatedImageSelectors,
       'minDim': selectors.minImageDimension,
     });
+    final utilsTemplate = _template(domUtilsAssetPath);
     final template = _template(paneStatusCheckAssetPath);
-    return '$template\nreturn aiStudioCheckPaneStatus($configJson);\n';
+    return '$utilsTemplate\n$template\nreturn aiStudioCheckPaneStatus($configJson);\n';
   }
 }

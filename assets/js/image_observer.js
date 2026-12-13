@@ -107,32 +107,6 @@ function aiStudioInstallImageObserver(config) {
     'ms-loading-indicator'
   ].join(',');
 
-  function isVisible(el) {
-    if (!el || !el.isConnected || el.hidden) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-      return false;
-    }
-    const docEl = document.documentElement;
-    const viewportHidden = Boolean(
-      docEl && (docEl.clientWidth === 0 || docEl.clientHeight === 0)
-    );
-    if (viewportHidden) {
-      let cur = el.parentElement;
-      while (cur && cur !== document.body && cur !== docEl) {
-        if (cur.hidden) return false;
-        const parentStyle = window.getComputedStyle(cur);
-        if (parentStyle.display === 'none' || parentStyle.visibility === 'hidden' || parentStyle.opacity === '0') {
-          return false;
-        }
-        cur = cur.parentElement;
-      }
-      return true;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  }
-
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -580,12 +554,16 @@ function aiStudioInstallImageObserver(config) {
       if (sourceLabel === 'auto' && isRetryExhausted(img)) continue;
       candidates.push(img);
     }
-    for (let i = 0; i < candidates.length; i++) {
-      const img = candidates[i];
-      const remainingInBatch = candidates.length - 1 - i;
-      const srcKey = hashKey(img.src);
-      window.__aiStudioMultiInFlight.add(srcKey);
-      try {
+    const readyItems = [];
+    const trackedInFlight = new Set();
+    try {
+      for (let i = 0; i < candidates.length; i++) {
+        const img = candidates[i];
+        const srcKey = hashKey(img.src);
+        if (!window.__aiStudioMultiInFlight.has(srcKey)) {
+          window.__aiStudioMultiInFlight.add(srcKey);
+          trackedInFlight.add(srcKey);
+        }
         const data = await extractImageAsBase64(img, cfg.minDim);
         if (!data) {
           if (sourceLabel === 'auto') {
@@ -606,6 +584,11 @@ function aiStudioInstallImageObserver(config) {
         }
         const finalKey = srcKey + '|' + data.width + 'x' + data.height;
         if (window.__aiStudioMultiCaptured.has(finalKey)) continue;
+        readyItems.push({ img, finalKey, data });
+      }
+      for (let j = 0; j < readyItems.length; j++) {
+        const item = readyItems[j];
+        const remainingInBatch = (readyItems.length - 1 - j) + (retryNeeded ? 1 : 0);
         if (sourceLabel === 'auto') {
           const liveCfg = window.__aiStudioMultiConfig;
           if (!liveCfg || !liveCfg.autoCaptureEnabled) {
@@ -622,29 +605,31 @@ function aiStudioInstallImageObserver(config) {
         if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
           const res = await window.flutter_inappwebview.callHandler('onImageCaptured', {
             paneIndex: cfg.paneIndex,
-            base64: data.base64,
-            mimeType: data.mimeType,
-            width: data.width,
-            height: data.height,
+            base64: item.data.base64,
+            mimeType: item.data.mimeType,
+            width: item.data.width,
+            height: item.data.height,
             source: sourceLabel,
             remaining: remainingInBatch
           });
           if (res && res.ok === true) {
-            clearAutoRetry(img);
-            rememberCapturedKey(finalKey);
+            clearAutoRetry(item.img);
+            rememberCapturedKey(item.finalKey);
             if (sourceLabel === 'auto') {
               window.__aiStudioMultiCapturedSinceSubmit =
                 (window.__aiStudioMultiCapturedSinceSubmit || 0) + 1;
             }
             sent++;
           } else if (sourceLabel === 'auto') {
-            if (recordAutoRetry(img)) {
+            if (recordAutoRetry(item.img)) {
               retryNeeded = true;
             }
           }
         }
-      } finally {
-        window.__aiStudioMultiInFlight.delete(srcKey);
+      }
+    } finally {
+      for (const key of trackedInFlight) {
+        window.__aiStudioMultiInFlight.delete(key);
       }
     }
     if (sourceLabel === 'auto' && retryNeeded) {
@@ -780,12 +765,15 @@ function aiStudioInstallImageObserver(config) {
       retryPending ||
       pendingLoadSize > 0 ||
       loadingCandidates.length > 0;
+    const isGeneratingNowState = isGeneratingNow();
+    const capturedSinceSubmit = window.__aiStudioMultiCapturedSinceSubmit || 0;
     return {
-      isGenerating: isGeneratingNow(),
+      isGenerating: isGeneratingNowState,
       isCapturing,
       uncapturedCount: uncaptured.length,
       inFlightCount,
-      capturedSinceSubmit: window.__aiStudioMultiCapturedSinceSubmit || 0
+      capturedSinceSubmit,
+      batchSettled: capturedSinceSubmit > 0 && !isGeneratingNowState && !isCapturing && uncaptured.length === 0
     };
   };
 
