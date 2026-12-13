@@ -484,11 +484,22 @@ class LibraryController extends ChangeNotifier {
     if (_isDisposed) return;
     _deletingSessionIds.add(sessionId);
     _libraryMutationSeq++;
+    var confirmedDeletedInDb = false;
     try {
       await _repository.deleteSession(sessionId);
+      confirmedDeletedInDb = true;
+    } catch (_) {
+      // Distinguish DB deletion failure (session still exists) from post-DB
+      // filesystem cleanup failure (DB row is already gone).
+      try {
+        confirmedDeletedInDb = (await _repository.getSessionById(sessionId)) == null;
+      } catch (_) {
+        confirmedDeletedInDb = false;
+      }
+      rethrow;
     } finally {
       _libraryMutationSeq++;
-      if (!_isDisposed) {
+      if (!_isDisposed && confirmedDeletedInDb) {
         _executeCoalesced(() {
           _deletingSessionIds.remove(sessionId);
           _deletedSessionIds.add(sessionId);

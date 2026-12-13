@@ -177,17 +177,43 @@ Future<int> exportRecordsWithPicker(
     context,
     dialogTitle: '回収画像の保存先フォルダを選択 (${records.length}枚)',
     pickDirectoryOverride: pickDirectoryOverride,
-    onFileDirectory: (dirPath) => controller.exportImageRecords(
-      session: session,
-      records: records,
-      targetDirectoryPath: dirPath,
-    ),
-    onSafTreeUri: (treeUri) => controller.exportImageRecordsToSaf(
-      session: session,
-      records: records,
-      treeUri: treeUri,
-      safWriter: safWriterOverride,
-    ),
+    onFileDirectory: (dirPath) {
+      final latestSession = controller.findSessionById(session.id);
+      if (latestSession == null) {
+        throw StateError('対象のセッションは既に削除されています。');
+      }
+      final liveIds = {for (final img in latestSession.images) img.id};
+      final liveRecords = records
+          .where((r) => liveIds.contains(r.id))
+          .toList(growable: false);
+      if (liveRecords.isEmpty) {
+        throw StateError('対象の画像が見つかりませんでした。');
+      }
+      return controller.exportImageRecords(
+        session: latestSession,
+        records: liveRecords,
+        targetDirectoryPath: dirPath,
+      );
+    },
+    onSafTreeUri: (treeUri) {
+      final latestSession = controller.findSessionById(session.id);
+      if (latestSession == null) {
+        throw StateError('対象のセッションは既に削除されています。');
+      }
+      final liveIds = {for (final img in latestSession.images) img.id};
+      final liveRecords = records
+          .where((r) => liveIds.contains(r.id))
+          .toList(growable: false);
+      if (liveRecords.isEmpty) {
+        throw StateError('対象の画像が見つかりませんでした。');
+      }
+      return controller.exportImageRecordsToSaf(
+        session: latestSession,
+        records: liveRecords,
+        treeUri: treeUri,
+        safWriter: safWriterOverride,
+      );
+    },
     successMessage: (count, destinationLabel) =>
         '$count 枚の回収画像とメタデータを保存しました ($destinationLabel)',
     errorPrefix: '保存に失敗しました',
@@ -218,25 +244,60 @@ Future<int> exportMultipleSessionsWithPicker(
     return 0;
   }
 
+  List<GenerationSession> resolveFreshSessions() {
+    final fresh = <GenerationSession>[];
+    for (final s in sessions) {
+      if (controller.library.isSessionDeleted(s.id)) continue;
+      final latest = controller.findSessionById(s.id) ?? s;
+      final count = pickedOnly ? latest.pickedCount : latest.images.length;
+      if (count > 0) {
+        fresh.add(latest);
+      }
+    }
+    return fresh;
+  }
+
+  var exportedSessionCount = sessions
+      .where((s) => (pickedOnly ? s.pickedCount : s.images.length) > 0)
+      .length;
+
   return _runDirectoryExportWithPicker(
     context,
     dialogTitle: pickedOnly
         ? '一括書き出し（採用画像）の出力先を選択'
         : '一括書き出し（全画像）の出力先を選択',
     pickDirectoryOverride: pickDirectoryOverride,
-    onFileDirectory: (dirPath) => controller.exportMultipleSessions(
-      sessions: sessions,
-      targetDirectoryPath: dirPath,
-      pickedOnly: pickedOnly,
-    ),
-    onSafTreeUri: (treeUri) => controller.exportMultipleSessionsToSaf(
-      sessions: sessions,
-      treeUri: treeUri,
-      pickedOnly: pickedOnly,
-      safWriter: safWriterOverride,
-    ),
+    onFileDirectory: (dirPath) {
+      final freshSessions = resolveFreshSessions();
+      exportedSessionCount = freshSessions.length;
+      if (freshSessions.isEmpty) {
+        throw StateError(
+          pickedOnly ? '書き出し対象の採用画像がありません。' : '書き出し対象の画像がありません。',
+        );
+      }
+      return controller.exportMultipleSessions(
+        sessions: freshSessions,
+        targetDirectoryPath: dirPath,
+        pickedOnly: pickedOnly,
+      );
+    },
+    onSafTreeUri: (treeUri) {
+      final freshSessions = resolveFreshSessions();
+      exportedSessionCount = freshSessions.length;
+      if (freshSessions.isEmpty) {
+        throw StateError(
+          pickedOnly ? '書き出し対象の採用画像がありません。' : '書き出し対象の画像がありません。',
+        );
+      }
+      return controller.exportMultipleSessionsToSaf(
+        sessions: freshSessions,
+        treeUri: treeUri,
+        pickedOnly: pickedOnly,
+        safWriter: safWriterOverride,
+      );
+    },
     successMessage: (count, destinationLabel) =>
-        '${sessions.length}セッションから $count 枚の画像を書き出しました ($destinationLabel)',
+        '$exportedSessionCountセッションから $count 枚の画像を書き出しました ($destinationLabel)',
     errorPrefix: '一括書き出しに失敗しました',
   );
 }

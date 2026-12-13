@@ -245,7 +245,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       onEditNote: () => _editNote(record),
       onAddToReference: () => _handleAddToReference(record),
       onCopyOrShare: () => _handleCopyOrShare(record),
-      onDownload: () => safeUnawaited(_downloadSingle(record)),
+      onDownload: _isExporting
+          ? null
+          : () => safeUnawaited(_downloadSingle(record)),
     );
   }
 
@@ -516,7 +518,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: widget.controller,
+      animation: widget.controller.library,
       builder: (context, _) {
         final session = _findSession();
         if (session == null) {

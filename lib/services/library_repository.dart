@@ -835,24 +835,61 @@ class LibraryRepository {
   }) async {
     if (plan.entries.isEmpty) return 0;
 
-    final writer = safWriter ?? _writeSafFileViaPlatformChannel;
-    for (final entry in plan.entries) {
-      final bytes = await entry.sourceFile.readAsBytes();
-      await writer(
-        treeUri: treeUri,
-        fileName: entry.outName,
-        mimeType: entry.mimeType,
-        bytes: bytes,
-      );
+    if (safWriter != null) {
+      for (final entry in plan.entries) {
+        final bytes = await entry.sourceFile.readAsBytes();
+        await safWriter(
+          treeUri: treeUri,
+          fileName: entry.outName,
+          mimeType: entry.mimeType,
+          bytes: bytes,
+        );
+      }
+
+      if (plan.metadataJsonBytes != null) {
+        await safWriter(
+          treeUri: treeUri,
+          fileName: plan.metadataFileName,
+          mimeType: 'application/json',
+          bytes: plan.metadataJsonBytes!,
+        );
+      }
+
+      return plan.entries.length;
     }
 
-    if (plan.metadataJsonBytes != null) {
-      await writer(
-        treeUri: treeUri,
-        fileName: plan.metadataFileName,
-        mimeType: 'application/json',
-        bytes: plan.metadataJsonBytes!,
-      );
+    final createdDocUris = <String>[];
+    try {
+      for (final entry in plan.entries) {
+        final createdUri = await _writeSafSourceFileViaPlatformChannel(
+          treeUri: treeUri,
+          fileName: entry.outName,
+          mimeType: entry.mimeType,
+          sourceFilePath: entry.sourceFile.path,
+        );
+        if (createdUri != null && createdUri.isNotEmpty) {
+          createdDocUris.add(createdUri);
+        }
+      }
+
+      if (plan.metadataJsonBytes != null) {
+        final createdUri = await _writeSafFileViaPlatformChannel(
+          treeUri: treeUri,
+          fileName: plan.metadataFileName,
+          mimeType: 'application/json',
+          bytes: plan.metadataJsonBytes!,
+        );
+        if (createdUri != null && createdUri.isNotEmpty) {
+          createdDocUris.add(createdUri);
+        }
+      }
+    } catch (_) {
+      for (final docUri in createdDocUris.reversed) {
+        try {
+          await _deleteSafDocumentViaPlatformChannel(docUri);
+        } catch (_) {}
+      }
+      rethrow;
     }
 
     return plan.entries.length;
@@ -1473,17 +1510,39 @@ class LibraryRepository {
     return _writePlanToSaf(plan, treeUri, safWriter: safWriter);
   }
 
-  static Future<void> _writeSafFileViaPlatformChannel({
+  static Future<String?> _writeSafFileViaPlatformChannel({
     required Uri treeUri,
     required String fileName,
     required String mimeType,
     required Uint8List bytes,
-  }) async {
-    await _safExportChannel.invokeMethod<void>('writeDocumentToTree', {
+  }) {
+    return _safExportChannel.invokeMethod<String>('writeDocumentToTree', {
       'treeUri': treeUri.toString(),
       'fileName': fileName,
       'mimeType': mimeType,
       'bytes': bytes,
+    });
+  }
+
+  static Future<String?> _writeSafSourceFileViaPlatformChannel({
+    required Uri treeUri,
+    required String fileName,
+    required String mimeType,
+    required String sourceFilePath,
+  }) {
+    return _safExportChannel.invokeMethod<String>('writeFileToTree', {
+      'treeUri': treeUri.toString(),
+      'fileName': fileName,
+      'mimeType': mimeType,
+      'sourceFilePath': sourceFilePath,
+    });
+  }
+
+  static Future<void> _deleteSafDocumentViaPlatformChannel(
+    String documentUri,
+  ) async {
+    await _safExportChannel.invokeMethod<bool>('deleteDocument', {
+      'documentUri': documentUri,
     });
   }
 

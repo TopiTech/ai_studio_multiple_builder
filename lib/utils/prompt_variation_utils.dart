@@ -55,6 +55,7 @@ class PromptVariationUtils {
     required List<int> targets,
     required bool enabled,
     int maxCombinations = defaultMaxCombinations,
+    int startOffset = 0,
   }) {
     if (targets.isEmpty) return const {};
     final basePrompt = template.trim();
@@ -65,9 +66,10 @@ class PromptVariationUtils {
     if (expanded.isEmpty) {
       return {for (final pane in targets) pane: basePrompt};
     }
+    final safeOffset = startOffset < 0 ? 0 : startOffset;
     final result = <int, String>{};
     for (var i = 0; i < targets.length; i++) {
-      result[targets[i]] = expanded[i % expanded.length];
+      result[targets[i]] = expanded[(safeOffset + i) % expanded.length];
     }
     return result;
   }

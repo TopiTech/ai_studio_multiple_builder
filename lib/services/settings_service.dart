@@ -399,84 +399,107 @@ class SettingsService {
       for (final key in _snapshotPrefKeys) key: prefs.get(key),
     };
     final previousApiKey = await _readApiKeyForRollback();
-    if (prefs.containsKey(_kGeminiApiKey)) {
-      final removed = await prefs.remove(_kGeminiApiKey);
-      if (!removed) {
-        const failure = '旧平文 API キーの削除に失敗しました。';
-        await _restorePrefsSnapshot(prefs, previousPrefs, causeLabel: failure);
-        throw StateError('旧平文 API キーの削除に失敗しました。');
-      }
-    }
 
-    final writeResults = await Future.wait([
-      prefs.setString(_kDefaultMode, settings.defaultMode.name),
-      prefs.setString(
+    final targetPrefEntries = <MapEntry<String, Object?>>[
+      MapEntry(_kDefaultMode, settings.defaultMode.name),
+      MapEntry(
         _kDefaultWebViewContentMode,
         settings.defaultWebViewContentMode.name,
       ),
-      prefs.setString(_kDefaultLayout, settings.defaultLayout.name),
-      prefs.setString(
+      MapEntry(_kDefaultLayout, settings.defaultLayout.name),
+      MapEntry(
         _kAiStudioUrl,
         AppSettings.normalizeAiStudioUrl(settings.aiStudioUrl),
       ),
-      prefs.setString(
+      MapEntry(
         _kAiStudioImageUrl,
         AppSettings.normalizeAiStudioImageUrl(settings.aiStudioImageUrl),
       ),
-      prefs.setString(_kApiModelId, safeModelId),
-      prefs.setString(_kCustomApiModelId, safeCustomModelId),
-      prefs.setString(
+      MapEntry(_kApiModelId, safeModelId),
+      MapEntry(_kCustomApiModelId, safeCustomModelId),
+      MapEntry(
         _kAspectRatio,
         AppSettings.normalizeAspectRatio(settings.aspectRatio),
       ),
-      prefs.setString(_kUserAgentPreset, settings.userAgentPreset.name),
-      prefs.setString(_kCustomUserAgent, settings.customUserAgent),
-      prefs.setBool(_kAutoCapture, settings.autoCaptureWebviewImages),
-      prefs.setString(_kSelectorJson, settings.selectorConfig.toPrettyJson()),
-      prefs.setString(_kWebViewAccountMode, settings.webViewAccountMode.name),
-      prefs.setString(
+      MapEntry(_kUserAgentPreset, settings.userAgentPreset.name),
+      MapEntry(_kCustomUserAgent, settings.customUserAgent),
+      MapEntry(_kAutoCapture, settings.autoCaptureWebviewImages),
+      MapEntry(_kSelectorJson, settings.selectorConfig.toPrettyJson()),
+      MapEntry(_kWebViewAccountMode, settings.webViewAccountMode.name),
+      MapEntry(
         _kPaneAccountAssignments,
         AppSettings.normalizePaneAccountAssignments(
           settings.paneAccountAssignments,
         ).join(','),
       ),
-      prefs.setString(_kAccount1Label, settings.account1Label),
-      prefs.setString(_kAccount2Label, settings.account2Label),
-      prefs.setString(_kAccount3Label, settings.account3Label),
-      prefs.setString(_kAccount4Label, settings.account4Label),
-      prefs.setBool(
-        _kBroadcastStaggerEnabled,
-        settings.broadcastStaggerEnabled,
-      ),
-      prefs.setInt(
+      MapEntry(_kAccount1Label, settings.account1Label),
+      MapEntry(_kAccount2Label, settings.account2Label),
+      MapEntry(_kAccount3Label, settings.account3Label),
+      MapEntry(_kAccount4Label, settings.account4Label),
+      MapEntry(_kBroadcastStaggerEnabled, settings.broadcastStaggerEnabled),
+      MapEntry(
         _kBroadcastStaggerIntervalMs,
         AppSettings.normalizeBroadcastStaggerIntervalMs(
           settings.broadcastStaggerIntervalMs,
         ),
       ),
-      prefs.setBool(_kAdvancedMode, settings.advancedMode),
-      prefs.setString(_kImageResolution, settings.imageResolution.apiValue),
-      prefs.setString(_kThinkingLevel, settings.thinkingLevel.apiValue),
-      prefs.setBool(_kHeadlessMode, settings.headlessMode),
-      prefs.setString(
+      MapEntry(_kAdvancedMode, settings.advancedMode),
+      MapEntry(_kImageResolution, settings.imageResolution.apiValue),
+      MapEntry(_kThinkingLevel, settings.thinkingLevel.apiValue),
+      MapEntry(_kHeadlessMode, settings.headlessMode),
+      MapEntry(
         _kPaneGenerationOverrides,
         AppSettings.encodePaneGenerationOverrides(
           settings.paneGenerationOverrides,
         ),
       ),
-      prefs.setBool(
+      MapEntry(
         _kAutoResizeReferenceImages,
         settings.autoResizeReferenceImages,
       ),
-      prefs.setString(_kApiSystemInstruction, settings.apiSystemInstruction),
-      normalizedTemperature == null
-          ? prefs.remove(_kApiTemperature)
-          : prefs.setDouble(_kApiTemperature, normalizedTemperature),
-    ]);
-    if (writeResults.any((saved) => !saved)) {
-      const failure = '設定の一部を永続化できませんでした。';
-      await _restorePrefsSnapshot(prefs, previousPrefs, causeLabel: failure);
-      throw StateError('設定の一部を永続化できませんでした。');
+      MapEntry(_kApiSystemInstruction, settings.apiSystemInstruction),
+      MapEntry(_kApiTemperature, normalizedTemperature),
+    ];
+
+    // Write changed SharedPreferences keys sequentially to avoid concurrent
+    // file-lock contention on Windows, and roll back on either false returns
+    // or thrown platform/IO exceptions.
+    try {
+      if (prefs.containsKey(_kGeminiApiKey)) {
+        final removed = await prefs.remove(_kGeminiApiKey);
+        if (!removed) {
+          throw StateError('旧平文 API キーの削除に失敗しました。');
+        }
+      }
+      for (final entry in targetPrefEntries) {
+        final prev = previousPrefs[entry.key];
+        final target = entry.value;
+        if (prev == target) continue;
+        final bool saved;
+        if (target == null) {
+          saved = await prefs.remove(entry.key);
+        } else if (target is String) {
+          saved = await prefs.setString(entry.key, target);
+        } else if (target is bool) {
+          saved = await prefs.setBool(entry.key, target);
+        } else if (target is int) {
+          saved = await prefs.setInt(entry.key, target);
+        } else if (target is double) {
+          saved = await prefs.setDouble(entry.key, target);
+        } else {
+          saved = false;
+        }
+        if (!saved) {
+          throw StateError('設定の一部を永続化できませんでした。');
+        }
+      }
+    } catch (error) {
+      await _restorePrefsSnapshot(
+        prefs,
+        previousPrefs,
+        causeLabel: error.runtimeType.toString(),
+      );
+      rethrow;
     }
 
     // 機密値はここで初めて確定する。

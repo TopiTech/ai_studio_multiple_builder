@@ -143,6 +143,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                     ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
                 final hasOverride =
                     ctrl.paneOverrideForPane(widget.paneIndex) != null;
+                final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
 
                 void openHome() {
                   safeUnawaited(
@@ -199,13 +200,17 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         message: '$accountLabel（クリックでアカウントを切替）',
                         child: InkWell(
                           borderRadius: BorderRadius.circular(6),
-                          onTap: () => safeUnawaited(
-                            runGuardedUiAction(
-                              context,
-                              () => ctrl.togglePaneAccount(widget.paneIndex),
-                              errorPrefix: 'アカウント切替に失敗しました',
-                            ),
-                          ),
+                          onTap: isBusy
+                              ? null
+                              : () => safeUnawaited(
+                                  runGuardedUiAction(
+                                    context,
+                                    () => ctrl.togglePaneAccount(
+                                      widget.paneIndex,
+                                    ),
+                                    errorPrefix: 'アカウント切替に失敗しました',
+                                  ),
+                                ),
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -253,6 +258,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                       ),
                     if (compact)
                       PopupMenuButton<String>(
+                        enabled: !isBusy,
                         tooltip: 'ページ操作',
                         padding: EdgeInsets.zero,
                         onSelected: (value) {
@@ -348,13 +354,15 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                                 ? theme.colorScheme.primary
                                 : null,
                           ),
-                          onPressed: () => safeUnawaited(
-                            showPaneOverrideDialog(
-                              context,
-                              controller: ctrl,
-                              paneIndex: widget.paneIndex,
-                            ),
-                          ),
+                          onPressed: isBusy
+                              ? null
+                              : () => safeUnawaited(
+                                  showPaneOverrideDialog(
+                                    context,
+                                    controller: ctrl,
+                                    paneIndex: widget.paneIndex,
+                                  ),
+                                ),
                         ),
                       IconButton(
                         tooltip: ctrl.isWebViewImageMode
@@ -368,7 +376,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         ),
                         iconSize: 16,
                         icon: const Icon(Icons.home_outlined),
-                        onPressed: openHome,
+                        onPressed: isBusy ? null : openHome,
                       ),
                       if (showCapture)
                         IconButton(
@@ -381,7 +389,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                           ),
                           iconSize: 16,
                           icon: const Icon(Icons.download_for_offline_outlined),
-                          onPressed: capture,
+                          onPressed: isBusy ? null : capture,
                         ),
                       IconButton(
                         tooltip: 'リロード',
@@ -393,7 +401,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         ),
                         iconSize: 16,
                         icon: const Icon(Icons.refresh),
-                        onPressed: reload,
+                        onPressed: isBusy ? null : reload,
                       ),
                     ],
                   ],

@@ -360,6 +360,8 @@ class HeadlessBatchController extends ChangeNotifier {
     required void Function(String? notice, {bool notify}) setGlobalNotice,
     required Future<void> Function() refreshLibrary,
     required HeadlessBatchWebViewAdapter webAdapter,
+    Map<int, String> Function(List<int> roundTargets, int variationOffset)?
+    resolveRoundPrompts,
     void Function(String trimmedPrompt)? onBatchStarted,
   }) async {
     if (_isDisposed) return;
@@ -415,6 +417,7 @@ class HeadlessBatchController extends ChangeNotifier {
 
     var consecutiveNoProgressRounds = 0;
     var consecutiveRateLimitHits = 0;
+    var variationOffset = 0;
     String? stopReason;
     var preserveCustomNotice = false;
 
@@ -581,13 +584,11 @@ class HeadlessBatchController extends ChangeNotifier {
         _inFlightSaveCounts.clear();
         final submittedPanes = <int>[];
         var roundRateLimited = false;
-        final roundBroadcastBody = AiStudioJsBridge.buildBroadcastFunctionBody(
-          prompt: trimmedPrompt,
-          referenceFiles: refPayloads,
-          selectors: settings.selectorConfig,
-          autoSubmit: true,
-          extraSubmitDelayMs: 0,
+        final perPanePrompts = resolveRoundPrompts?.call(
+          activeTargets,
+          variationOffset,
         );
+        String? sharedRoundBroadcastBody;
 
         await Future.wait(
           activeTargets.map((paneIndex) async {
@@ -639,8 +640,25 @@ class HeadlessBatchController extends ChangeNotifier {
                 _roundActivePanes.remove(paneIndex);
                 return;
               }
+              final panePrompt = perPanePrompts?[paneIndex] ?? trimmedPrompt;
+              final paneBroadcastBody = panePrompt == trimmedPrompt
+                  ? (sharedRoundBroadcastBody ??=
+                        AiStudioJsBridge.buildBroadcastFunctionBody(
+                          prompt: trimmedPrompt,
+                          referenceFiles: refPayloads,
+                          selectors: settings.selectorConfig,
+                          autoSubmit: true,
+                          extraSubmitDelayMs: 0,
+                        ))
+                  : AiStudioJsBridge.buildBroadcastFunctionBody(
+                      prompt: panePrompt,
+                      referenceFiles: refPayloads,
+                      selectors: settings.selectorConfig,
+                      autoSubmit: true,
+                      extraSubmitDelayMs: 0,
+                    );
               final asyncResult = await controller
-                  .callAsyncJavaScript(functionBody: roundBroadcastBody)
+                  .callAsyncJavaScript(functionBody: paneBroadcastBody)
                   .timeout(const Duration(seconds: 30));
               if (_isDisposed || currentRunSeq != _runSeq) {
                 _roundActivePanes.remove(paneIndex);
@@ -686,6 +704,9 @@ class HeadlessBatchController extends ChangeNotifier {
           break;
         }
 
+        if (submittedPanes.isNotEmpty) {
+          variationOffset += submittedPanes.length;
+        }
         if (submittedPanes.isEmpty) {
           if (_generatedCount > countBeforeRound) {
             consecutiveNoProgressRounds = 0;

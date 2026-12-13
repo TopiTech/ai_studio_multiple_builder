@@ -365,7 +365,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Future<void> Function() action, {
     required String errorPrefix,
   }) async {
-    final wasBusy = widget.controller.isAnyBatchOrBroadcastRunning;
+    final wasBusy =
+        widget.controller.isAnyBatchOrBroadcastRunning ||
+        widget.controller.hasActiveApiGeneration;
     final prevNotice = widget.controller.lastGlobalNotice;
     await runGuardedUiAction(context, action, errorPrefix: errorPrefix);
     if (!mounted) return;
@@ -843,6 +845,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           .toList(),
                       onChanged: (value) async {
                         if (value != null) {
+                          if (ctrl.isAnyBatchOrBroadcastRunning ||
+                              ctrl.hasActiveApiGeneration) {
+                            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  '生成・一斉送信中は User-Agent を変更できません。完了または停止後にお試しください。',
+                                ),
+                              ),
+                            );
+                            setState(() => _dropdownResetSeq++);
+                            return;
+                          }
                           final customUa = _customUaCtrl.text.trim();
                           if (value == UserAgentPreset.custom &&
                               customUa.isNotEmpty &&

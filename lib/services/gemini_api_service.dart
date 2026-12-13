@@ -706,31 +706,58 @@ class GeminiApiService {
     List<String> fileNames, {
     required String apiKey,
   }) async {
-    if (fileNames.isEmpty) return;
+    if (_isDisposed || fileNames.isEmpty) return;
     final trimmedKey = apiKey.trim();
     if (trimmedKey.isEmpty) return;
+    final validNames = [
+      for (final rawName in fileNames)
+        if (_validFileNamePattern.hasMatch(rawName.trim())) rawName.trim(),
+    ];
+    if (validNames.isEmpty) return;
+
     final acquired = _acquireClient();
     final useTransient = acquired.isTransient;
     final client = acquired.client;
-    try {
-      for (final rawName in fileNames) {
-        final name = rawName.trim();
-        if (!_validFileNamePattern.hasMatch(name)) continue;
-        try {
-          await client
-              .delete(
-                Uri.parse('$_filesBaseUrl/$name'),
-                headers: {'x-goog-api-key': trimmedKey},
-              )
-              .timeout(const Duration(seconds: 15));
-        } catch (_) {}
-      }
-    } finally {
+    final done = Completer<void>();
+
+    void closeClient() {
       if (useTransient) {
         try {
           client.close();
         } catch (_) {}
       }
+    }
+
+    void onAbort() {
+      closeClient();
+      if (!done.isCompleted) done.complete();
+    }
+
+    final timeoutTimer = Timer(const Duration(seconds: 15), onAbort);
+    _activeTimers.add(timeoutTimer);
+    _cancelWaiters.add(onAbort);
+    try {
+      unawaited(
+        Future.wait(
+          validNames.map((name) async {
+            if (_isDisposed) return;
+            try {
+              await client.delete(
+                Uri.parse('$_filesBaseUrl/$name'),
+                headers: {'x-goog-api-key': trimmedKey},
+              );
+            } catch (_) {}
+          }),
+        ).whenComplete(() {
+          if (!done.isCompleted) done.complete();
+        }),
+      );
+      await done.future;
+    } finally {
+      _activeTimers.remove(timeoutTimer);
+      timeoutTimer.cancel();
+      _cancelWaiters.remove(onAbort);
+      closeClient();
     }
   }
 

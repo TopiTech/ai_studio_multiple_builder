@@ -12,19 +12,24 @@ import 'package:flutter/painting.dart';
 /// preventing Windows file locks and async open-handle races.
 @immutable
 class SafeFileImage extends ImageProvider<SafeFileImage> {
-  const SafeFileImage(this.file, {this.scale = 1.0});
+  const SafeFileImage(this.file, {this.scale = 1.0, this.cacheSalt});
 
   static const int offThreadReadThresholdBytes = 256 * 1024;
 
   final File file;
   final double scale;
+  final int? cacheSalt;
 
   /// Returns a memory-bounded thumbnail provider preserving aspect ratio.
-  static ImageProvider<Object> thumbnail(File file, {int cacheWidth = 512}) {
+  static ImageProvider<Object> thumbnail(
+    File file, {
+    int cacheWidth = 512,
+    int? cacheSalt,
+  }) {
     return ResizeImage.resizeIfNeeded(
       cacheWidth,
       null,
-      SafeFileImage(file),
+      SafeFileImage(file, cacheSalt: cacheSalt),
     );
   }
 
@@ -89,11 +94,12 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
     }
     return other is SafeFileImage &&
         other.file.path == file.path &&
-        other.scale == scale;
+        other.scale == scale &&
+        other.cacheSalt == cacheSalt;
   }
 
   @override
-  int get hashCode => Object.hash(file.path, scale);
+  int get hashCode => Object.hash(file.path, scale, cacheSalt);
 
   @override
   String toString() =>

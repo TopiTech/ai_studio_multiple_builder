@@ -80,7 +80,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
 
   Future<void> _pasteClipboardImages() async {
     await runGuardedUiAction(context, () async {
-      await widget.controller.pasteReferenceImagesFromClipboard();
+      await widget.controller.pasteReferenceImagesFromClipboard(
+        silentOnError: true,
+      );
     }, errorPrefix: 'クリップボード貼り付けに失敗しました');
   }
 
@@ -164,7 +166,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       context,
       () => widget.controller.broadcastPromptAndImages(
         prompt: widget.promptController.text,
-        autoSubmitWebview: _autoSubmitWebview,
+        autoSubmitWebview: !widget.controller.isAdvancedMode || _autoSubmitWebview,
       ),
       errorPrefix: '送信に失敗しました',
     );

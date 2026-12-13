@@ -58,6 +58,12 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
     final controller = widget.controller;
     final paneIndex = widget.paneIndex;
     final baseModelPreset = controller.selectedImageModelPreset;
+    final isCustomBaseModel =
+        controller.mode == WorkspaceMode.api &&
+        controller.settings.activeModelPreset == null;
+    final baseModelLabel = isCustomBaseModel
+        ? 'カスタム: ${controller.settings.effectiveApiModelId}'
+        : baseModelPreset.shortLabel;
     final baseRes = controller.settings.imageResolution;
     final baseThink = controller.settings.thinkingLevel;
 
@@ -69,15 +75,17 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
         _selectedModel != null &&
         _selectedModel!.isNotEmpty &&
         GeminiImageModelPreset.findByModelId(_selectedModel!) == null;
+    final isEffectiveCustomModel =
+        hasCustomSelectedModel || (_selectedModel == null && isCustomBaseModel);
     final resolvedPreset = selectedPreset ?? baseModelPreset;
-    final availableResolutions = hasCustomSelectedModel
+    final availableResolutions = isEffectiveCustomModel
         ? ImageResolution.values
         : resolvedPreset.supportedResolutions;
-    final availableThinking = hasCustomSelectedModel
+    final availableThinking = isEffectiveCustomModel
         ? ThinkingLevel.values
         : resolvedPreset.supportedThinkingLevels;
     final thinkingLocked =
-        !hasCustomSelectedModel &&
+        !isEffectiveCustomModel &&
         (!resolvedPreset.supportsThinking || availableThinking.length <= 1);
     final safeRes =
         (_selectedRes != null && availableResolutions.contains(_selectedRes))
@@ -116,7 +124,7 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                 DropdownMenuItem<String?>(
                   value: null,
                   child: Text(
-                    '共通設定 (${baseModelPreset.shortLabel})',
+                    '共通設定 ($baseModelLabel)',
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -139,9 +147,10 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
               ],
               onChanged: (value) {
                 final isCustom =
-                    value != null &&
-                    value.isNotEmpty &&
-                    GeminiImageModelPreset.findByModelId(value) == null;
+                    (value == null && isCustomBaseModel) ||
+                    (value != null &&
+                        value.isNotEmpty &&
+                        GeminiImageModelPreset.findByModelId(value) == null);
                 final newPreset = isCustom
                     ? null
                     : (GeminiImageModelPreset.findByModelId(
@@ -195,7 +204,9 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                   DropdownMenuItem<ImageResolution?>(
                     value: null,
                     child: Text(
-                      '共通設定 (${resolvedPreset.normalizeResolution(baseRes).label})',
+                      isEffectiveCustomModel
+                          ? '共通設定 (モデル既定)'
+                          : '共通設定 (${resolvedPreset.normalizeResolution(baseRes).label})',
                     ),
                   ),
                   for (final res in availableResolutions)
@@ -223,7 +234,9 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                   DropdownMenuItem<ThinkingLevel?>(
                     value: null,
                     child: Text(
-                      '共通設定 (${resolvedPreset.normalizeThinkingLevel(baseThink).label})',
+                      isEffectiveCustomModel
+                          ? '共通設定 (モデル既定)'
+                          : '共通設定 (${resolvedPreset.normalizeThinkingLevel(baseThink).label})',
                     ),
                   ),
                   for (final level in availableThinking)

@@ -603,27 +603,37 @@ function aiStudioInstallImageObserver(config) {
           }
         }
         if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
-          const res = await window.flutter_inappwebview.callHandler('onImageCaptured', {
-            paneIndex: cfg.paneIndex,
-            base64: item.data.base64,
-            mimeType: item.data.mimeType,
-            width: item.data.width,
-            height: item.data.height,
-            source: sourceLabel,
-            remaining: remainingInBatch
-          });
-          if (res && res.ok === true) {
-            clearAutoRetry(item.img);
-            rememberCapturedKey(item.finalKey);
-            if (sourceLabel === 'auto') {
-              window.__aiStudioMultiCapturedSinceSubmit =
-                (window.__aiStudioMultiCapturedSinceSubmit || 0) + 1;
+          try {
+            const res = await window.flutter_inappwebview.callHandler('onImageCaptured', {
+              paneIndex: cfg.paneIndex,
+              base64: item.data.base64,
+              mimeType: item.data.mimeType,
+              width: item.data.width,
+              height: item.data.height,
+              source: sourceLabel,
+              remaining: remainingInBatch
+            });
+            if (res && res.ok === true) {
+              clearAutoRetry(item.img);
+              rememberCapturedKey(item.finalKey);
+              if (sourceLabel === 'auto') {
+                window.__aiStudioMultiCapturedSinceSubmit =
+                  (window.__aiStudioMultiCapturedSinceSubmit || 0) + 1;
+              }
+              sent++;
+            } else if (sourceLabel === 'auto') {
+              if (recordAutoRetry(item.img)) {
+                retryNeeded = true;
+              }
             }
-            sent++;
-          } else if (sourceLabel === 'auto') {
-            if (recordAutoRetry(item.img)) {
+          } catch (_) {
+            if (sourceLabel === 'auto' && recordAutoRetry(item.img)) {
               retryNeeded = true;
             }
+          }
+        } else if (sourceLabel === 'auto') {
+          if (recordAutoRetry(item.img)) {
+            retryNeeded = true;
           }
         }
       }

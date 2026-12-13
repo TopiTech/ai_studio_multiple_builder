@@ -39,6 +39,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   bool _isSelectionMode = false;
   final Set<String> _selectedSessionIds = {};
+  final Set<String> _deletingSessionIds = {};
   bool _isBulkExporting = false;
 
   @override
@@ -127,6 +128,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _confirmDelete(GenerationSession session) async {
+    if (_deletingSessionIds.contains(session.id)) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -146,7 +148,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ],
       ),
     );
-    if (ok == true && mounted) {
+    if (ok == true && mounted && !_deletingSessionIds.contains(session.id)) {
+      setState(() => _deletingSessionIds.add(session.id));
       try {
         await widget.controller.deleteSession(session.id);
         if (mounted) {
@@ -157,6 +160,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ScaffoldMessenger.maybeOf(
           context,
         )?.showSnackBar(SnackBar(content: Text('セッションの削除に失敗しました: $e')));
+      } finally {
+        if (mounted) {
+          setState(() => _deletingSessionIds.remove(session.id));
+        } else {
+          _deletingSessionIds.remove(session.id);
+        }
       }
     }
   }

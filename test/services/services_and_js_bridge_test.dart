@@ -12,13 +12,16 @@ import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:ai_studio_multiple_builder/utils/reference_image_compressor.dart';
 import 'package:ai_studio_multiple_builder/widgets/api_pane_grid.dart';
+import 'package:ai_studio_multiple_builder/widgets/safe_file_image.dart';
 import 'package:ai_studio_multiple_builder/widgets/synchronized_compare_view.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -2225,6 +2228,126 @@ void main() {
       );
       final leftoverFiles = exportDir.listSync().whereType<File>().toList();
       expect(leftoverFiles, isEmpty);
+    });
+
+    test('ISSUE-05: image_observer.js catches callHandler rejection and retries when bridge is missing', () {
+      final observer = AiStudioJsBridge.buildImageObserverScript(
+        paneIndex: 0,
+        selectors: SelectorConfig.defaults,
+      );
+      expect(observer, contains('} catch (_) {'));
+      expect(observer, contains("if (sourceLabel === 'auto' && recordAutoRetry(item.img))"));
+      expect(observer, contains("} else if (sourceLabel === 'auto') {"));
+    });
+
+    test('ISSUE-06: GeminiApiService._cleanupUploadedFiles runs deletes in parallel and aborts on dispose', () async {
+      final deleteStarted = Completer<void>();
+      final deleteBlocked = Completer<void>();
+      var deleteCalls = 0;
+      var clientClosed = false;
+
+      final service = GeminiApiService(
+        transientClientFactory: () => _ClosingMockClient(
+          onGet: (req) async {
+            if (req.method == 'POST' && req.url.queryParameters['upload_id'] == 'abc') {
+              return http.Response(
+                jsonEncode({
+                  'file': {
+                    'name': 'files/test_cleanup_1',
+                    'uri': 'https://generativelanguage.googleapis.com/v1beta/files/test_cleanup_1',
+                    'mimeType': 'image/png',
+                  },
+                }),
+                200,
+              );
+            }
+            if (req.method == 'POST' && req.url.path.contains('/upload/v1beta/files')) {
+              return http.Response(
+                '',
+                200,
+                headers: {
+                  'x-goog-upload-url':
+                      'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=abc',
+                },
+              );
+            }
+            if (req.method == 'POST' && req.url.path.contains(':generateContent')) {
+              return http.Response('{"error":{"message":"fail"}}', 400);
+            }
+            if (req.method == 'DELETE') {
+              deleteCalls++;
+              if (!deleteStarted.isCompleted) deleteStarted.complete();
+              await deleteBlocked.future;
+              return http.Response('', 200);
+            }
+            return http.Response('{}', 200);
+          },
+          onClose: () {
+            clientClosed = true;
+          },
+        ),
+        maxRetries: 0,
+      );
+
+      final bigBytes = Uint8List(GeminiApiService.maxSingleReferenceBytes + 1024);
+      final bigFile = File(p.join(tempDir.path, 'big_cleanup.png'));
+      await bigFile.writeAsBytes(bigBytes);
+
+      final genFuture = service.generateSingleImage(
+        paneIndex: 0,
+        apiKey: 'AIzaValidKey',
+        modelId: 'gemini-nano-banana-3',
+        prompt: 'cleanup test',
+        referenceImages: [
+          ReferenceImageItem(
+            filePath: bigFile.path,
+            fileName: 'big_cleanup.png',
+            mimeType: 'image/png',
+          ),
+        ],
+        aspectRatio: '1:1',
+        useFilesApiFallback: true,
+      );
+
+      await deleteStarted.future.timeout(const Duration(seconds: 5));
+      expect(deleteCalls, 1);
+
+      // Disposing the service must unblock cleanup immediately instead of hanging 15s.
+      final sw = Stopwatch()..start();
+      service.dispose();
+      await genFuture.timeout(const Duration(seconds: 3));
+      sw.stop();
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+      expect(clientClosed, isTrue);
+      if (!deleteBlocked.isCompleted) deleteBlocked.complete();
+    });
+
+    test('ISSUE-07: ReferenceImageCompressor resizes high-res synthetic PNG even under 32KB', () async {
+      final flat = img.Image(width: 2400, height: 1200);
+      img.fill(flat, color: img.ColorRgb8(120, 180, 240));
+      final pngBytes = Uint8List.fromList(img.encodePng(flat, level: 9));
+      expect(pngBytes.length, lessThan(32 * 1024));
+
+      final result = await ReferenceImageCompressor.maybeCompress(
+        bytes: pngBytes,
+        mimeType: 'image/png',
+        maxDimension: 1024,
+      );
+      expect(result.wasModified, isTrue);
+      final decoded = img.decodeImage(result.bytes);
+      expect(decoded, isNotNull);
+      expect(decoded!.width, 1024);
+      expect(decoded.height, 512);
+    });
+
+    test('ISSUE-08: SafeFileImage equality distinguishes cacheSalt for overwritten files', () {
+      final f = File(p.join(tempDir.path, 'same.png'));
+      final a = SafeFileImage(f, cacheSalt: 100);
+      final b = SafeFileImage(f, cacheSalt: 200);
+      final c = SafeFileImage(f, cacheSalt: 100);
+      expect(a, equals(c));
+      expect(a.hashCode, equals(c.hashCode));
+      expect(a, isNot(equals(b)));
     });
   });
 }

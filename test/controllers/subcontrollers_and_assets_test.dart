@@ -8,6 +8,7 @@ import 'package:ai_studio_multiple_builder/services/gemini_api_service.dart';
 import 'package:ai_studio_multiple_builder/services/library_repository.dart';
 import 'package:ai_studio_multiple_builder/services/settings_service.dart';
 import 'package:ai_studio_multiple_builder/services/webview_profile_manager.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -304,7 +305,134 @@ void main() {
       gatedRepo.deleteGate!.complete();
       await deleteFuture;
     });
+
+    test('LibraryController.deleteSession keeps session intact when DB delete fails before removal', () async {
+      final dbFailRepo = _DbFailDeleteRepo(
+        databasePathOverride: p.join(tempDir.path, 'dbfail.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'dbfail_imgs')),
+      );
+      addTearDown(dbFailRepo.close);
+      final library = LibraryController(repository: dbFailRepo);
+      addTearDown(library.dispose);
+
+      final s1 = await library.createSession(
+        prompt: 'keep me',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+      );
+      await library.persistImageBytes(
+        sessionId: s1.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+      await library.refreshLibrary();
+      expect(library.sessions.map((s) => s.id), [s1.id]);
+
+      await expectLater(
+        library.deleteSession(s1.id),
+        throwsA(isA<StateError>()),
+      );
+      // Session was NOT deleted in DB, so it must remain visible and un-blacklisted.
+      expect(library.isSessionDeleted(s1.id), isFalse);
+      expect(library.sessions.map((s) => s.id), [s1.id]);
+      expect(library.findSessionById(s1.id), isNotNull);
+    });
+
+    test('LibraryRepository SAF export streams from file path and rolls back on mid-batch error', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel(
+        'com.topitech.ai_studio_multiple_builder/saf_export',
+      );
+      final writtenFiles = <String>[];
+      final deletedUris = <String>[];
+      var writeCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+            if (call.method == 'writeFileToTree') {
+              writeCalls++;
+              final args = Map<Object?, Object?>.from(call.arguments as Map);
+              final fileName = args['fileName'] as String;
+              final srcPath = args['sourceFilePath'] as String;
+              expect(File(srcPath).existsSync(), isTrue);
+              if (writeCalls == 2) {
+                throw PlatformException(code: 'DISK_FULL', message: 'No space');
+              }
+              writtenFiles.add(fileName);
+              return 'content://tree/doc/$writeCalls';
+            }
+            if (call.method == 'deleteDocument') {
+              final args = Map<Object?, Object?>.from(call.arguments as Map);
+              deletedUris.add(args['documentUri'] as String);
+              return true;
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final safRepo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'saf_rollback.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'saf_rollback_imgs')),
+      );
+      addTearDown(safRepo.close);
+
+      final s = await safRepo.createSession(
+        prompt: 'saf rollback',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+        aspectRatio: '1:1',
+      );
+      await safRepo.saveImageBytes(
+        sessionId: s.id,
+        paneIndex: 0,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+      await safRepo.saveImageBytes(
+        sessionId: s.id,
+        paneIndex: 1,
+        bytes: valid1x1Png,
+        mimeType: 'image/png',
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-3',
+      );
+      final loaded = (await safRepo.getSessionById(s.id))!;
+
+      await expectLater(
+        safRepo.exportSessionImagesToSaf(
+          session: loaded,
+          treeUri: Uri.parse('content://com.android.externalstorage.documents/tree/primary%3ADownload'),
+          pickedOnly: false,
+        ),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(writtenFiles.length, 1);
+      expect(deletedUris, ['content://tree/doc/1']);
+    });
   });
+}
+
+class _DbFailDeleteRepo extends LibraryRepository {
+  _DbFailDeleteRepo({
+    required super.databasePathOverride,
+    required super.storageDirOverride,
+  });
+
+  @override
+  Future<void> deleteSession(String sessionId) async {
+    throw StateError('Simulated DB lock before delete');
+  }
 }
 
 class _MidDeletionRepo extends Unit2AuditRepository {

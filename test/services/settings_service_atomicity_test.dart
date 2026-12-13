@@ -8,14 +8,22 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 /// but reports the first write of a key as failed so a transient storage error can
 /// be reproduced deterministically.
 class _FlakyWritePrefsStore extends SharedPreferencesStorePlatform {
-  _FlakyWritePrefsStore(this._delegate, {this.failKeys = const <String>{}});
+  _FlakyWritePrefsStore(
+    this._delegate, {
+    this.failKeys = const <String>{},
+    this.throwKeys = const <String>{},
+  });
 
   final SharedPreferencesStorePlatform _delegate;
   final Set<String> failKeys;
+  final Set<String> throwKeys;
   final Set<String> _failedOnce = <String>{};
 
   @override
   Future<bool> setValue(String valueType, String key, Object value) async {
+    if (throwKeys.contains(key) && _failedOnce.add(key)) {
+      throw StateError('Simulated prefs exception on $key');
+    }
     if (failKeys.contains(key) && _failedOnce.add(key)) {
       return false;
     }
@@ -179,5 +187,45 @@ void main() {
     final onDisk = await SharedPreferences.getInstance();
     expect(onDisk.getString('gemini_api_key'), 'AIzaLegacyKey');
     expect(onDisk.getString('default_mode'), 'webview');
+  });
+
+  test('thrown prefs write exception rolls back earlier writes and keeps previous API key', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'default_mode': 'webview',
+      'advanced_mode': false,
+    });
+    _installStore(
+      _FlakyWritePrefsStore(
+        SharedPreferencesStorePlatform.instance,
+        throwKeys: const <String>{'flutter.advanced_mode'},
+      ),
+    );
+
+    final secure = InMemorySecureStorage(<String, String>{
+      'gemini_api_key': 'AIzaOldKey',
+    });
+    final service = SettingsService(secureStorage: secure);
+
+    await expectLater(
+      service.save(
+        const AppSettings(
+          defaultMode: WorkspaceMode.api,
+          advancedMode: true,
+          geminiApiKey: 'AIzaNewKey',
+        ),
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(secure.values['gemini_api_key'], 'AIzaOldKey');
+
+    final inMemory = await SharedPreferences.getInstance();
+    expect(inMemory.getString('default_mode'), 'webview');
+    expect(inMemory.getBool('advanced_mode'), false);
+
+    SharedPreferences.resetStatic();
+    final onDisk = await SharedPreferences.getInstance();
+    expect(onDisk.getString('default_mode'), 'webview');
+    expect(onDisk.getBool('advanced_mode'), false);
   });
 }

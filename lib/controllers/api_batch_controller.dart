@@ -88,6 +88,7 @@ class ApiBatchController extends ChangeNotifier {
     required List<int> Function() selectedTargets,
     required String? Function() validateBeforeStart,
     required double Function(List<int> roundTargets) estimateRoundCostUsd,
+    bool Function(List<int> roundTargets)? hasUnknownModelCost,
     required Future<({int successCount, double estimatedCostUsd, bool cancelled})>
     Function(List<int> roundTargets)
     runRound,
@@ -179,6 +180,11 @@ class ApiBatchController extends ChangeNotifier {
 
         final budget = _maxCostUsd;
         if (budget != null) {
+          if (hasUnknownModelCost?.call(roundTargets) ?? false) {
+            stopReason =
+                'カスタムモデルは概算単価が不明なためコスト上限ガードを適用できません（上限なしを選択するかプリセットモデルを使用してください）。';
+            break;
+          }
           final nextRoundCost = estimateRoundCostUsd(roundTargets);
           final remainingBudget = budget - _spentUsd;
           if (nextRoundCost > remainingBudget + 1e-9) {

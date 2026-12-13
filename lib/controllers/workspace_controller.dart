@@ -140,6 +140,7 @@ class WorkspaceController extends ChangeNotifier {
   final Set<String> _managedTempRefPaths = {};
   final Map<String, int> _inUseTempRefCounts = {};
   final Set<String> _activeApiSessionIds = {};
+  bool _isPastingClipboard = false;
 
   ImagePlatformActions get imagePlatformActions => _imagePlatformActions;
 
@@ -535,7 +536,7 @@ class WorkspaceController extends ChangeNotifier {
     try {
       _settings = await _settingsService.load();
     } catch (e) {
-      _settings = const AppSettings();
+      _settings = AppSettings.forCurrentPlatform();
       _lastGlobalNotice = '設定の読み込みに失敗したため初期設定を使用します: $e';
     }
     if (_isDisposed) return;
@@ -1260,10 +1261,11 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   Future<({int addedCount, bool clipboardHadImage, String? notice})>
-  pasteReferenceImagesFromClipboard() async {
-    if (_isDisposed) {
+  pasteReferenceImagesFromClipboard({bool silentOnError = false}) async {
+    if (_isDisposed || _isPastingClipboard) {
       return (addedCount: 0, clipboardHadImage: false, notice: null);
     }
+    _isPastingClipboard = true;
     try {
       final filePaths = await _imagePlatformActions.readClipboardFilePaths();
       if (_isDisposed) {
@@ -1344,9 +1346,14 @@ class WorkspaceController extends ChangeNotifier {
       _setGlobalNotice(notice);
       return (addedCount: added, clipboardHadImage: true, notice: notice);
     } catch (e) {
+      if (silentOnError) {
+        return (addedCount: 0, clipboardHadImage: false, notice: null);
+      }
       final notice = 'クリップボード画像の貼り付けに失敗しました: $e';
       _setGlobalNotice(notice);
       return (addedCount: 0, clipboardHadImage: false, notice: notice);
+    } finally {
+      _isPastingClipboard = false;
     }
   }
 
@@ -1636,6 +1643,13 @@ class WorkspaceController extends ChangeNotifier {
         setGlobalNotice: _setGlobalNotice,
         refreshLibrary: _library.refreshLibrary,
         webAdapter: _webView.createHeadlessBatchAdapter(),
+        resolveRoundPrompts: (roundTargets, variationOffset) =>
+            PromptVariationUtils.assignPromptsToPanes(
+              template: prompt.trim(),
+              targets: roundTargets,
+              enabled: _promptVariationMode,
+              startOffset: variationOffset,
+            ),
         onBatchStarted: (startedPrompt) {
           if (startedPrompt.isNotEmpty) {
             safeUnawaited(_recordPromptHistorySafe(startedPrompt));
@@ -2096,6 +2110,7 @@ class WorkspaceController extends ChangeNotifier {
     }
     final trimmedPrompt = prompt.trim();
     var recordedPromptHistory = false;
+    var variationOffset = 0;
     var batchRefsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
     final refHolds = _acquireTempRefHolds(
       batchRefsSnapshot.map((e) => e.filePath),
@@ -2152,12 +2167,16 @@ class WorkspaceController extends ChangeNotifier {
         },
         estimateRoundCostUsd: (roundTargets) =>
             _settings.estimateBatchCost(roundTargets).totalUsd,
+        hasUnknownModelCost: (roundTargets) =>
+            _settings.estimateBatchCost(roundTargets).hasUnknownCustomModel,
         runRound: (roundTargets) async {
           final expanded = PromptVariationUtils.assignPromptsToPanes(
             template: trimmedPrompt,
             targets: roundTargets,
             enabled: _promptVariationMode,
+            startOffset: variationOffset,
           );
+          variationOffset += roundTargets.length;
           final perPanePrompts = PromptVariationUtils.hasDistinctPanePrompts(
             expanded,
           )

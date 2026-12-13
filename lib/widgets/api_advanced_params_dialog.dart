@@ -50,6 +50,15 @@ class _ApiAdvancedParamsDialogState extends State<_ApiAdvancedParamsDialog> {
     required double? temperature,
   }) async {
     if (_isSaving) return;
+    if (widget.controller.isAnyBatchOrBroadcastRunning ||
+        widget.controller.hasActiveApiGeneration) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('生成・一斉送信中は詳細パラメータを変更できません。完了または停止後にお試しください。'),
+        ),
+      );
+      return;
+    }
     setState(() => _isSaving = true);
     try {
       await widget.controller.mutateSettings(

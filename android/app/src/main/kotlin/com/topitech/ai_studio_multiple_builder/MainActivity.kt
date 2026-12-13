@@ -5,6 +5,8 @@ import android.provider.DocumentsContract
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -30,7 +32,39 @@ class MainActivity : FlutterActivity() {
             SAF_EXPORT_CHANNEL,
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
-                if (call.method != "writeDocumentToTree") {
+                if (call.method == "deleteDocument") {
+                    val docUriRaw = call.argument<String>("documentUri")
+                    val parsedDocUri = docUriRaw?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                    if (docUriRaw.isNullOrBlank() ||
+                        parsedDocUri == null ||
+                        parsedDocUri.scheme != "content"
+                    ) {
+                        result.error("INVALID_ARGS", "Invalid documentUri", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        ioExecutor.execute {
+                            val deleted = runCatching {
+                                DocumentsContract.deleteDocument(contentResolver, parsedDocUri)
+                            }.getOrDefault(false)
+                            runOnUiThread {
+                                if (isEngineAttached.get() && !isDestroyed) {
+                                    result.success(deleted)
+                                }
+                            }
+                        }
+                    } catch (e: RejectedExecutionException) {
+                        result.error(
+                            "SAF_EXECUTOR_SHUTDOWN",
+                            e.message ?: "Executor is shut down",
+                            null,
+                        )
+                    }
+                    return@setMethodCallHandler
+                }
+
+                val isStreamFromFile = call.method == "writeFileToTree"
+                if (call.method != "writeDocumentToTree" && !isStreamFromFile) {
                     result.notImplemented()
                     return@setMethodCallHandler
                 }
@@ -39,9 +73,19 @@ class MainActivity : FlutterActivity() {
                 val safeFileName = call.argument<String>("fileName")?.trim()
                 val mimeType = call.argument<String>("mimeType")?.trim()?.ifEmpty { null }
                     ?: "application/octet-stream"
-                val bytes = call.argument<ByteArray>("bytes")
+                val bytes = if (isStreamFromFile) null else call.argument<ByteArray>("bytes")
+                val sourceFilePath = if (isStreamFromFile) {
+                    call.argument<String>("sourceFilePath")?.trim()
+                } else {
+                    null
+                }
                 val parsedTreeUri = treeUriRaw?.let { runCatching { Uri.parse(it) }.getOrNull() }
 
+                val invalidPayload = if (isStreamFromFile) {
+                    sourceFilePath.isNullOrEmpty()
+                } else {
+                    bytes == null || bytes.isEmpty()
+                }
                 if (treeUriRaw.isNullOrBlank() ||
                     parsedTreeUri == null ||
                     parsedTreeUri.scheme != "content" ||
@@ -51,10 +95,9 @@ class MainActivity : FlutterActivity() {
                     safeFileName.contains('/') ||
                     safeFileName.contains('\\') ||
                     safeFileName.any { it.code < 0x20 || it.code == 0x7F } ||
-                    bytes == null ||
-                    bytes.isEmpty()
+                    invalidPayload
                 ) {
-                    result.error("INVALID_ARGS", "Invalid treeUri, fileName, or bytes", null)
+                    result.error("INVALID_ARGS", "Invalid treeUri, fileName, or payload", null)
                     return@setMethodCallHandler
                 }
 
@@ -62,6 +105,15 @@ class MainActivity : FlutterActivity() {
                     ioExecutor.execute {
                         var createdUri: Uri? = null
                         try {
+                            val sourceFile = if (isStreamFromFile) {
+                                File(sourceFilePath!!).also { f ->
+                                    if (!f.exists() || !f.isFile || f.length() <= 0L) {
+                                        throw IOException("Source file is missing or empty: ${f.name}")
+                                    }
+                                }
+                            } else {
+                                null
+                            }
                             val treeDocId = DocumentsContract.getTreeDocumentId(parsedTreeUri)
                             val parentUri = DocumentsContract.buildDocumentUriUsingTree(
                                 parsedTreeUri,
@@ -84,7 +136,13 @@ class MainActivity : FlutterActivity() {
                             } ?: throw IOException("Failed to open SAF output stream: $targetUri")
 
                             outputStream.use { output ->
-                                output.write(bytes)
+                                if (sourceFile != null) {
+                                    FileInputStream(sourceFile).use { input ->
+                                        input.copyTo(output, bufferSize = 64 * 1024)
+                                    }
+                                } else {
+                                    output.write(bytes!!)
+                                }
                                 output.flush()
                             }
 

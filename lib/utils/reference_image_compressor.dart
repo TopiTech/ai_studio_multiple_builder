@@ -20,7 +20,6 @@ class ReferenceImageCompressor {
 
   static const int defaultMaxDimension = 2048;
   static const int defaultJpegQuality = 88;
-  static const int _isolateThresholdBytes = 256 * 1024;
   static const int _recompressThresholdBytes = 1024 * 1024;
 
   static Future<CompressedReferencePayload> maybeCompress({
@@ -36,23 +35,21 @@ class ReferenceImageCompressor {
         wasModified: false,
       );
     }
-    if (bytes.length < 32 * 1024) {
-      return CompressedReferencePayload(
-        bytes: bytes,
-        mimeType: mimeType,
-        wasModified: false,
-      );
-    }
     final args = _CompressArgs(
       bytes: bytes,
       mimeType: mimeType,
       maxDimension: maxDimension,
       jpegQuality: jpegQuality,
     );
-    if (bytes.length >= _isolateThresholdBytes) {
-      return compute(_compressInIsolate, args);
+    final result = await compute(_compressInIsolate, args);
+    if (result != null) {
+      return result;
     }
-    return _compressInIsolate(args);
+    return CompressedReferencePayload(
+      bytes: bytes,
+      mimeType: mimeType,
+      wasModified: false,
+    );
   }
 
   static bool _hasEffectiveTransparency(img.Image image) {
@@ -66,15 +63,11 @@ class ReferenceImageCompressor {
     return false;
   }
 
-  static CompressedReferencePayload _compressInIsolate(_CompressArgs args) {
+  static CompressedReferencePayload? _compressInIsolate(_CompressArgs args) {
     try {
       final decoded = img.decodeImage(args.bytes);
       if (decoded == null) {
-        return CompressedReferencePayload(
-          bytes: args.bytes,
-          mimeType: args.mimeType,
-          wasModified: false,
-        );
+        return null;
       }
 
       var current = img.bakeOrientation(decoded);
@@ -85,11 +78,7 @@ class ReferenceImageCompressor {
       final needsSizeReduction = args.bytes.length > _recompressThresholdBytes;
 
       if (!needsResize && !needsSizeReduction) {
-        return CompressedReferencePayload(
-          bytes: args.bytes,
-          mimeType: args.mimeType,
-          wasModified: false,
-        );
+        return null;
       }
 
       if (needsResize) {
@@ -147,17 +136,9 @@ class ReferenceImageCompressor {
         }
       }
 
-      return CompressedReferencePayload(
-        bytes: args.bytes,
-        mimeType: args.mimeType,
-        wasModified: false,
-      );
+      return null;
     } catch (_) {
-      return CompressedReferencePayload(
-        bytes: args.bytes,
-        mimeType: args.mimeType,
-        wasModified: false,
-      );
+      return null;
     }
   }
 }
