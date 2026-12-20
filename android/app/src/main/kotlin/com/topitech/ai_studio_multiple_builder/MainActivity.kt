@@ -30,6 +30,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val deleteExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val isEngineAttached = AtomicBoolean(false)
     private var safExportChannel: MethodChannel? = null
 
@@ -56,7 +57,7 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     try {
-                        ioExecutor.execute {
+                        deleteExecutor.execute {
                             if (!isEngineAttached.get() || isDestroyed) {
                                 return@execute
                             }
@@ -197,9 +198,15 @@ class MainActivity : FlutterActivity() {
                             }
                         } catch (e: Exception) {
                             createdUri?.let { orphanUri ->
+                                val wasInterrupted = Thread.interrupted()
                                 try {
                                     DocumentsContract.deleteDocument(contentResolver, orphanUri)
-                                } catch (_: Exception) {}
+                                } catch (_: Exception) {
+                                } finally {
+                                    if (wasInterrupted) {
+                                        Thread.currentThread().interrupt()
+                                    }
+                                }
                             }
                             runOnUiThread {
                                 if (isEngineAttached.get() && !isDestroyed) {
@@ -273,6 +280,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         isEngineAttached.set(false)
         ioExecutor.shutdownNow()
+        deleteExecutor.shutdownNow()
         super.onDestroy()
     }
 }

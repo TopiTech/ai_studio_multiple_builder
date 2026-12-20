@@ -28,7 +28,11 @@ Future<void> _disposeStartupResources({
   WebViewProfileManager? profileManager,
   LibraryRepository? libraryRepository,
 }) async {
-  controller?.dispose();
+  try {
+    controller?.dispose();
+  } catch (error) {
+    debugPrint('Controller dispose failed (${error.runtimeType})');
+  }
   await Future.wait([
     if (profileManager != null)
       () async {
@@ -190,7 +194,8 @@ class AiStudioMultipleBuilderApp extends StatefulWidget {
 class _AiStudioMultipleBuilderAppState
     extends State<AiStudioMultipleBuilderApp> {
   late final AppLifecycleListener _lifecycleListener;
-  bool _resourcesDisposed = false;
+  bool _onDisposeRan = false;
+  bool _controllerDisposed = false;
 
   @override
   void initState() {
@@ -200,22 +205,38 @@ class _AiStudioMultipleBuilderAppState
     );
   }
 
-  Future<void> _disposeResources() async {
-    if (_resourcesDisposed) return;
-    _resourcesDisposed = true;
-    widget.controller.dispose();
-    await widget.onDispose?.call();
+  Future<void> _runOnDisposeOnce() async {
+    if (_onDisposeRan) return;
+    _onDisposeRan = true;
+    try {
+      await widget.onDispose?.call();
+    } catch (error) {
+      debugPrint('App onDispose failed (${error.runtimeType})');
+    }
+  }
+
+  void _disposeControllerOnce() {
+    if (_controllerDisposed) return;
+    _controllerDisposed = true;
+    try {
+      widget.controller.dispose();
+    } catch (error) {
+      debugPrint('Controller dispose failed (${error.runtimeType})');
+    }
   }
 
   Future<AppExitResponse> _handleExitRequested() async {
-    await _disposeResources();
+    // Wait for async resource cleanup before allowing exit without disposing
+    // the ChangeNotifier while HomeScreen is still mounted.
+    await _runOnDisposeOnce();
     return AppExitResponse.exit;
   }
 
   @override
   void dispose() {
     _lifecycleListener.dispose();
-    safeUnawaited(_disposeResources());
+    _disposeControllerOnce();
+    safeUnawaited(_runOnDisposeOnce());
     super.dispose();
   }
 

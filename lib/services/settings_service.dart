@@ -625,10 +625,7 @@ class SettingsService {
         }
       }
       if (prefs.containsKey(_kGeminiApiKey)) {
-        final removed = await prefs.remove(_kGeminiApiKey);
-        if (!removed) {
-          throw StateError('旧平文 API キーの削除に失敗しました。');
-        }
+        // Legacy plaintext key removal happens only after secure storage commit.
       }
     } catch (error) {
       await _restorePrefsSnapshot(
@@ -640,15 +637,22 @@ class SettingsService {
     }
 
     // 機密値はここで初めて確定する。
+    var secureStorageMutated = false;
     try {
       if (trimmedApiKey.isEmpty) {
-        if ((clearApiKey || !_lastSecureReadFailed) && previousApiKey.known) {
+        if (clearApiKey || (!_lastSecureReadFailed && previousApiKey.known)) {
           await _secureStorage.delete(key: _kGeminiApiKey);
           _lastSecureReadFailed = false;
+          secureStorageMutated = true;
+        } else if (!_lastSecureReadFailed && !previousApiKey.known) {
+          throw StateError(
+            'セキュアストレージの状態を確認できないため API キーを変更できませんでした。',
+          );
         }
       } else {
         await _secureStorage.write(key: _kGeminiApiKey, value: trimmedApiKey);
         _lastSecureReadFailed = false;
+        secureStorageMutated = true;
       }
     } catch (error) {
       final causeLabel = error.runtimeType.toString();
@@ -685,6 +689,22 @@ class SettingsService {
         Error.throwWithStackTrace(apiKeyRollbackError, apiKeyRollbackStack!);
       }
       rethrow;
+    }
+
+    if (secureStorageMutated && prefs.containsKey(_kGeminiApiKey)) {
+      try {
+        final removed = await prefs.remove(_kGeminiApiKey);
+        if (!removed) {
+          debugPrint(
+            'SettingsService: failed to remove residual legacy API key',
+          );
+        }
+      } catch (e) {
+        debugPrint(
+          'SettingsService: residual legacy API key removal error '
+          '(${e.runtimeType})',
+        );
+      }
     }
   }
 }

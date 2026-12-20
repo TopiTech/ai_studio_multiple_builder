@@ -107,7 +107,7 @@ class GenerationSettingsBar extends StatelessWidget {
                 icon: Icons.psychology_outlined,
                 label: preset.supportedThinkingLevels.isEmpty
                     ? '思考 非対応'
-                    : '思考 固定 (HIGH)',
+                    : '思考 固定 (${preset.supportedThinkingLevels.first.label})',
               ),
           ],
           _SettingMenuButton<String>(
@@ -171,9 +171,11 @@ class GenerationSettingsBar extends StatelessWidget {
                   ? FilledButton.tonalIcon(
                       key: const ValueKey('api_advanced_params_button'),
                       onPressed: enabled
-                          ? () => showApiAdvancedParamsDialog(
-                              context,
-                              controller: controller,
+                          ? () => safeUnawaited(
+                              showApiAdvancedParamsDialog(
+                                context,
+                                controller: controller,
+                              ),
                             )
                           : null,
                       icon: const Icon(Icons.tune, size: 15),
@@ -190,9 +192,11 @@ class GenerationSettingsBar extends StatelessWidget {
                   : OutlinedButton.icon(
                       key: const ValueKey('api_advanced_params_button'),
                       onPressed: enabled
-                          ? () => showApiAdvancedParamsDialog(
-                              context,
-                              controller: controller,
+                          ? () => safeUnawaited(
+                              showApiAdvancedParamsDialog(
+                                context,
+                                controller: controller,
+                              ),
                             )
                           : null,
                       icon: const Icon(Icons.tune, size: 15),
@@ -331,7 +335,9 @@ class _SettingMenuButton<T> extends StatelessWidget {
               Icon(
                 Icons.arrow_drop_down,
                 size: 16,
-                color: theme.colorScheme.onSurfaceVariant,
+                color: enabled
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.outline,
               ),
             ],
           ),

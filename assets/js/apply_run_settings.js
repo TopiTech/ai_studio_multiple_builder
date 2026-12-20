@@ -7,7 +7,7 @@ async function aiStudioApplyRunSettings(payload) {
   const totalBudgetMs = Number(safePayload.totalTimeoutMs) > 0
     ? Number(safePayload.totalTimeoutMs)
     : (readyTimeoutMs + 8500);
-  const callDeadline = Date.now() + totalBudgetMs;
+  let callDeadline = Date.now() + totalBudgetMs;
   const isExpired = () => Date.now() >= callDeadline;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const boundedSleep = (ms) => {
@@ -234,6 +234,15 @@ async function aiStudioApplyRunSettings(payload) {
         ? new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:$|[^a-z0-9:])', 'i')
         : new RegExp('(?:^|[\\s()\\[\\]/:：,、。・_-])' + escaped + '(?:$|[\\s()\\[\\]/:：,、。・_-])', 'i');
       if (boundaryRe.test(t)) return 500 + priority;
+      if (!isAsciiWord) {
+        const fullWidthBoundaryRe = new RegExp(
+          '(?:^|[\\s()（）「」【】『』\\[\\]/:：,、。・_-])' +
+            escaped +
+            '(?:$|[\\s()（）「」【】『』\\[\\]/:：,、。・_-])',
+          'i',
+        );
+        if (fullWidthBoundaryRe.test(t)) return 500 + priority;
+      }
       if (!isAsciiWord && a.length >= 2 && t.includes(a)) return 100 + priority;
     }
     return 0;
@@ -407,8 +416,11 @@ async function aiStudioApplyRunSettings(payload) {
     return null;
   }
 
-  async function dismissOverlay() {
+  async function dismissOverlay({ force = false } = {}) {
     try {
+      if (!force && collectOverlayOptions().length === 0 && !hasVisibleBackdrop()) {
+        return;
+      }
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
       await sleep(60);
       const backdrop = hasVisibleBackdrop();
@@ -615,16 +627,17 @@ async function aiStudioApplyRunSettings(payload) {
         await dismissOverlay();
       }
       if (resolvedCtrl.isConnected) {
+        const verifyThreshold = Math.min(500, bestScore);
         let afterText = readComboValueText(resolvedCtrl);
-        if (matchScore(afterText, aliases) < 500) {
+        if (matchScore(afterText, aliases) < verifyThreshold) {
           const verifyDeadline = Math.min(callDeadline, Date.now() + 300);
           while (Date.now() < verifyDeadline && !isExpired()) {
             await boundedSleep(60);
             afterText = readComboValueText(resolvedCtrl);
-            if (matchScore(afterText, aliases) >= 500) break;
+            if (matchScore(afterText, aliases) >= verifyThreshold) break;
           }
         }
-        if (matchScore(afterText, aliases) < 500) {
+        if (matchScore(afterText, aliases) < verifyThreshold) {
           return {
             status: 'apply_unverified',
             selected: selectedText,
@@ -639,6 +652,8 @@ async function aiStudioApplyRunSettings(payload) {
   }
 
   const runOnce = async () => {
+    // Anchor execution deadline once queued ahead calls finish.
+    callDeadline = Date.now() + totalBudgetMs;
     const report = {
       panelFound: false,
       openedByScript: false,
@@ -716,8 +731,11 @@ async function aiStudioApplyRunSettings(payload) {
           const aliases = buildAliases(task.kind, task.value);
           report.results[task.key] = await applyToControl(ctrl, aliases);
         }
+      } catch (e) {
+        report.error = String(e);
+        throw e;
       } finally {
-        await dismissOverlay();
+        await dismissOverlay({ force: Boolean(report.error) });
         if (panelState) {
           await restorePanelClosed(panelState.openedByScript);
         }

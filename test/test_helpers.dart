@@ -104,6 +104,7 @@ class FakePlatformInAppWebViewController
   FakePlatformInAppWebViewController({
     this.onCallAsyncJavaScript,
     this.onCallAsyncJavaScriptWithArgs,
+    this.onEvaluateJavascript,
     this.url,
     this.getUrlOverride,
   }) : assert(
@@ -117,8 +118,20 @@ class FakePlatformInAppWebViewController
   final Future<CallAsyncJavaScriptResult?> Function(String functionBody)?
   onCallAsyncJavaScript;
   final AsyncJavaScriptCallHandler? onCallAsyncJavaScriptWithArgs;
+  final Future<dynamic> Function(String source)? onEvaluateJavascript;
   final WebUri? url;
   final Future<WebUri?> Function()? getUrlOverride;
+
+  @override
+  Future<dynamic> evaluateJavascript({
+    required String source,
+    ContentWorld? contentWorld,
+  }) async {
+    if (onEvaluateJavascript != null) {
+      return onEvaluateJavascript!(source);
+    }
+    return null;
+  }
 
   @override
   Future<WebUri?> getUrl() async => getUrlOverride != null

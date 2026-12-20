@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -41,6 +42,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       debugLabel: 'master_prompt_input',
       onKeyEvent: _handlePromptKeyEvent,
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant MasterPromptBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _isPickingImages = false;
+      _isDraggingFiles = false;
+    }
   }
 
   @override
@@ -90,12 +100,26 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
   Future<void> _pasteClipboardImages() async {
     await runGuardedUiAction(context, () async {
       await widget.controller.pasteReferenceImagesFromClipboard(
-        silentOnError: true,
+        silentOnError: false,
       );
     }, errorPrefix: 'クリップボード貼り付けに失敗しました');
   }
 
   void _handleAttachPaths(Iterable<String> rawPaths, {String? sourceLabel}) {
+    if (widget.controller.isAnyBatchOrBroadcastRunning) {
+      final res = widget.controller.attachReferencePaths(rawPaths);
+      if (!mounted) return;
+      if (res.addedCount == 0) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              widget.controller.lastGlobalNotice ?? '生成・一斉送信中は参照画像を追加できません。',
+            ),
+          ),
+        );
+      }
+      return;
+    }
     final res = widget.controller.attachReferencePaths(rawPaths);
     if (!mounted) return;
     if (res.addedCount == 0 &&
@@ -145,6 +169,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
 
   Future<void> _pickReferenceImages() async {
     if (_isPickingImages) return;
+    final targetController = widget.controller;
     setState(() => _isPickingImages = true);
     try {
       final files = await FilePicker.pickFiles(type: FileType.image);
@@ -154,7 +179,13 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
           .whereType<String>()
           .where((path) => path.isNotEmpty)
           .toList();
-      if (!mounted) return;
+      if (!mounted || !identical(widget.controller, targetController)) return;
+      if (targetController.isAnyBatchOrBroadcastRunning) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('生成・一斉送信中は参照画像を追加できません。')),
+        );
+        return;
+      }
       if (paths.isEmpty) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           const SnackBar(content: Text('選択した画像のファイルパスを取得できませんでした。')),
@@ -163,12 +194,14 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       }
       _handleAttachPaths(paths);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.controller, targetController)) return;
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text('参照画像の選択に失敗しました: $e')));
     } finally {
       if (mounted) {
-        setState(() => _isPickingImages = false);
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isPickingImages = false);
+        }
       } else {
         _isPickingImages = false;
       }
@@ -235,7 +268,10 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       0.0,
       mediaSize.height,
     );
-    final stackedMaxHeight = (availableHeight * 0.35).clamp(72.0, 280.0);
+    final double scaledStacked = availableHeight * 0.35;
+    final double stackedMaxHeight = scaledStacked
+        .clamp(math.min<double>(72.0, scaledStacked), 280.0)
+        .toDouble();
     final hasStackedSections =
         _isDraggingFiles ||
         missingApiKey ||
@@ -260,11 +296,18 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         if (_isDraggingFiles && mounted) {
           setState(() => _isDraggingFiles = false);
         }
-        if (isBusy) return;
-        _handleAttachPaths(
-          details.files.map((f) => f.path),
-          sourceLabel: 'ドロップされた',
-        );
+        if (widget.controller.isAnyBatchOrBroadcastRunning) return;
+        try {
+          _handleAttachPaths(
+            details.files.map((f) => f.path),
+            sourceLabel: 'ドロップされた',
+          );
+        } catch (e) {
+          if (!mounted) return;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text('ドロップされた画像の追加に失敗しました: $e')),
+          );
+        }
       },
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -315,11 +358,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                         color: theme.colorScheme.onPrimaryContainer,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        '画像ファイルをドロップして参照画像に追加',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: theme.colorScheme.onPrimaryContainer,
-                          fontWeight: FontWeight.w600,
+                      Expanded(
+                        child: Text(
+                          '画像ファイルをドロップして参照画像に追加',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: theme.colorScheme.onPrimaryContainer,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -883,10 +930,12 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       height: isCompact ? 34 : 38,
                     ),
                     padding: EdgeInsets.zero,
-                    onPressed: () => showPromptTemplatesModal(
-                      context,
-                      controller: ctrl,
-                      promptController: widget.promptController,
+                    onPressed: () => safeUnawaited(
+                      showPromptTemplatesModal(
+                        context,
+                        controller: ctrl,
+                        promptController: widget.promptController,
+                      ),
                     ),
                     icon: Icon(
                       Icons.bookmarks_outlined,
@@ -902,10 +951,12 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       height: isCompact ? 34 : 38,
                     ),
                     padding: EdgeInsets.zero,
-                    onPressed: () => showPromptHistoryModal(
-                      context,
-                      controller: ctrl,
-                      promptController: widget.promptController,
+                    onPressed: () => safeUnawaited(
+                      showPromptHistoryModal(
+                        context,
+                        controller: ctrl,
+                        promptController: widget.promptController,
+                      ),
                     ),
                     icon: Icon(Icons.history, size: isCompact ? 18 : 20),
                   ),

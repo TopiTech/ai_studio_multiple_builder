@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
+import '../models/app_settings.dart';
 
 /// Shows a dialog to edit Gemini API advanced parameters (`systemInstruction`
 /// and `temperature`).
@@ -37,7 +38,11 @@ class _ApiAdvancedParamsDialogState extends State<_ApiAdvancedParamsDialog> {
     final settings = widget.controller.settings;
     _systemCtrl = TextEditingController(text: settings.apiSystemInstruction);
     _useCustomTemp = settings.apiTemperature != null;
-    _temperature = (settings.apiTemperature ?? 1.0).clamp(0.0, 2.0);
+    final rawTemp = settings.apiTemperature;
+    final clampedTemp = (rawTemp != null && rawTemp.isFinite)
+        ? rawTemp.clamp(0.0, 2.0)
+        : 1.0;
+    _temperature = double.parse(clampedTemp.toStringAsFixed(1));
   }
 
   @override
@@ -110,6 +115,7 @@ class _ApiAdvancedParamsDialogState extends State<_ApiAdvancedParamsDialog> {
                   key: const ValueKey('api_system_instruction_field'),
                   controller: _systemCtrl,
                   enabled: !_isSaving,
+                  maxLength: AppSettings.maxApiSystemInstructionLength,
                   minLines: 3,
                   maxLines: 6,
                   decoration: const InputDecoration(

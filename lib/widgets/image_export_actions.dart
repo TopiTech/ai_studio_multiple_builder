@@ -28,7 +28,8 @@ Future<bool> saveSingleGeneratedImage(
       record,
       dialogTitle: dialogTitle,
     );
-    if (!context.mounted || savedUri == null) return false;
+    if (savedUri == null) return false;
+    if (!context.mounted) return true;
     final label = _formatExportDestinationLabel(savedUri, isSingleFile: true);
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(content: Text('画像を保存しました ($label)')),
@@ -95,16 +96,17 @@ Future<int> _runDirectoryExportWithPicker(
   }
 }
 
-GenerationSession _resolveFreshSession(
+Future<GenerationSession> _resolveFreshSession(
   WorkspaceController controller,
   String sessionId, {
   required bool pickedOnly,
-}) {
+}) async {
   if (controller.library.isSessionDeleted(sessionId)) {
     throw StateError('対象のセッションは既に削除されています。');
   }
-  final latestSession = controller.findSessionById(sessionId);
-  if (latestSession == null) {
+  var latestSession = controller.findSessionById(sessionId);
+  latestSession ??= await controller.loadSessionById(sessionId);
+  if (controller.library.isSessionDeleted(sessionId) || latestSession == null) {
     throw StateError('対象のセッションは既に削除されています。');
   }
   if (pickedOnly && latestSession.pickedCount == 0) {
@@ -113,13 +115,13 @@ GenerationSession _resolveFreshSession(
   return latestSession;
 }
 
-({GenerationSession session, List<GeneratedImageRecord> records})
+Future<({GenerationSession session, List<GeneratedImageRecord> records})>
 _resolveFreshRecords(
   WorkspaceController controller,
   String sessionId,
   Set<String> targetIds,
-) {
-  final latestSession = _resolveFreshSession(
+) async {
+  final latestSession = await _resolveFreshSession(
     controller,
     sessionId,
     pickedOnly: false,
@@ -159,8 +161,8 @@ Future<int> exportSessionWithPicker(
     context,
     dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
     pickDirectoryOverride: pickDirectoryOverride,
-    onFileDirectory: (dirPath) {
-      final latestSession = _resolveFreshSession(
+    onFileDirectory: (dirPath) async {
+      final latestSession = await _resolveFreshSession(
         controller,
         session.id,
         pickedOnly: pickedOnly,
@@ -171,8 +173,8 @@ Future<int> exportSessionWithPicker(
         pickedOnly: pickedOnly,
       );
     },
-    onSafTreeUri: (treeUri) {
-      final latestSession = _resolveFreshSession(
+    onSafTreeUri: (treeUri) async {
+      final latestSession = await _resolveFreshSession(
         controller,
         session.id,
         pickedOnly: pickedOnly,
@@ -212,16 +214,24 @@ Future<int> exportRecordsWithPicker(
     context,
     dialogTitle: '回収画像の保存先フォルダを選択 (${records.length}枚)',
     pickDirectoryOverride: pickDirectoryOverride,
-    onFileDirectory: (dirPath) {
-      final fresh = _resolveFreshRecords(controller, session.id, targetIds);
+    onFileDirectory: (dirPath) async {
+      final fresh = await _resolveFreshRecords(
+        controller,
+        session.id,
+        targetIds,
+      );
       return controller.exportImageRecords(
         session: fresh.session,
         records: fresh.records,
         targetDirectoryPath: dirPath,
       );
     },
-    onSafTreeUri: (treeUri) {
-      final fresh = _resolveFreshRecords(controller, session.id, targetIds);
+    onSafTreeUri: (treeUri) async {
+      final fresh = await _resolveFreshRecords(
+        controller,
+        session.id,
+        targetIds,
+      );
       return controller.exportImageRecordsToSaf(
         session: fresh.session,
         records: fresh.records,

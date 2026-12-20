@@ -48,12 +48,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Object? _loadMoreError;
   bool _isAutoLoadingMore = false;
   late String _lastObservedSearchQuery;
+  late String _lastScheduledSearchQuery;
+  bool _wasSearchComposing = false;
 
   @override
   void initState() {
     super.initState();
     _lastObservedSearchQuery = widget.controller.librarySearchQuery;
+    _lastScheduledSearchQuery = _lastObservedSearchQuery;
     _searchController.text = _lastObservedSearchQuery;
+    _searchController.addListener(_onSearchValueChanged);
     _scrollController.addListener(_onScroll);
     widget.controller.library.addListener(_onLibraryChanged);
   }
@@ -75,6 +79,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _loadMoreError = null;
       _isAutoLoadingMore = false;
       _lastObservedSearchQuery = widget.controller.librarySearchQuery;
+      _lastScheduledSearchQuery = _lastObservedSearchQuery;
+      _wasSearchComposing = false;
       if (_searchController.text != _lastObservedSearchQuery) {
         _searchController.text = _lastObservedSearchQuery;
       }
@@ -89,8 +95,31 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _scrollController
       ..removeListener(_onScroll)
       ..dispose();
-    _searchController.dispose();
+    _searchController
+      ..removeListener(_onSearchValueChanged)
+      ..dispose();
     super.dispose();
+  }
+
+  void _onSearchValueChanged() {
+    final value = _searchController.value;
+    final isComposing = value.isComposingRangeValid;
+    final endedComposing = _wasSearchComposing && !isComposing;
+    _wasSearchComposing = isComposing;
+    if (endedComposing && value.text != _lastScheduledSearchQuery) {
+      _scheduleSearchDebounce(value.text);
+    }
+  }
+
+  void _scheduleSearchDebounce(String value) {
+    _searchDebounce?.cancel();
+    _lastScheduledSearchQuery = value;
+    final targetController = widget.controller;
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+      if (!mounted || !identical(widget.controller, targetController)) return;
+      if (_searchController.value.isComposingRangeValid) return;
+      safeUnawaited(_applySearchQuery(targetController, value));
+    });
   }
 
   void _onLibraryChanged() {
@@ -156,7 +185,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
         SnackBar(content: Text('追加読み込みに失敗しました: $e')),
       );
     } finally {
-      _isAutoLoadingMore = false;
+      if (!mounted || identical(widget.controller, targetController)) {
+        _isAutoLoadingMore = false;
+      }
     }
   }
 
@@ -179,6 +210,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   ) async {
     _resetLoadMoreFailure();
     _lastObservedSearchQuery = value;
+    _lastScheduledSearchQuery = value;
     await runGuardedUiAction(
       context,
       () => targetController.setLibraryFilters(searchQuery: value),
@@ -196,6 +228,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (hadPending || text != targetController.librarySearchQuery) {
       _resetLoadMoreFailure();
       _lastObservedSearchQuery = text;
+      _lastScheduledSearchQuery = text;
       await targetController.setLibraryFilters(searchQuery: text);
     }
   }
@@ -205,12 +238,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (_searchController.value.isComposingRangeValid) {
       return;
     }
-    final targetController = widget.controller;
-    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
-      if (!mounted || !identical(widget.controller, targetController)) return;
-      if (_searchController.value.isComposingRangeValid) return;
-      safeUnawaited(_applySearchQuery(targetController, value));
-    });
+    _scheduleSearchDebounce(value);
   }
 
   void _onSearchSubmitted(String value) {
@@ -237,6 +265,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     _searchDebounce?.cancel();
     _searchController.clear();
     _lastObservedSearchQuery = '';
+    _lastScheduledSearchQuery = '';
     _resetLoadMoreFailure();
     runGuardedUiAction(
       context,
@@ -587,6 +616,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         _searchDebounce?.cancel();
                         _searchController.clear();
                         _lastObservedSearchQuery = '';
+                        _lastScheduledSearchQuery = '';
                         _resetLoadMoreFailure();
                         runGuardedUiAction(
                           context,
@@ -802,9 +832,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           onSelected: (_) {
                             if (ctrl.libraryModeFilter == null) return;
                             _resetLoadMoreFailure();
+                            final pendingQuery =
+                                _searchController.value.isComposingRangeValid
+                                ? null
+                                : _searchController.text;
+                            _searchDebounce?.cancel();
+                            if (pendingQuery != null) {
+                              _lastObservedSearchQuery = pendingQuery;
+                              _lastScheduledSearchQuery = pendingQuery;
+                            }
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
+                                searchQuery: pendingQuery,
                                 clearModeFilter: true,
                               ),
                               errorPrefix: 'フィルタ更新に失敗しました',
@@ -822,9 +862,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               return;
                             }
                             _resetLoadMoreFailure();
+                            final pendingQuery =
+                                _searchController.value.isComposingRangeValid
+                                ? null
+                                : _searchController.text;
+                            _searchDebounce?.cancel();
+                            if (pendingQuery != null) {
+                              _lastObservedSearchQuery = pendingQuery;
+                              _lastScheduledSearchQuery = pendingQuery;
+                            }
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
+                                searchQuery: pendingQuery,
                                 modeFilter: WorkspaceMode.webview,
                               ),
                               errorPrefix: 'フィルタ更新に失敗しました',
@@ -840,9 +890,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               return;
                             }
                             _resetLoadMoreFailure();
+                            final pendingQuery =
+                                _searchController.value.isComposingRangeValid
+                                ? null
+                                : _searchController.text;
+                            _searchDebounce?.cancel();
+                            if (pendingQuery != null) {
+                              _lastObservedSearchQuery = pendingQuery;
+                              _lastScheduledSearchQuery = pendingQuery;
+                            }
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
+                                searchQuery: pendingQuery,
                                 modeFilter: WorkspaceMode.api,
                               ),
                               errorPrefix: 'フィルタ更新に失敗しました',
@@ -856,9 +916,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               ctrl.libraryStatusFilter == ReviewStatus.picked,
                           onSelected: (selected) {
                             _resetLoadMoreFailure();
+                            final pendingQuery =
+                                _searchController.value.isComposingRangeValid
+                                ? null
+                                : _searchController.text;
+                            _searchDebounce?.cancel();
+                            if (pendingQuery != null) {
+                              _lastObservedSearchQuery = pendingQuery;
+                              _lastScheduledSearchQuery = pendingQuery;
+                            }
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
+                                searchQuery: pendingQuery,
                                 statusFilter: selected
                                     ? ReviewStatus.picked
                                     : null,
@@ -875,9 +945,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           selected: ctrl.libraryFavoritesOnly,
                           onSelected: (selected) {
                             _resetLoadMoreFailure();
+                            final pendingQuery =
+                                _searchController.value.isComposingRangeValid
+                                ? null
+                                : _searchController.text;
+                            _searchDebounce?.cancel();
+                            if (pendingQuery != null) {
+                              _lastObservedSearchQuery = pendingQuery;
+                              _lastScheduledSearchQuery = pendingQuery;
+                            }
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
+                                searchQuery: pendingQuery,
                                 favoritesOnly: selected,
                               ),
                               errorPrefix: 'フィルタ更新に失敗しました',

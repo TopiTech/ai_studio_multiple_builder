@@ -20,6 +20,7 @@ class LibraryStorageCard extends StatefulWidget {
 class _LibraryStorageCardState extends State<LibraryStorageCard> {
   LibraryStorageStats? _stats;
   bool _isLoading = false;
+  bool _isConfirming = false;
   bool _isMutating = false;
   String? _error;
   int _loadSeq = 0;
@@ -28,22 +29,35 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
   void initState() {
     super.initState();
     if (widget.autoLoad) {
-      safeUnawaited(_refreshStats());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.autoLoad) {
+          safeUnawaited(_refreshStats());
+        }
+      });
     }
   }
 
   @override
   void didUpdateWidget(covariant LibraryStorageCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.controller, widget.controller)) {
+    final controllerChanged = !identical(oldWidget.controller, widget.controller);
+    final autoLoadEnabled = !oldWidget.autoLoad && widget.autoLoad;
+    if (controllerChanged) {
       _loadSeq++;
       _stats = null;
       _error = null;
       _isLoading = false;
+      _isConfirming = false;
       _isMutating = false;
-      if (widget.autoLoad) {
-        safeUnawaited(_refreshStats());
-      }
+    }
+    if ((controllerChanged || autoLoadEnabled) &&
+        widget.autoLoad &&
+        (_stats == null || controllerChanged)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.autoLoad) {
+          safeUnawaited(_refreshStats());
+        }
+      });
     }
   }
 
@@ -75,29 +89,40 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
 
   Future<void> _confirmPurgeRejected() async {
     final stats = _stats;
-    if (stats == null || stats.rejectedImageCount == 0 || _isMutating) return;
+    if (stats == null ||
+        stats.rejectedImageCount == 0 ||
+        _isConfirming ||
+        _isMutating) {
+      return;
+    }
     final mutatingController = widget.controller;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('却下画像を一括削除'),
-        content: Text(
-          'ステータスが「却下」の画像 ${stats.rejectedImageCount} 枚'
-          '（約 ${LibraryStorageStats.formatBytes(stats.rejectedBytes)}）を完全に削除しますか？\n'
-          '※画像が0枚になった空セッションもあわせて整理されます。',
+    _isConfirming = true;
+    final bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('却下画像を一括削除'),
+          content: Text(
+            'ステータスが「却下」の画像 ${stats.rejectedImageCount} 枚'
+            '（約 ${LibraryStorageStats.formatBytes(stats.rejectedBytes)}）を完全に削除しますか？\n'
+            '※画像が0枚になった空セッションもあわせて整理されます。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('キャンセル'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('一括削除'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('キャンセル'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('一括削除'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      _isConfirming = false;
+    }
     if (confirmed != true ||
         !mounted ||
         !identical(widget.controller, mutatingController) ||
@@ -137,31 +162,38 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
     final stats = _stats;
     if (stats == null ||
         (stats.orphanFileCount == 0 && stats.emptyDirectoryCount == 0) ||
+        _isConfirming ||
         _isMutating) {
       return;
     }
     final mutatingController = widget.controller;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('孤立ファイル・空フォルダのクリーンアップ'),
-        content: Text(
-          'DB に紐づかない孤立ファイル ${stats.orphanFileCount} 件'
-          '（${LibraryStorageStats.formatBytes(stats.orphanBytes)}）および'
-          '空フォルダ ${stats.emptyDirectoryCount} 件を削除しますか？',
+    _isConfirming = true;
+    final bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('孤立ファイル・空フォルダのクリーンアップ'),
+          content: Text(
+            'DB に紐づかない孤立ファイル ${stats.orphanFileCount} 件'
+            '（${LibraryStorageStats.formatBytes(stats.orphanBytes)}）および'
+            '空フォルダ ${stats.emptyDirectoryCount} 件を削除しますか？',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('キャンセル'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('クリーンアップ'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('キャンセル'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('クリーンアップ'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      _isConfirming = false;
+    }
     if (confirmed != true ||
         !mounted ||
         !identical(widget.controller, mutatingController) ||

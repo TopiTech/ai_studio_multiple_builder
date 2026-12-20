@@ -275,12 +275,15 @@ async function aiStudioBroadcast(payload) {
   }
 
   function base64ToFile(base64, filename, mimeType) {
+    const safeName = (typeof filename === 'string' && filename.trim())
+      ? filename
+      : 'image.png';
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return new File([bytes], filename, { type: mimeType });
+    return new File([bytes], safeName, { type: mimeType });
   }
 
   function findFileInput(inputEl) {
@@ -550,6 +553,9 @@ async function aiStudioBroadcast(payload) {
           }
           window.__aiStudioMultiDebounceFirstAt = null;
           window.__aiStudioMultiDebouncePending = false;
+          if (typeof window.__aiStudioMultiClearPendingLoads === 'function') {
+            window.__aiStudioMultiClearPendingLoads();
+          }
         } catch (_) {}
       };
 

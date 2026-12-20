@@ -33,7 +33,9 @@ class WebViewProfileManager {
     this._clearCookiesOverride,
   ) {
     if (initialEnvironments != null) {
-      _environments.addAll(initialEnvironments);
+      for (final entry in initialEnvironments.entries) {
+        _environments[entry.key.clamp(0, maxAccounts - 1)] = entry.value;
+      }
     }
   }
 
@@ -70,7 +72,8 @@ class WebViewProfileManager {
       _supportsMultiAccountOverride ?? (!kIsWeb && Platform.isWindows);
 
   static String profileFolderName(int accountIndex) {
-    return switch (accountIndex) {
+    final normalized = accountIndex.clamp(0, maxAccounts - 1);
+    return switch (normalized) {
       1 => 'webview2_account_2_profile',
       2 => 'webview2_account_3_profile',
       3 => 'webview2_account_4_profile',
@@ -126,11 +129,14 @@ class WebViewProfileManager {
   }
 
   Future<WebViewEnvironment?> _createEnvironment(int accountIndex) async {
+    if (_isDisposed) return null;
     if (_environmentFactoryOverride != null) {
       try {
         return await _environmentFactoryOverride(accountIndex);
       } catch (e) {
-        _setInitError(accountIndex, e.toString());
+        if (!_isDisposed) {
+          _setInitError(accountIndex, e.toString());
+        }
         return null;
       }
     }
@@ -139,6 +145,7 @@ class WebViewProfileManager {
     }
     try {
       final version = await WebViewEnvironment.getAvailableVersion();
+      if (_isDisposed) return null;
       if (version == null) {
         _setInitError(
           accountIndex,
@@ -147,11 +154,24 @@ class WebViewProfileManager {
         return null;
       }
       final supportDir = await getApplicationSupportDirectory();
+      if (_isDisposed) return null;
       final userDataDir = p.join(
         supportDir.path,
         profileFolderName(accountIndex),
       );
+      final dirType = await FileSystemEntity.type(
+        userDataDir,
+        followLinks: false,
+      );
+      if (_isDisposed) return null;
+      if (dirType == FileSystemEntityType.link) {
+        throw FileSystemException(
+          'WebView2 プロファイルディレクトリにシンボリックリンクは使用できません',
+          userDataDir,
+        );
+      }
       await Directory(userDataDir).create(recursive: true);
+      if (_isDisposed) return null;
       return await WebViewEnvironment.create(
         settings: WebViewEnvironmentSettings(
           userDataFolder: userDataDir,
@@ -160,7 +180,9 @@ class WebViewProfileManager {
         ),
       );
     } catch (e) {
-      _setInitError(accountIndex, e.toString());
+      if (!_isDisposed) {
+        _setInitError(accountIndex, e.toString());
+      }
       return null;
     }
   }

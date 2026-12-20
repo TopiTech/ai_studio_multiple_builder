@@ -63,7 +63,7 @@ class ReviewActionButtons extends StatelessWidget {
       onCopyOrShare?.call();
     } else if (value == 'download') {
       onDownload?.call();
-    } else if (value == 'regenerate') {
+    } else if (value == 'regenerate' && regenerateEnabled) {
       onRegenerate?.call();
     }
   }
@@ -317,6 +317,9 @@ class _IconAction extends StatelessWidget {
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
       constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
       color: color,
       icon: Icon(icon),
       onPressed: onPressed,

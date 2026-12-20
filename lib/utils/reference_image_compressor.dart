@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
@@ -27,11 +28,94 @@ class ReferenceImageCompressor {
   static const int _maxHighDepthDecodePixels = 16000000;
   static const Duration _compressionTimeout = Duration(seconds: 30);
 
+  static Future<CompressedReferencePayload?> _runInKillableIsolate(
+    _CompressArgs args, {
+    required Duration timeout,
+  }) async {
+    final resultPort = ReceivePort();
+    final errorPort = ReceivePort();
+    final exitPort = ReceivePort();
+    final completer = Completer<CompressedReferencePayload?>();
+    Isolate? isolate;
+    Timer? timer;
+    StreamSubscription<Object?>? resultSub;
+    StreamSubscription<Object?>? errorSub;
+    StreamSubscription<Object?>? exitSub;
+
+    void finish(CompressedReferencePayload? value) {
+      if (!completer.isCompleted) {
+        completer.complete(value);
+      }
+    }
+
+    void finishError(Object error, StackTrace stackTrace) {
+      if (!completer.isCompleted) {
+        completer.completeError(error, stackTrace);
+      }
+    }
+
+    resultSub = resultPort.listen((message) {
+      if (message is CompressedReferencePayload || message == null) {
+        finish(message is CompressedReferencePayload ? message : null);
+      } else {
+        finish(null);
+      }
+    });
+    errorSub = errorPort.listen((message) {
+      if (message is List && message.isNotEmpty) {
+        finishError(
+          StateError(message.first?.toString() ?? 'Isolate error'),
+          StackTrace.current,
+        );
+      } else {
+        finishError(StateError('Isolate error'), StackTrace.current);
+      }
+    });
+    exitSub = exitPort.listen((_) {
+      finish(null);
+    });
+
+    try {
+      isolate = await Isolate.spawn<_IsolateRequest>(
+        _compressIsolateEntry,
+        _IsolateRequest(sendPort: resultPort.sendPort, args: args),
+        onError: errorPort.sendPort,
+        onExit: exitPort.sendPort,
+        errorsAreFatal: true,
+      );
+      timer = Timer(timeout, () {
+        isolate?.kill(priority: Isolate.immediate);
+        finishError(
+          TimeoutException('Reference image compression timed out', timeout),
+          StackTrace.current,
+        );
+      });
+      return await completer.future;
+    } finally {
+      timer?.cancel();
+      await resultSub.cancel();
+      await errorSub.cancel();
+      await exitSub.cancel();
+      resultPort.close();
+      errorPort.close();
+      exitPort.close();
+      if (!completer.isCompleted) {
+        isolate?.kill(priority: Isolate.immediate);
+      }
+    }
+  }
+
+  static void _compressIsolateEntry(_IsolateRequest request) {
+    final result = _compressInIsolate(request.args);
+    request.sendPort.send(result);
+  }
+
   static Future<CompressedReferencePayload> maybeCompress({
     required Uint8List bytes,
     required String mimeType,
     int maxDimension = defaultMaxDimension,
     int jpegQuality = defaultJpegQuality,
+    Duration? timeoutOverride,
   }) async {
     if (bytes.isEmpty || maxDimension < 1) {
       return CompressedReferencePayload(
@@ -47,13 +131,15 @@ class ReferenceImageCompressor {
     );
     CompressedReferencePayload? result;
     try {
-      result = await compute(_compressInIsolate, args)
-          .timeout(_compressionTimeout);
+      result = await _runInKillableIsolate(
+        args,
+        timeout: timeoutOverride ?? _compressionTimeout,
+      );
     } on TimeoutException {
       debugPrint('ReferenceImageCompressor: compression timed out');
       result = null;
     } catch (e) {
-      debugPrint('ReferenceImageCompressor: compute failed (${e.runtimeType})');
+      debugPrint('ReferenceImageCompressor: isolate failed (${e.runtimeType})');
       result = null;
     }
     if (result != null) {
@@ -136,19 +222,25 @@ class ReferenceImageCompressor {
       }
 
       if (needsResize) {
+        final int targetWidth;
+        final int targetHeight;
         if (current.width >= current.height) {
-          current = img.copyResize(
-            current,
-            width: args.maxDimension,
-            interpolation: img.Interpolation.average,
-          );
+          targetWidth = args.maxDimension;
+          targetHeight = ((current.height * args.maxDimension) / current.width)
+              .round()
+              .clamp(1, args.maxDimension);
         } else {
-          current = img.copyResize(
-            current,
-            height: args.maxDimension,
-            interpolation: img.Interpolation.average,
-          );
+          targetHeight = args.maxDimension;
+          targetWidth = ((current.width * args.maxDimension) / current.height)
+              .round()
+              .clamp(1, args.maxDimension);
         }
+        current = img.copyResize(
+          current,
+          width: targetWidth,
+          height: targetHeight,
+          interpolation: img.Interpolation.average,
+        );
       }
 
       final hasAlpha = _hasEffectiveTransparency(current);
@@ -206,4 +298,14 @@ class _CompressArgs {
   final Uint8List bytes;
   final int maxDimension;
   final int jpegQuality;
+}
+
+class _IsolateRequest {
+  const _IsolateRequest({
+    required this.sendPort,
+    required this.args,
+  });
+
+  final SendPort sendPort;
+  final _CompressArgs args;
 }

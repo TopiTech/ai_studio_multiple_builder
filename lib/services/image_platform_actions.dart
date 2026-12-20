@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -80,11 +81,21 @@ class ImagePlatformActions {
 
   static const int maxImageFileBytes = 50 * 1024 * 1024;
 
-  Future<Uint8List> _readValidatedImageBytes(String filePath) async {
-    final file = File(filePath);
-    if (!await file.exists()) {
+  Future<File> _validateRegularImageFile(String filePath) async {
+    final entityType = await FileSystemEntity.type(
+      filePath,
+      followLinks: false,
+    );
+    if (entityType == FileSystemEntityType.notFound) {
       throw FileSystemException('画像ファイルが見つかりません', filePath);
     }
+    if (entityType != FileSystemEntityType.file) {
+      throw FileSystemException(
+        '通常の画像ファイルではないため処理できません',
+        filePath,
+      );
+    }
+    final file = File(filePath);
     final fileSize = await file.length();
     if (fileSize <= 0) {
       throw StateError('画像ファイルが空です');
@@ -92,6 +103,11 @@ class ImagePlatformActions {
     if (fileSize > maxImageFileBytes) {
       throw StateError('画像サイズが上限 (50MB) を超えています');
     }
+    return file;
+  }
+
+  Future<Uint8List> _readValidatedImageBytes(String filePath) async {
+    final file = await _validateRegularImageFile(filePath);
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty) {
       throw StateError('画像ファイルが空です');
@@ -117,22 +133,23 @@ class ImagePlatformActions {
     required String mimeType,
     String? text,
   }) async {
-    final file = File(filePath);
-    if (!await file.exists()) {
-      throw FileSystemException('画像ファイルが見つかりません', filePath);
-    }
-    if (await file.length() <= 0) {
-      throw StateError('画像ファイルが空です');
-    }
+    await _validateRegularImageFile(filePath);
+    final safeMimeType = ImageMediaUtils.sanitizeMimeType(mimeType);
+    final normalizedText =
+        (text != null && text.trim().isNotEmpty) ? text.trim() : null;
     final launcher = _shareFileLauncher;
     if (launcher != null) {
-      await launcher(filePath: filePath, mimeType: mimeType, text: text);
+      await launcher(
+        filePath: filePath,
+        mimeType: safeMimeType,
+        text: normalizedText,
+      );
       return;
     }
     await SharePlus.instance.share(
       ShareParams(
-        files: [XFile(filePath, mimeType: mimeType)],
-        text: (text != null && text.trim().isNotEmpty) ? text.trim() : null,
+        files: [XFile(filePath, mimeType: safeMimeType)],
+        text: normalizedText,
       ),
     );
   }
@@ -195,7 +212,7 @@ class ImagePlatformActions {
     if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
       return fallback;
     }
-    if (sanitized.length > 200) {
+    if (sanitized.length > 200 || utf8.encode(sanitized).length > 200) {
       sanitized = _truncateFileName(sanitized, 200);
     }
     if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
@@ -204,7 +221,7 @@ class ImagePlatformActions {
     final stem = sanitized.split('.').first.trim().toUpperCase();
     if (_windowsReservedDeviceName.hasMatch(stem)) {
       sanitized = '_$sanitized';
-      if (sanitized.length > 200) {
+      if (sanitized.length > 200 || utf8.encode(sanitized).length > 200) {
         sanitized = _truncateFileName(sanitized, 200);
       }
       if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
@@ -214,8 +231,33 @@ class ImagePlatformActions {
     return sanitized;
   }
 
+  static String _truncateToUnitsAndUtf8Bytes(
+    String value,
+    int maxCodeUnits,
+    int maxUtf8Bytes,
+  ) {
+    final buffer = StringBuffer();
+    var codeUnits = 0;
+    var byteCount = 0;
+    for (final rune in value.runes) {
+      final char = String.fromCharCode(rune);
+      final charUnits = char.length;
+      final charBytes = utf8.encode(char).length;
+      if (codeUnits + charUnits > maxCodeUnits ||
+          byteCount + charBytes > maxUtf8Bytes) {
+        break;
+      }
+      buffer.write(char);
+      codeUnits += charUnits;
+      byteCount += charBytes;
+    }
+    return buffer.toString();
+  }
+
   static String _truncateFileName(String value, int maxLength) {
-    if (value.length <= maxLength) return value;
+    if (value.length <= maxLength && utf8.encode(value).length <= maxLength) {
+      return value;
+    }
     var extension = '';
     final dotIndex = value.lastIndexOf('.');
     if (dotIndex > 0) {
@@ -224,27 +266,24 @@ class ImagePlatformActions {
         extension = candidate;
       }
     }
-    var maxBaseLength = maxLength - extension.length;
-    if (maxBaseLength < 1) {
+    final extBytes = utf8.encode(extension).length;
+    var maxBaseUnits = maxLength - extension.length;
+    var maxBaseBytes = maxLength - extBytes;
+    if (maxBaseUnits < 1 || maxBaseBytes < 1) {
       extension = '';
-      maxBaseLength = maxLength;
+      maxBaseUnits = maxLength;
+      maxBaseBytes = maxLength;
     }
-    var base = value.substring(0, maxBaseLength);
-    if (base.isNotEmpty) {
-      final lastUnit = base.codeUnitAt(base.length - 1);
-      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
-        base = base.substring(0, base.length - 1);
-      }
-    }
+    final baseSource =
+        extension.isNotEmpty ? value.substring(0, dotIndex) : value;
+    var base = _truncateToUnitsAndUtf8Bytes(
+      baseSource,
+      maxBaseUnits,
+      maxBaseBytes,
+    );
     base = base.replaceFirst(_trailingDotsOrSpaces, '');
     if (base.isEmpty) {
-      var raw = value.substring(0, maxLength);
-      if (raw.isNotEmpty) {
-        final lastUnit = raw.codeUnitAt(raw.length - 1);
-        if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
-          raw = raw.substring(0, raw.length - 1);
-        }
-      }
+      final raw = _truncateToUnitsAndUtf8Bytes(value, maxLength, maxLength);
       return raw.replaceFirst(_trailingDotsOrSpaces, '');
     }
     return '$base$extension';

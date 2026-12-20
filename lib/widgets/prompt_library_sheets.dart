@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -242,6 +244,14 @@ class _PromptTemplatesSheetState extends State<_PromptTemplatesSheet> {
         () => widget.controller.deletePromptTemplate(id),
         errorPrefix: 'テンプレートの削除に失敗しました',
       );
+      if (mounted && _selectedCategory.isNotEmpty) {
+        final stillExists = widget.controller.promptTemplates.any(
+          (t) => t.category.trim() == _selectedCategory,
+        );
+        if (!stillExists) {
+          setState(() => _selectedCategory = '');
+        }
+      }
     } finally {
       if (mounted) {
         setState(() => _pendingDeleteIds.remove(id));
@@ -257,10 +267,8 @@ class _PromptTemplatesSheetState extends State<_PromptTemplatesSheet> {
     final promptController = widget.promptController;
     final viewInsets = MediaQuery.viewInsetsOf(context);
     final mediaHeight = MediaQuery.sizeOf(context).height;
-    final maxHeight = ((mediaHeight - viewInsets.bottom) * 0.78).clamp(
-      120.0,
-      mediaHeight,
-    );
+    final availableHeight = math.max(0.0, mediaHeight - viewInsets.bottom);
+    final maxHeight = (availableHeight * 0.78).clamp(0.0, availableHeight);
 
     return Padding(
       padding: EdgeInsets.only(bottom: viewInsets.bottom),
@@ -511,13 +519,15 @@ class _PromptTemplatesSheetState extends State<_PromptTemplatesSheet> {
                                         tooltip: '編集',
                                         iconSize: 18,
                                         visualDensity: VisualDensity.compact,
-                                        onPressed: () => safeUnawaited(
-                                          showPromptSaveTemplateDialog(
-                                            context,
-                                            controller: controller,
-                                            existing: item,
-                                          ),
-                                        ),
+                                        onPressed: isDeleting
+                                            ? null
+                                            : () => safeUnawaited(
+                                                showPromptSaveTemplateDialog(
+                                                  context,
+                                                  controller: controller,
+                                                  existing: item,
+                                                ),
+                                              ),
                                         icon: const Icon(Icons.edit_outlined),
                                       ),
                                       IconButton(
@@ -586,29 +596,36 @@ class _PromptHistorySheet extends StatefulWidget {
 class _PromptHistorySheetState extends State<_PromptHistorySheet> {
   final DateFormat _formatter = DateFormat('MM/dd HH:mm');
   final Set<String> _pendingDeleteIds = <String>{};
+  bool _isConfirmingClear = false;
   bool _isClearingHistory = false;
 
   Future<void> _confirmClearHistory() async {
-    if (_isClearingHistory) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('送信履歴を全削除'),
-        content: Text(
-          '保存されているプロンプト送信履歴 ${widget.controller.promptHistory.length} 件をすべて削除しますか？',
+    if (_isConfirmingClear || _isClearingHistory) return;
+    _isConfirmingClear = true;
+    final bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('送信履歴を全削除'),
+          content: Text(
+            '保存されているプロンプト送信履歴 ${widget.controller.promptHistory.length} 件をすべて削除しますか？',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('キャンセル'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('全削除'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('キャンセル'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('全削除'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      _isConfirmingClear = false;
+    }
     if (confirmed != true || !mounted || _isClearingHistory) return;
     setState(() => _isClearingHistory = true);
     try {
@@ -650,10 +667,8 @@ class _PromptHistorySheetState extends State<_PromptHistorySheet> {
     final promptController = widget.promptController;
     final viewInsets = MediaQuery.viewInsetsOf(context);
     final mediaHeight = MediaQuery.sizeOf(context).height;
-    final maxHeight = ((mediaHeight - viewInsets.bottom) * 0.72).clamp(
-      120.0,
-      mediaHeight,
-    );
+    final availableHeight = math.max(0.0, mediaHeight - viewInsets.bottom);
+    final maxHeight = (availableHeight * 0.72).clamp(0.0, availableHeight);
 
     return Padding(
       padding: EdgeInsets.only(bottom: viewInsets.bottom),

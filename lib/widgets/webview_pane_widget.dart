@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -29,9 +33,23 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
   WorkspaceController? _registeredOwner;
   int? _registeredPaneIndex;
   String? _activeControllerKey;
+  String? _activeCaptureNonce;
 
-  String _currentWebViewKey(WorkspaceController ctrl) =>
-      '${widget.paneIndex}|${ctrl.accountIndexForPane(widget.paneIndex)}|${ctrl.settings.effectiveUserAgent ?? 'default'}';
+  static String _generateCaptureNonce() {
+    final rng = Random.secure();
+    final buf = StringBuffer();
+    for (var i = 0; i < 16; i++) {
+      buf.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+    }
+    return buf.toString();
+  }
+
+  String _currentWebViewKey(WorkspaceController ctrl) {
+    final envId = identityHashCode(
+      ctrl.webViewEnvironmentForPane(widget.paneIndex),
+    );
+    return '${widget.paneIndex}|${ctrl.accountIndexForPane(widget.paneIndex)}|${ctrl.settings.effectiveUserAgent ?? 'default'}|$envId';
+  }
 
   bool _isActiveController(InAppWebViewController webController) =>
       mounted &&
@@ -51,29 +69,34 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
       _registeredOwner = null;
       _registeredPaneIndex = null;
       _activeControllerKey = null;
+      _activeCaptureNonce = null;
     }
   }
 
   @override
   void didUpdateWidget(covariant WebviewPaneWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final active = _activeWebController;
+    if (active == null) return;
+    final nextKey = _currentWebViewKey(widget.controller);
+    if (_activeControllerKey != nextKey) {
+      _releaseActiveController();
+      return;
+    }
     if (!identical(oldWidget.controller, widget.controller) ||
         oldWidget.paneIndex != widget.paneIndex) {
-      final active = _activeWebController;
-      if (active != null) {
-        if (_activeControllerKey == _currentWebViewKey(widget.controller)) {
-          (_registeredOwner ?? oldWidget.controller).unregisterWebController(
-            _registeredPaneIndex ?? oldWidget.paneIndex,
-            active,
-            notify: false,
-          );
-          _registeredOwner = widget.controller;
-          _registeredPaneIndex = widget.paneIndex;
-          widget.controller.registerWebController(widget.paneIndex, active);
-        } else {
-          _releaseActiveController();
-        }
-      }
+      (_registeredOwner ?? oldWidget.controller).unregisterWebController(
+        _registeredPaneIndex ?? oldWidget.paneIndex,
+        active,
+        notify: false,
+      );
+      _registeredOwner = widget.controller;
+      _registeredPaneIndex = widget.paneIndex;
+      widget.controller.registerWebController(
+        widget.paneIndex,
+        active,
+        captureNonce: _activeCaptureNonce,
+      );
     }
   }
 
@@ -81,13 +104,6 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
   void dispose() {
     _releaseActiveController();
     super.dispose();
-  }
-
-  static bool _isLoopbackHost(String canonicalHost) {
-    return canonicalHost == 'localhost' ||
-        canonicalHost == '127.0.0.1' ||
-        canonicalHost == '::1' ||
-        canonicalHost == '[::1]';
   }
 
   static int _effectivePort(Uri uri) =>
@@ -109,13 +125,15 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
     required WorkspaceController ctrl,
   }) {
     final s = uri.scheme.toLowerCase();
-    if (s == 'https' || s == 'about' || s == 'blob') {
+    if (s == 'https' || s == 'about') {
       return true;
+    }
+    if (s == 'blob') {
+      return !isMainFrame;
     }
     if (s == 'http') {
       final host = AppSettings.canonicalHost(uri.host);
       if (host.isEmpty) return false;
-      if (_isLoopbackHost(host)) return true;
       return _matchesConfiguredHttpOrigin(uri, ctrl.settings.aiStudioUrl) ||
           _matchesConfiguredHttpOrigin(uri, ctrl.settings.aiStudioImageUrl);
     }
@@ -313,6 +331,9 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         tooltip: 'ページ操作',
                         padding: EdgeInsets.zero,
                         onSelected: (value) {
+                          if (widget.controller.isAnyBatchOrBroadcastRunning) {
+                            return;
+                          }
                           if (value == 'home') {
                             openHome();
                           } else if (value == 'capture') {
@@ -472,7 +493,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
             key: ValueKey('webview_pane_body_${widget.paneIndex}'),
             child: InAppWebView(
               key: ValueKey(
-                'inappwebview-${widget.paneIndex}-acc-$accountIndex-ua-${ctrl.settings.effectiveUserAgent ?? 'default'}',
+                'inappwebview-${widget.paneIndex}-acc-$accountIndex-ua-${ctrl.settings.effectiveUserAgent ?? 'default'}-env-${identityHashCode(webViewEnvironment)}',
               ),
               webViewEnvironment: webViewEnvironment,
               initialUrlRequest: URLRequest(
@@ -480,6 +501,7 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
               ),
               initialSettings: InAppWebViewSettings(
                 javaScriptEnabled: true,
+                javaScriptCanOpenWindowsAutomatically: false,
                 domStorageEnabled: true,
                 databaseEnabled: true,
                 cacheEnabled: true,
@@ -509,6 +531,20 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 }
                 return NavigationActionPolicy.ALLOW;
               },
+              // On Android, returning false triggers defaultBehaviour which
+              // removes the pending windowWebViewMessages entry cleanly without
+              // opening a popup. On Windows (flutter_inappwebview_windows
+              // 0.7.0-beta.3), returning false unconditionally calls loadUrl
+              // and returning true leaks the NewWindowRequested deferral, so
+              // keep onCreateWindow unset on Windows.
+              onCreateWindow: (!kIsWeb && Platform.isAndroid)
+                  ? (webController, createWindowAction) async => false
+                  : null,
+              onReceivedServerTrustAuthRequest: (webController, challenge) async {
+                return ServerTrustAuthResponse(
+                  action: ServerTrustAuthResponseAction.CANCEL,
+                );
+              },
               onPermissionRequest: (webController, request) async {
                 return PermissionResponse(
                   resources: request.resources,
@@ -533,19 +569,22 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 if (!identical(_activeWebController, webController)) {
                   _releaseActiveController();
                 }
+                final nonce = _generateCaptureNonce();
                 _activeWebController = webController;
                 _registeredOwner = widget.controller;
                 _registeredPaneIndex = widget.paneIndex;
                 _activeControllerKey = _currentWebViewKey(widget.controller);
+                _activeCaptureNonce = nonce;
                 widget.controller.registerWebController(
                   widget.paneIndex,
                   webController,
+                  captureNonce: nonce,
                 );
                 webController.addJavaScriptHandler(
                   handlerName: 'onImageCaptured',
                   callback: (List<dynamic> args) async {
                     if (!_isActiveController(webController)) {
-                      return {'ok': false};
+                      return {'ok': false, 'permanent': true};
                     }
                     String? actualUrl;
                     try {
@@ -553,26 +592,37 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                               .getUrl()
                               .timeout(const Duration(seconds: 5)))
                           ?.toString();
-                    } catch (_) {}
+                    } catch (e) {
+                      debugPrint(
+                        'WebviewPaneWidget[${widget.paneIndex}]: getUrl failed: ${e.runtimeType}',
+                      );
+                    }
                     if (!_isActiveController(webController)) {
-                      return {'ok': false};
+                      return {'ok': false, 'permanent': true};
                     }
                     final activeCtrl = widget.controller;
                     final paneIndex = widget.paneIndex;
                     if (actualUrl == null ||
                         !activeCtrl.isAllowedAiStudioOrigin(actualUrl)) {
-                      return {'ok': false};
+                      return {'ok': false, 'permanent': true};
                     }
                     if (args.isEmpty) {
-                      return {'ok': false};
+                      return {'ok': false, 'permanent': true};
                     }
                     final firstArg = args.first;
                     if (firstArg is! Map) {
-                      return {'ok': false};
+                      return {'ok': false, 'permanent': true};
+                    }
+                    final expectedNonce = _activeCaptureNonce;
+                    final receivedNonce = firstArg['nonce'];
+                    if (expectedNonce == null ||
+                        receivedNonce is! String ||
+                        receivedNonce != expectedNonce) {
+                      return {'ok': false, 'permanent': true};
                     }
                     final rawBase64 = firstArg['base64'];
                     if (rawBase64 is! String || rawBase64.isEmpty) {
-                      return {'ok': false};
+                      return {'ok': false, 'permanent': true};
                     }
                     final rawMime = firstArg['mimeType'];
                     final mimeType = rawMime is String && rawMime.trim().isNotEmpty
@@ -580,27 +630,29 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         : 'image/png';
                     final rawSource = firstArg['source'];
                     final source = rawSource is String ? rawSource : null;
-                    // Note: flutter_inappwebview JS handlers do not expose the
-                    // calling iframe's origin, so verification relies on the
-                    // active controller check and main-frame origin check.
-                    // Nonce verification is deferred until image_observer.js
-                    // accepts a per-controller nonce parameter.
                     final rawRemaining = firstArg['remaining'];
                     final remainingInBatch =
                         (rawRemaining is num &&
                                 rawRemaining.isFinite &&
                                 rawRemaining > 0)
-                            ? rawRemaining.toInt()
+                            ? rawRemaining.toInt().clamp(0, 1000)
                             : 0;
-                    final res =
-                        await activeCtrl.handleWebviewCapturedImageDetailed(
-                      paneIndex: paneIndex,
-                      base64Data: rawBase64,
-                      mimeType: mimeType,
-                      isAutoCapture: source == 'auto',
-                      remainingInBatch: remainingInBatch,
-                    );
-                    return {'ok': res.ok, 'permanent': res.permanent};
+                    try {
+                      final res =
+                          await activeCtrl.handleWebviewCapturedImageDetailed(
+                        paneIndex: paneIndex,
+                        base64Data: rawBase64,
+                        mimeType: mimeType,
+                        isAutoCapture: source == 'auto',
+                        remainingInBatch: remainingInBatch,
+                      );
+                      return {'ok': res.ok, 'permanent': res.permanent};
+                    } catch (e) {
+                      debugPrint(
+                        'WebviewPaneWidget[$paneIndex]: handleWebviewCapturedImageDetailed failed: ${e.runtimeType}',
+                      );
+                      return {'ok': false, 'permanent': false};
+                    }
                   },
                 );
               },
@@ -623,7 +675,13 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                   false,
                   url: url?.toString(),
                 );
-                await widget.controller.installObserverOnPane(widget.paneIndex);
+                try {
+                  await widget.controller.installObserverOnPane(widget.paneIndex);
+                } catch (e) {
+                  debugPrint(
+                    'WebviewPaneWidget[${widget.paneIndex}]: installObserverOnPane failed: ${e.runtimeType}',
+                  );
+                }
                 if (!_isActiveController(webController)) {
                   return;
                 }

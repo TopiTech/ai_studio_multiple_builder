@@ -104,9 +104,32 @@ class AiStudioJsBridge {
       _assetCache[assetPath] ?? _loadFromLocalFileSync(assetPath);
 
   static String _encodeJsonForJs(Object? value) {
-    return jsonEncode(value)
+    final encoded = jsonEncode(value)
         .replaceAll('\u2028', r'\u2028')
         .replaceAll('\u2029', r'\u2029');
+    final buffer = StringBuffer();
+    for (var i = 0; i < encoded.length; i++) {
+      final unit = encoded.codeUnitAt(i);
+      if (unit >= 0xD800 && unit <= 0xDBFF) {
+        if (i + 1 < encoded.length) {
+          final next = encoded.codeUnitAt(i + 1);
+          if (next >= 0xDC00 && next <= 0xDFFF) {
+            buffer.writeCharCode(unit);
+            buffer.writeCharCode(next);
+            i++;
+            continue;
+          }
+        }
+        buffer.write(r'\u');
+        buffer.write(unit.toRadixString(16).padLeft(4, '0'));
+      } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
+        buffer.write(r'\u');
+        buffer.write(unit.toRadixString(16).padLeft(4, '0'));
+      } else {
+        buffer.writeCharCode(unit);
+      }
+    }
+    return buffer.toString();
   }
 
   /// `callAsyncJavaScript` の `functionBody` と `arguments` を返す。
@@ -202,6 +225,7 @@ class AiStudioJsBridge {
     bool autoCaptureEnabled = true,
     bool requirePostSubmit = false,
     bool resetPostSubmit = false,
+    String? captureNonce,
   }) {
     final configJson = _encodeJsonForJs({
       'paneIndex': paneIndex,
@@ -212,6 +236,8 @@ class AiStudioJsBridge {
       'resetPostSubmit': resetPostSubmit,
       'settleMs': 1200,
       'maxIdleWaitMs': 9000,
+      if (captureNonce != null && captureNonce.isNotEmpty)
+        'captureNonce': captureNonce,
     });
     final utilsTemplate = _template(domUtilsAssetPath);
     final template = _template(imageObserverAssetPath);

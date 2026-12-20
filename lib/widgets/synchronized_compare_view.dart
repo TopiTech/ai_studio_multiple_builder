@@ -80,8 +80,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   bool _flickerSpaceHeld = false;
   int _quadPageIndex = 0;
   int _selectedSingleIndex = 0;
+  String? _selectedSingleImageId;
   int _compareIndexA = 0;
+  String? _compareImageIdA;
   int _compareIndexB = 1;
+  String? _compareImageIdB;
 
   final List<TransformationController> _transformControllers = List.generate(
     4,
@@ -92,6 +95,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   bool _isLoadingSession = false;
   int _loadSeq = 0;
   bool _isExporting = false;
+  bool _isRestoring = false;
+  bool _isCopyingOrSharing = false;
   final Set<String> _pendingReviewIds = <String>{};
 
   @override
@@ -123,6 +128,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         !identical(oldWidget.controller, widget.controller)) {
       if (!identical(oldWidget.controller, widget.controller)) {
         _isExporting = false;
+        _isRestoring = false;
+        _isCopyingOrSharing = false;
         _pendingReviewIds.clear();
       }
       if (oldWidget.sessionId != widget.sessionId) {
@@ -130,17 +137,18 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         _lastInteractedPaneIndex = 0;
         _quadPageIndex = 0;
         _selectedSingleIndex = 0;
+        _selectedSingleImageId = null;
         _compareIndexA = 0;
+        _compareImageIdA = null;
         _compareIndexB = 1;
+        _compareImageIdB = null;
         _wipeFraction = 0.5;
         _flickerToggledB = false;
         _flickerSpaceHeld = false;
       }
       _loadSessionIfNeeded();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
-          _focusNode.requestFocus();
-        }
+        _requestCompareFocus();
       });
     }
   }
@@ -167,9 +175,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       if (mounted && seq == _loadSeq) {
         setState(() => _isLoadingSession = false);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
-            _focusNode.requestFocus();
-          }
+          _requestCompareFocus();
         });
       }
     }
@@ -190,9 +196,21 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   }
 
   void _requestCompareFocus() {
-    if (mounted) {
+    if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
       _focusNode.requestFocus();
     }
+  }
+
+  int _resolveImageIndex(
+    List<GeneratedImageRecord> images, {
+    required String? imageId,
+    required int fallbackIndex,
+  }) {
+    if (imageId != null) {
+      final found = images.indexWhere((img) => img.id == imageId);
+      if (found >= 0) return found;
+    }
+    return fallbackIndex.clamp(0, images.length - 1);
   }
 
   Future<void> _updateCompareReview(
@@ -330,7 +348,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       if (mounted) {
         if (identical(widget.controller, targetController)) {
           setState(() => _isExporting = false);
-          _focusNode.requestFocus();
+          _requestCompareFocus();
         }
       } else {
         _isExporting = false;
@@ -358,7 +376,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       if (mounted) {
         if (identical(widget.controller, targetController)) {
           setState(() => _isExporting = false);
-          _focusNode.requestFocus();
+          _requestCompareFocus();
         }
       } else {
         _isExporting = false;
@@ -389,9 +407,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         );
       }
     } finally {
-      if (mounted) {
-        _focusNode.requestFocus();
-      }
+      _requestCompareFocus();
     }
   }
 
@@ -403,6 +419,8 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       AddToReferenceResult.duplicate => 'この画像は既に参照画像に追加されています。',
       AddToReferenceResult.limitReached => '参照画像は最大14枚までです。',
       AddToReferenceResult.missingFile => '元画像ファイルが見つかりませんでした。',
+      AddToReferenceResult.busy =>
+        widget.controller.lastGlobalNotice ?? '生成中は参照画像を追加できません。',
     };
     ScaffoldMessenger.maybeOf(context)
         ?.showSnackBar(SnackBar(content: Text(msg)));
@@ -413,12 +431,15 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     GeneratedImageRecord record, {
     String? promptText,
   }) async {
+    if (_isCopyingOrSharing) return;
+    final targetController = widget.controller;
     final resolvedPrompt =
-        promptText ?? widget.controller.findSessionById(widget.sessionId)?.prompt;
-    final usesShare = widget.controller.imagePlatformActions.usesShareSheet;
+        promptText ?? targetController.findSessionById(widget.sessionId)?.prompt;
+    final usesShare = targetController.imagePlatformActions.usesShareSheet;
+    _isCopyingOrSharing = true;
     try {
       await runGuardedUiAction(context, () async {
-        await widget.controller.copyOrShareGeneratedImage(
+        await targetController.copyOrShareGeneratedImage(
           record,
           promptText: resolvedPrompt,
         );
@@ -429,29 +450,48 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         }
       }, errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました');
     } finally {
+      if (identical(widget.controller, targetController)) {
+        _isCopyingOrSharing = false;
+      }
       _requestCompareFocus();
     }
   }
 
   Future<void> _restoreToWorkspace(GenerationSession session) async {
+    if (_isRestoring) return;
     final targetController = widget.controller;
-    await runGuardedUiAction(context, () async {
-      final result = await targetController.restoreSessionToWorkspace(session);
-      if (!mounted || !identical(widget.controller, targetController)) return;
-      if (result == null) {
-        final notice = targetController.lastGlobalNotice;
-        if (notice != null && notice.isNotEmpty) {
-          ScaffoldMessenger.maybeOf(context)
-              ?.showSnackBar(SnackBar(content: Text(notice)));
+    final prevNotice = targetController.lastGlobalNotice;
+    setState(() => _isRestoring = true);
+    try {
+      await runGuardedUiAction(context, () async {
+        final result = await targetController.restoreSessionToWorkspace(
+          session,
+        );
+        if (!mounted || !identical(widget.controller, targetController)) return;
+        if (result == null) {
+          final notice = targetController.lastGlobalNotice;
+          if (notice != null && notice.isNotEmpty && notice != prevNotice) {
+            ScaffoldMessenger.maybeOf(context)
+                ?.showSnackBar(SnackBar(content: Text(notice)));
+          }
+          return;
         }
-        return;
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(result.message)));
+        final route = ModalRoute.of(context);
+        if ((route?.isCurrent ?? false) && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      }, errorPrefix: 'ワークスペースへの復元に失敗しました');
+    } finally {
+      if (mounted) {
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isRestoring = false);
+        }
+      } else {
+        _isRestoring = false;
       }
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(SnackBar(content: Text(result.message)));
-      if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
-    }, errorPrefix: 'ワークスペースへの復元に失敗しました');
+    }
   }
 
   int _quadPageCount(int totalImages) =>
@@ -480,20 +520,23 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     }
     if (ModalRoute.of(context)?.isCurrent != true) return;
 
+    final hardware = HardwareKeyboard.instance;
+    final hasModifier =
+        hardware.isControlPressed ||
+        hardware.isAltPressed ||
+        hardware.isMetaPressed;
+
     if (_viewMode == CompareViewMode.sideBySide &&
         _abSubMode == AbCompareSubMode.flicker &&
         key == LogicalKeyboardKey.space) {
-      if (event is KeyDownEvent && !_flickerSpaceHeld) {
+      if (event is KeyDownEvent && !hasModifier && !_flickerSpaceHeld) {
         setState(() => _flickerSpaceHeld = true);
       }
       return;
     }
 
     if (event is! KeyDownEvent) return;
-    final hardware = HardwareKeyboard.instance;
-    if (hardware.isControlPressed ||
-        hardware.isAltPressed ||
-        hardware.isMetaPressed) {
+    if (hasModifier) {
       return;
     }
 
@@ -507,13 +550,14 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     }
 
     final pageCount = _quadPageCount(images.length);
+    final safePage = _quadPageIndex.clamp(0, pageCount - 1);
     if (_viewMode == CompareViewMode.quad && pageCount > 1) {
       if (key == LogicalKeyboardKey.bracketLeft || event.character == '[') {
-        _setQuadPage(_quadPageIndex - 1, pageCount);
+        _setQuadPage(safePage - 1, pageCount);
         return;
       }
       if (key == LogicalKeyboardKey.bracketRight || event.character == ']') {
-        _setQuadPage(_quadPageIndex + 1, pageCount);
+        _setQuadPage(safePage + 1, pageCount);
         return;
       }
     }
@@ -530,7 +574,6 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     GeneratedImageRecord? target;
     switch (_viewMode) {
       case CompareViewMode.quad:
-        final safePage = _quadPageIndex.clamp(0, pageCount - 1);
         final pageStart = safePage * 4;
         final targetIndex = pageStart + digitIndex;
         if (targetIndex < images.length) {
@@ -538,13 +581,25 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         }
       case CompareViewMode.sideBySide:
         if (digitIndex == 0) {
-          target = images[_compareIndexA.clamp(0, images.length - 1)];
+          target = images[_resolveImageIndex(
+            images,
+            imageId: _compareImageIdA,
+            fallbackIndex: _compareIndexA,
+          )];
         } else if (digitIndex == 1) {
-          target = images[_compareIndexB.clamp(0, images.length - 1)];
+          target = images[_resolveImageIndex(
+            images,
+            imageId: _compareImageIdB,
+            fallbackIndex: _compareIndexB,
+          )];
         }
       case CompareViewMode.single:
         if (digitIndex == 0) {
-          target = images[_selectedSingleIndex.clamp(0, images.length - 1)];
+          target = images[_resolveImageIndex(
+            images,
+            imageId: _selectedSingleImageId,
+            fallbackIndex: _selectedSingleIndex,
+          )];
         }
     }
 
@@ -606,7 +661,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 IconButton(
                   tooltip: 'ワークスペースへ復元',
                   icon: const Icon(Icons.settings_backup_restore),
-                  onPressed: () => _restoreToWorkspace(session),
+                  onPressed: _isRestoring
+                      ? null
+                      : () => _restoreToWorkspace(session),
                 ),
                 IconButton(
                   tooltip: 'ズームをリセット (Z)',
@@ -626,12 +683,24 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   onSelected: (value) {
                     if (value == 'single' && images.isNotEmpty) {
                       final idx = _viewMode == CompareViewMode.single
-                          ? _selectedSingleIndex.clamp(0, images.length - 1)
+                          ? _resolveImageIndex(
+                              images,
+                              imageId: _selectedSingleImageId,
+                              fallbackIndex: _selectedSingleIndex,
+                            )
                           : (_viewMode == CompareViewMode.sideBySide
                                 ? (_abSubMode == AbCompareSubMode.flicker &&
                                           _isFlickerShowingB
-                                      ? _compareIndexB.clamp(0, images.length - 1)
-                                      : _compareIndexA.clamp(0, images.length - 1))
+                                      ? _resolveImageIndex(
+                                          images,
+                                          imageId: _compareImageIdB,
+                                          fallbackIndex: _compareIndexB,
+                                        )
+                                      : _resolveImageIndex(
+                                          images,
+                                          imageId: _compareImageIdA,
+                                          fallbackIndex: _compareIndexA,
+                                        ))
                                 : (_quadPageIndex.clamp(
                                         0,
                                         _quadPageCount(images.length) - 1,
@@ -701,6 +770,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ],
                         selected: {_viewMode},
                         onSelectionChanged: (s) {
+                          if (_viewMode != s.first) {
+                            _resetZoom();
+                            _lastInteractedPaneIndex = 0;
+                          }
                           setState(() {
                             _viewMode = s.first;
                             _flickerSpaceHeld = false;
@@ -828,8 +901,16 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         );
 
       case CompareViewMode.sideBySide:
-        final idxA = _compareIndexA.clamp(0, images.length - 1);
-        final idxB = _compareIndexB.clamp(0, images.length - 1);
+        final idxA = _resolveImageIndex(
+          images,
+          imageId: _compareImageIdA,
+          fallbackIndex: _compareIndexA,
+        );
+        final idxB = _resolveImageIndex(
+          images,
+          imageId: _compareImageIdB,
+          fallbackIndex: _compareIndexB,
+        );
         final recordA = images[idxA];
         final recordB = images[idxB];
         return Column(
@@ -857,6 +938,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                     ],
                     selected: {_abSubMode},
                     onSelectionChanged: (s) {
+                      if (_abSubMode != s.first) {
+                        _resetZoom();
+                        _lastInteractedPaneIndex = 0;
+                      }
                       setState(() {
                         _abSubMode = s.first;
                         _flickerSpaceHeld = false;
@@ -880,7 +965,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                           ),
                         ),
                         onChanged: (v) {
-                          if (v != null) setState(() => _compareIndexA = v);
+                          if (v != null) {
+                            setState(() {
+                              _compareIndexA = v;
+                              _compareImageIdA = images[v].id;
+                            });
+                          }
                           _requestCompareFocus();
                         },
                       ),
@@ -902,7 +992,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                           ),
                         ),
                         onChanged: (v) {
-                          if (v != null) setState(() => _compareIndexB = v);
+                          if (v != null) {
+                            setState(() {
+                              _compareIndexB = v;
+                              _compareImageIdB = images[v].id;
+                            });
+                          }
                           _requestCompareFocus();
                         },
                       ),
@@ -949,7 +1044,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         );
 
       case CompareViewMode.single:
-        final idx = _selectedSingleIndex.clamp(0, images.length - 1);
+        final idx = _resolveImageIndex(
+          images,
+          imageId: _selectedSingleImageId,
+          fallbackIndex: _selectedSingleIndex,
+        );
         return Column(
           children: [
             SizedBox(
@@ -968,7 +1067,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   ),
                   selected: idx == i,
                   onSelected: (_) {
-                    setState(() => _selectedSingleIndex = i);
+                    setState(() {
+                      _selectedSingleIndex = i;
+                      _selectedSingleImageId = images[i].id;
+                    });
                     _requestCompareFocus();
                   },
                 ),
@@ -998,22 +1100,22 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         Expanded(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final width = constraints.maxWidth;
-                final safeWidth = width.isFinite && width > 0 ? width : 0.0;
-                final splitX = (safeWidth * _wipeFraction).clamp(
-                  0.0,
-                  safeWidth,
-                );
-                return Container(
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerLowest,
-                    border: Border.all(color: theme.dividerColor, width: 1.5),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
+            child: Container(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerLowest,
+                border: Border.all(color: theme.dividerColor, width: 1.5),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  final safeWidth = width.isFinite && width > 0 ? width : 0.0;
+                  final splitX = (safeWidth * _wipeFraction).clamp(
+                    0.0,
+                    safeWidth,
+                  );
+                  return Stack(
                     fit: StackFit.expand,
                     children: [
                       InteractiveViewer(
@@ -1125,9 +1227,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                       ),
                     ],
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -1213,7 +1315,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                                 setState(
                                   () => _flickerToggledB = !_flickerToggledB,
                                 );
-                                _focusNode.requestFocus();
+                                _requestCompareFocus();
                               },
                               icon: const Icon(Icons.swap_horiz, size: 16),
                               label: const Text('A/B 切替'),
@@ -1244,7 +1346,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
                     setState(() => _flickerToggledB = !_flickerToggledB);
-                    _focusNode.requestFocus();
+                    _requestCompareFocus();
                   },
                   child: Stack(
                   fit: StackFit.expand,

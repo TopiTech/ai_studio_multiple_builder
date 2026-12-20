@@ -152,7 +152,12 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
-  return OnCreate();
+  if (!OnCreate()) {
+    Destroy();
+    return false;
+  }
+
+  return true;
 }
 
 bool Win32Window::Show() {
@@ -173,7 +178,11 @@ LRESULT CALLBACK Win32Window::WndProc(HWND const window,
     EnableFullDpiSupportIfAvailable(window);
     that->window_handle_ = window;
   } else if (Win32Window* that = GetThisFromHandle(window)) {
-    return that->MessageHandler(window, message, wparam, lparam);
+    LRESULT result = that->MessageHandler(window, message, wparam, lparam);
+    if (message == WM_NCDESTROY) {
+      SetWindowLongPtr(window, GWLP_USERDATA, 0);
+    }
+    return result;
   }
 
   return DefWindowProc(window, message, wparam, lparam);
@@ -214,7 +223,7 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
         SetFocus(child_content_);
       }
       return 0;
@@ -229,6 +238,7 @@ Win32Window::MessageHandler(HWND hwnd,
 
 void Win32Window::Destroy() {
   OnDestroy();
+  child_content_ = nullptr;
 
   if (window_handle_) {
     DestroyWindow(window_handle_);
@@ -256,8 +266,10 @@ void Win32Window::SetChildContent(HWND content) {
 }
 
 RECT Win32Window::GetClientArea() {
-  RECT frame;
-  GetClientRect(window_handle_, &frame);
+  RECT frame{};
+  if (window_handle_ != nullptr) {
+    GetClientRect(window_handle_, &frame);
+  }
   return frame;
 }
 

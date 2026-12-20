@@ -315,13 +315,14 @@ class LibraryRepository {
 
   static final RegExp _invalidSessionIdChars = RegExp(r'[\x00-\x1F\x7F:<>\"|?*]');
   static final RegExp _windowsReservedDeviceName = RegExp(
-    r'^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(\..*)?$',
+    r'^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])$',
     caseSensitive: false,
   );
   static const int _maxSessionIdLength = 128;
 
   Directory _resolveSessionDir(Directory rootDir, String sessionId) {
     final trimmed = sessionId.trim();
+    final stem = trimmed.split('.').first.trim();
     if (trimmed.isEmpty ||
         trimmed != sessionId ||
         trimmed.length > _maxSessionIdLength ||
@@ -332,7 +333,7 @@ class LibraryRepository {
         trimmed == '..' ||
         trimmed.endsWith('.') ||
         trimmed.endsWith(' ') ||
-        _windowsReservedDeviceName.hasMatch(trimmed)) {
+        _windowsReservedDeviceName.hasMatch(stem)) {
       throw ArgumentError.value(sessionId, 'sessionId', 'Invalid session id');
     }
     final rootCanonical = _normalizePathForCompare(rootDir.absolute.path);
@@ -638,6 +639,7 @@ class LibraryRepository {
     if (!onlyWithImages) {
       final rows = await db.query(
         'sessions',
+        where: "typeof(id) = 'text' AND id != ''",
         orderBy: 'created_at DESC, rowid DESC',
         limit: 1,
       );
@@ -651,37 +653,65 @@ class LibraryRepository {
       );
     }
 
-    final checkedEmptyIds = <String>[];
+    int? cursorCreatedAt;
+    int? cursorRowId;
     while (true) {
       final whereParts = <String>[
+        "typeof(id) = 'text' AND id != ''",
         'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)',
       ];
       final whereArgs = <Object?>[];
-      if (checkedEmptyIds.isNotEmpty) {
-        final placeholders = List.filled(checkedEmptyIds.length, '?').join(', ');
-        whereParts.add('id NOT IN ($placeholders)');
-        whereArgs.addAll(checkedEmptyIds);
+      if (cursorCreatedAt != null && cursorRowId != null) {
+        whereParts.add(
+          '(created_at < ? OR (created_at = ? AND rowid < ?))',
+        );
+        whereArgs.addAll([cursorCreatedAt, cursorCreatedAt, cursorRowId]);
       }
       final rows = await db.query(
         'sessions',
+        columns: const [
+          'rowid AS _cursor_rowid',
+          'id',
+          'prompt',
+          'reference_image_paths',
+          'source_mode',
+          'model_id',
+          'aspect_ratio',
+          'created_at',
+        ],
         where: whereParts.join(' AND '),
         whereArgs: whereArgs.isEmpty ? null : whereArgs,
         orderBy: 'created_at DESC, rowid DESC',
         limit: 1,
       );
       if (rows.isEmpty) return null;
-      final rawSessionId = rows.first['id'];
-      if (rawSessionId is! String || rawSessionId.isEmpty) return null;
-      final sessionId = rawSessionId;
-      final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
-      final images = imagesBySession[sessionId] ?? const [];
-      if (images.isNotEmpty) {
-        return GenerationSession.fromDbMap(
-          rows.first,
-          images: images,
-        );
+      final row = rows.first;
+      final rawSessionId = row['id'];
+      final rawCursorCreatedAt = row['created_at'];
+      final rawCursorRowId = row['_cursor_rowid'];
+      final nextCreatedAt = rawCursorCreatedAt is int
+          ? rawCursorCreatedAt
+          : (rawCursorCreatedAt is num ? rawCursorCreatedAt.toInt() : null);
+      final nextRowId = rawCursorRowId is int
+          ? rawCursorRowId
+          : (rawCursorRowId is num ? rawCursorRowId.toInt() : null);
+      if (rawSessionId is String && rawSessionId.isNotEmpty) {
+        final imagesBySession = await _loadImagesForSessionIds(db, [
+          rawSessionId,
+        ]);
+        final images = imagesBySession[rawSessionId] ?? const [];
+        if (images.isNotEmpty) {
+          return GenerationSession.fromDbMap(
+            row,
+            images: images,
+          );
+        }
       }
-      checkedEmptyIds.add(sessionId);
+      if (nextCreatedAt == null || nextRowId == null) {
+        return null;
+      }
+      cursorCreatedAt = nextCreatedAt;
+      cursorRowId = nextRowId;
     }
   }
 
@@ -904,6 +934,7 @@ class LibraryRepository {
 
     final runTag = _uuid.v4().substring(0, 8);
     final staged = <({File tempFile, File destFile, File backupFile})>[];
+    final pendingTempFiles = <File>[];
     final backups = <({File destFile, File backupFile})>[];
     final installedNew = <File>[];
 
@@ -917,6 +948,7 @@ class LibraryRepository {
         final backupFile = File(
           p.join(targetDir.path, '.aistudio_bak_${runTag}_$i'),
         );
+        pendingTempFiles.add(tempFile);
         await entry.sourceFile.copy(tempFile.path);
         staged.add((
           tempFile: tempFile,
@@ -933,6 +965,7 @@ class LibraryRepository {
         final backupFile = File(
           p.join(targetDir.path, '.aistudio_bak_${runTag}_meta'),
         );
+        pendingTempFiles.add(tempFile);
         await tempFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
         staged.add((
           tempFile: tempFile,
@@ -946,7 +979,28 @@ class LibraryRepository {
           item.destFile.path,
           followLinks: false,
         );
-        final hadExisting = destType != FileSystemEntityType.notFound;
+        if (destType != FileSystemEntityType.notFound &&
+            destType != FileSystemEntityType.file) {
+          throw FileSystemException(
+            'エクスポート先に同名ディレクトリまたはシンボリックリンクが存在します',
+            item.destFile.path,
+          );
+        }
+      }
+
+      for (final item in staged) {
+        final destType = await FileSystemEntity.type(
+          item.destFile.path,
+          followLinks: false,
+        );
+        if (destType != FileSystemEntityType.notFound &&
+            destType != FileSystemEntityType.file) {
+          throw FileSystemException(
+            'エクスポート先に同名ディレクトリまたはシンボリックリンクが存在します',
+            item.destFile.path,
+          );
+        }
+        final hadExisting = destType == FileSystemEntityType.file;
         if (hadExisting) {
           await item.destFile.rename(item.backupFile.path);
           backups.add((destFile: item.destFile, backupFile: item.backupFile));
@@ -976,10 +1030,10 @@ class LibraryRepository {
           }
         } catch (_) {}
       }
-      for (final item in staged) {
+      for (final tempFile in pendingTempFiles) {
         try {
-          if (await item.tempFile.exists()) {
-            await item.tempFile.delete();
+          if (await tempFile.exists()) {
+            await tempFile.delete();
           }
         } catch (_) {}
       }
@@ -1469,6 +1523,7 @@ class LibraryRepository {
     int deletedSessions,
     int freedBytes,
     List<String> deletedSessionIds,
+    Set<String> deletedImageIds,
   })> purgeRejectedImages({
     Set<String> protectedSessionIds = const {},
   }) async {
@@ -1487,6 +1542,7 @@ class LibraryRepository {
         return (
           deletedImages: 0,
           deletedSessionIds: const <String>[],
+          deletedImageIds: const <String>{},
           candidateFilePaths: const <String>[],
           affectedSessionIds: const <String>{},
         );
@@ -1560,6 +1616,7 @@ class LibraryRepository {
       return (
         deletedImages: removedCount,
         deletedSessionIds: deletedSessionIds,
+        deletedImageIds: idsToDelete.toSet(),
         candidateFilePaths: candidateFilePaths,
         affectedSessionIds: affectedSessionIds,
       );
@@ -1571,6 +1628,7 @@ class LibraryRepository {
         deletedSessions: 0,
         freedBytes: 0,
         deletedSessionIds: const <String>[],
+        deletedImageIds: const <String>{},
       );
     }
 
@@ -1626,9 +1684,21 @@ class LibraryRepository {
       }
       try {
         final dir = await _resolveVerifiedSessionDir(rootDir, sessionId);
-        if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
-          await _deleteDirectoryWithRetry(dir);
+        final dirType = await FileSystemEntity.type(
+          dir.path,
+          followLinks: false,
+        );
+        if (dirType != FileSystemEntityType.directory) continue;
+        if (!await dir.list(followLinks: false).isEmpty) continue;
+        // Re-check protection after async directory listing to avoid racing
+        // with concurrent saveImageBytes into the same session directory.
+        if (_isProtectedSessionMatch(
+          sessionId,
+          _effectiveProtectedSessionIds(protectedSessionIds),
+        )) {
+          continue;
         }
+        await dir.delete();
       } catch (e) {
         debugPrint(
           'LibraryRepository: failed to remove empty session dir '
@@ -1649,6 +1719,7 @@ class LibraryRepository {
       deletedSessions: txnResult.deletedSessionIds.length,
       freedBytes: freedBytes,
       deletedSessionIds: txnResult.deletedSessionIds,
+      deletedImageIds: txnResult.deletedImageIds,
     );
   }
 
@@ -2216,9 +2287,11 @@ class LibraryRepository {
       } catch (_) {}
     }
     final db = _db;
-    _db = null;
     if (db != null && db.isOpen) {
       await db.close();
+    }
+    if (identical(_db, db) && (db == null || !db.isOpen)) {
+      _db = null;
     }
   }
 }

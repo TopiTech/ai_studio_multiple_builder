@@ -1905,3 +1905,134 @@ test('14. ISSUE-21: trailing user turn returns null, thinking minimal rejects lo
     assert.equal(resUndef.imageCount, 0);
   }
 });
+
+test('15. Batch 4: visually hidden check, trailing user turn isolation, untyped blob sniffing, scheme/credentials guard, nonce privacy, observer disable, coalescing, and full-width Japanese match', async () => {
+  // (a) isVisible rejects .cdk-visually-hidden even when viewport is visible.
+  {
+    const h = createHarness();
+    h.document.documentElement.clientWidth = 1280;
+    h.document.documentElement.clientHeight = 720;
+    const announcer = h.el('div', {
+      class: 'cdk-live-announcer-element cdk-visually-hidden',
+      role: 'alert',
+      textContent: 'rate limit exceeded 429',
+      rect: { width: 1, height: 1 },
+    });
+    h.document.body.appendChild(announcer);
+    assert.equal(h.context.isVisible(announcer), false);
+    assert.equal(h.context.__aiStudioScanErrorBanners(h.document).rateLimited, false);
+  }
+
+  // (b) collectAutoCandidates returns [] when turns exist and trailing turn is a user turn.
+  {
+    const h = createHarness();
+    const modelTurn = h.el('ms-chat-turn');
+    modelTurn.appendChild(h.el('img', {
+      src: 'blob:https://aistudio.google.com/old-model-img',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    const userTurn = h.el('ms-chat-turn', { 'data-author': 'user' });
+    userTurn.appendChild(h.el('img', {
+      src: 'blob:https://aistudio.google.com/user-ref-img',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    h.document.body.appendChild(modelTurn);
+    h.document.body.appendChild(userTurn);
+
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 64,
+      selectors: ['img'],
+      autoCaptureEnabled: false,
+    });
+    // Observer must not stay installed when autoCaptureEnabled is false.
+    assert.equal(h.window.__aiStudioMultiObserverInstalled, false);
+
+    // Status check with trailing user turn must not report old images as uncaptured auto candidates.
+    const capStatus = h.window.__aiStudioMultiGetCaptureStatus();
+    assert.equal(capStatus.uncapturedCount, 0);
+  }
+
+  // (c) captureNonce is kept out of window.__aiStudioMultiConfig and sent in onImageCaptured payload.
+  //     Non-HTTPS google host gets omitted/rejected by scheme allowlist.
+  {
+    const h = createHarness({
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'image/png' },
+        blob: async () => new FakeBlob([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' }),
+      }),
+    });
+    const okImg = h.el('img', {
+      src: 'https://aistudio.google.com/ok.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    });
+    const httpLoopbackImg = h.el('img', {
+      src: 'http://127.0.0.1:9999/secret.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    });
+    // Duplicate img element with identical src must only be captured once.
+    const dupImg = h.el('img', {
+      src: 'https://aistudio.google.com/ok.png',
+      complete: true,
+      naturalWidth: 0,
+      naturalHeight: 0,
+    });
+    h.document.body.appendChild(okImg);
+    h.document.body.appendChild(httpLoopbackImg);
+    h.document.body.appendChild(dupImg);
+
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 0,
+      selectors: ['img'],
+      autoCaptureEnabled: false,
+      captureNonce: 'secret-nonce-123',
+    });
+    assert.equal(h.window.__aiStudioMultiConfig.captureNonce, undefined);
+    await h.timers.runUntilSettled(h.window.__aiStudioMultiManualScan());
+    const sentPayloads = h.callHandlerCalls.filter((c) => c.name === 'onImageCaptured').map((c) => c.payload);
+    assert.equal(sentPayloads.length, 1);
+    assert.equal(sentPayloads[0].nonce, 'secret-nonce-123');
+    assert.equal(h.fetchCalls.length, 1);
+    assert.equal(h.fetchCalls[0].url, 'https://aistudio.google.com/ok.png');
+  }
+
+  // (d) apply_run_settings.js dismissOverlay does not dispatch Escape when no overlay is open,
+  //     and full-width Japanese punctuation matches thinking option cleanly.
+  {
+    let escapeDispatched = 0;
+    const h = createHarness();
+    const origDispatch = h.document.dispatchEvent.bind(h.document);
+    h.document.dispatchEvent = (ev) => {
+      if (ev && ev.key === 'Escape') escapeDispatched++;
+      return origDispatch(ev);
+    };
+    const panel = h.el('ms-run-settings');
+    const combo = h.el('mat-select', { role: 'combobox', 'aria-label': 'Thinking level' });
+    const valueEl = h.el('span', { class: 'mat-mdc-select-value-text', textContent: '最小（最速）' });
+    combo.appendChild(valueEl);
+    panel.appendChild(combo);
+    h.document.body.appendChild(panel);
+
+    const report = JSON.parse(
+      await h.timers.runUntilSettled(
+        h.context.aiStudioApplyRunSettings({
+          thinkingLevel: 'minimal',
+          selectors: DEFAULT_SELECTORS,
+        }),
+      ),
+    );
+    assert.equal(report.results.thinkingLevel.status, 'already_set');
+    assert.equal(escapeDispatched, 0);
+  }
+});

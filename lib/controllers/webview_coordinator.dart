@@ -218,11 +218,17 @@ class WebViewCoordinator extends ChangeNotifier {
   final List<int> _settingsSyncSeq = List.filled(4, 0);
   final List<bool> _pendingRunSettingsSyncOnLoad = List.filled(4, false);
   final List<Future<void>?> _paneRunSettingsQueues = List.filled(4, null);
+  final List<String?> _paneCaptureNonces = List.filled(4, null);
   final List<int> _paneResetGen = List.filled(4, 0);
   int _settingsBatchSeq = 0;
   int _navigationSeq = 0;
   int _broadcastSubmitEpoch = 0;
   final List<int> _paneNavigationSeq = List.filled(4, 0);
+
+  int nextSubmitEpoch() => ++_broadcastSubmitEpoch;
+
+  String? captureNonceForPane(int paneIndex) =>
+      isValidPaneIndex(paneIndex) ? _paneCaptureNonces[paneIndex] : null;
 
   String? _activeSessionId;
   String? get activeSessionId => _activeSessionId;
@@ -261,6 +267,8 @@ class WebViewCoordinator extends ChangeNotifier {
     if (_isDisposed) return;
     _isDisposed = true;
     _webControllers.fillRange(0, _webControllers.length, null);
+    _paneRunSettingsQueues.fillRange(0, _paneRunSettingsQueues.length, null);
+    _paneCaptureNonces.fillRange(0, _paneCaptureNonces.length, null);
     super.dispose();
   }
 
@@ -477,14 +485,20 @@ class WebViewCoordinator extends ChangeNotifier {
     }
   }
 
-  void clearRejectedLatestRecords() {
+  void clearRejectedLatestRecords({Set<String>? deletedImageIds}) {
     var changed = false;
-    if (_latestCapturedImage?.record.status == ReviewStatus.rejected) {
+    bool isPurged(GeneratedImageRecord? rec) {
+      if (rec == null) return false;
+      if (deletedImageIds != null) return deletedImageIds.contains(rec.id);
+      return rec.status == ReviewStatus.rejected;
+    }
+
+    if (isPurged(_latestCapturedImage?.record)) {
       _latestCapturedImage = null;
       changed = true;
     }
     for (var i = 0; i < _paneStates.length; i++) {
-      if (_paneStates[i].latestRecord?.status == ReviewStatus.rejected) {
+      if (isPurged(_paneStates[i].latestRecord)) {
         _paneStates[i] = _paneStates[i].copyWith(clearLatestRecord: true);
         changed = true;
       }
@@ -526,6 +540,8 @@ class WebViewCoordinator extends ChangeNotifier {
     if (!isValidPaneIndex(paneIndex)) return;
     _paneResetGen[paneIndex]++;
     _webControllers[paneIndex] = null;
+    _paneCaptureNonces[paneIndex] = null;
+    _paneRunSettingsQueues[paneIndex] = null;
     _paneWasOnLoginPage[paneIndex] = false;
     _settingsSyncSeq[paneIndex]++;
     _pendingRunSettingsSyncOnLoad[paneIndex] = false;
@@ -706,6 +722,7 @@ class WebViewCoordinator extends ChangeNotifier {
     resetSessionContext();
     final count = _activePaneCount();
     final navigatedPanes = <int>[];
+    final navigatedPaneSeqs = <int, int>{};
     final sameUrlPanes = <int>[];
     var loadedOrder = 0;
     for (var i = 0; i < count; i++) {
@@ -740,6 +757,7 @@ class WebViewCoordinator extends ChangeNotifier {
       }
       if (!identical(_webControllers[i], controller)) continue;
       loadedOrder++;
+      navigatedPaneSeqs[i] = ++_paneNavigationSeq[i];
       if (_isWebViewImageMode) {
         _pendingRunSettingsSyncOnLoad[i] = true;
         navigatedPanes.add(i);
@@ -751,6 +769,7 @@ class WebViewCoordinator extends ChangeNotifier {
       } catch (_) {
         _pendingRunSettingsSyncOnLoad[i] = false;
         navigatedPanes.remove(i);
+        navigatedPaneSeqs.remove(i);
       }
     }
     if (sameUrlPanes.isNotEmpty &&
@@ -768,7 +787,13 @@ class WebViewCoordinator extends ChangeNotifier {
       );
     }
     if (navigatedPanes.isNotEmpty) {
-      safeUnawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
+      safeUnawaited(
+        _runFallbackRunSettingsSync(
+          navigatedPanes,
+          navSeq: navSeq,
+          paneNavSeqs: navigatedPaneSeqs,
+        ),
+      );
     }
   }
 
@@ -827,9 +852,18 @@ class WebViewCoordinator extends ChangeNotifier {
     }
   }
 
-  void registerWebController(int paneIndex, InAppWebViewController controller) {
+  void registerWebController(
+    int paneIndex,
+    InAppWebViewController controller, {
+    String? captureNonce,
+  }) {
     if (_isDisposed || !isValidPaneIndex(paneIndex)) return;
     _webControllers[paneIndex] = controller;
+    if (captureNonce != null && captureNonce.isNotEmpty) {
+      _paneCaptureNonces[paneIndex] = captureNonce;
+    } else {
+      _paneCaptureNonces[paneIndex] = null;
+    }
   }
 
   void unregisterWebController(
@@ -839,10 +873,19 @@ class WebViewCoordinator extends ChangeNotifier {
   }) {
     if (!isValidPaneIndex(paneIndex)) return;
     if (identical(_webControllers[paneIndex], controller)) {
+      _paneResetGen[paneIndex]++;
+      _settingsSyncSeq[paneIndex]++;
       _webControllers[paneIndex] = null;
-      if (_paneStates[paneIndex].isWebLoading) {
-        _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+      _paneCaptureNonces[paneIndex] = null;
+      _paneRunSettingsQueues[paneIndex] = null;
+      _paneWasOnLoginPage[paneIndex] = false;
+      _pendingRunSettingsSyncOnLoad[paneIndex] = false;
+      final current = _paneStates[paneIndex];
+      final changed = current.isWebLoading || current.currentUrl.isNotEmpty;
+      if (changed) {
+        _paneStates[paneIndex] = current.copyWith(
           isWebLoading: false,
+          currentUrl: '',
         );
         if (notify) {
           _safeNotifyListeners();
@@ -854,9 +897,7 @@ class WebViewCoordinator extends ChangeNotifier {
   }
 
   void updateWebPaneLoading(int paneIndex, bool loading, {String? url}) {
-    if (_isDisposed ||
-        !isValidPaneIndex(paneIndex) ||
-        _mode() != WorkspaceMode.webview) {
+    if (_isDisposed || !isValidPaneIndex(paneIndex)) {
       return;
     }
     final previousUrl = _paneStates[paneIndex].currentUrl;
@@ -891,22 +932,27 @@ class WebViewCoordinator extends ChangeNotifier {
       _safeNotifyListeners();
     }
 
-    if (!loading) {
+    if (!loading && _mode() == WorkspaceMode.webview) {
       _handleLoginTransitionIfNeeded(paneIndex, effectiveUrl);
     }
   }
 
   void updateWebPaneVisitedUrl(int paneIndex, String? url) {
-    if (!isValidPaneIndex(paneIndex) || url == null || url.isEmpty) return;
-    if (isGoogleLoginUrl(url)) {
+    if (_isDisposed || !isValidPaneIndex(paneIndex) || url == null) return;
+    final trimmedUrl = url.trim();
+    if (trimmedUrl.isEmpty) return;
+    if (isGoogleLoginUrl(trimmedUrl)) {
       _paneWasOnLoginPage[paneIndex] = true;
     }
-    if (_paneStates[paneIndex].currentUrl != url) {
-      _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(currentUrl: url);
+    if (_paneStates[paneIndex].currentUrl != trimmedUrl) {
+      _paneStates[paneIndex] = _paneStates[paneIndex].copyWith(
+        currentUrl: trimmedUrl,
+      );
       _safeNotifyListeners();
     }
-    if (!_paneStates[paneIndex].isWebLoading) {
-      _handleLoginTransitionIfNeeded(paneIndex, url);
+    if (!_paneStates[paneIndex].isWebLoading &&
+        _mode() == WorkspaceMode.webview) {
+      _handleLoginTransitionIfNeeded(paneIndex, trimmedUrl);
     }
   }
 
@@ -966,9 +1012,7 @@ class WebViewCoordinator extends ChangeNotifier {
   }
 
   void updateWebPaneError(int paneIndex, String description) {
-    if (_isDisposed ||
-        !isValidPaneIndex(paneIndex) ||
-        _mode() != WorkspaceMode.webview) {
+    if (_isDisposed || !isValidPaneIndex(paneIndex)) {
       return;
     }
     final current = _paneStates[paneIndex];
@@ -1083,16 +1127,19 @@ class WebViewCoordinator extends ChangeNotifier {
   Future<void> reloadAccountPanes(int accountIndex) async {
     if (_isDisposed) return;
     if (_rejectIfBroadcasting('画面を更新する操作')) return;
+    if (_mode() != WorkspaceMode.webview) return;
     final navSeq = ++_navigationSeq;
     final targetPanes = visiblePanesForAccount(accountIndex);
     final navigatedPanes = <int>[];
+    final navigatedPaneSeqs = <int, int>{};
     var loadedOrder = 0;
     var didResetSession = false;
     for (final paneIndex in targetPanes) {
       if (_isDisposed ||
           navSeq != _navigationSeq ||
           _isBroadcasting() ||
-          _isHeadlessBusy) {
+          _isHeadlessBusy ||
+          _mode() != WorkspaceMode.webview) {
         return;
       }
       final controller = _webControllers[paneIndex];
@@ -1103,7 +1150,8 @@ class WebViewCoordinator extends ChangeNotifier {
             _isDisposed ||
             navSeq != _navigationSeq ||
             _isBroadcasting() ||
-            _isHeadlessBusy) {
+            _isHeadlessBusy ||
+            _mode() != WorkspaceMode.webview) {
           return;
         }
       }
@@ -1112,6 +1160,7 @@ class WebViewCoordinator extends ChangeNotifier {
         resetSessionContext();
         didResetSession = true;
       }
+      navigatedPaneSeqs[paneIndex] = ++_paneNavigationSeq[paneIndex];
       if (_isWebViewImageMode) {
         _markPendingRunSettingsSync(paneIndex);
         navigatedPanes.add(paneIndex);
@@ -1126,16 +1175,24 @@ class WebViewCoordinator extends ChangeNotifier {
       } catch (_) {
         _pendingRunSettingsSyncOnLoad[paneIndex] = false;
         navigatedPanes.remove(paneIndex);
+        navigatedPaneSeqs.remove(paneIndex);
       }
     }
     if (_isDisposed ||
         navSeq != _navigationSeq ||
         _isBroadcasting() ||
-        _isHeadlessBusy) {
+        _isHeadlessBusy ||
+        _mode() != WorkspaceMode.webview) {
       return;
     }
     if (navigatedPanes.isNotEmpty) {
-      safeUnawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
+      safeUnawaited(
+        _runFallbackRunSettingsSync(
+          navigatedPanes,
+          navSeq: navSeq,
+          paneNavSeqs: navigatedPaneSeqs,
+        ),
+      );
     }
     if (loadedOrder > 0) {
       _setGlobalNotice(
@@ -1156,10 +1213,14 @@ class WebViewCoordinator extends ChangeNotifier {
     final cleared = await _profileManager.clearAccountCookies(accountIndex);
     if (_isDisposed) return false;
     final label = _settings().accountLabel(accountIndex);
-    if (_isBroadcasting() || _isHeadlessBusy) {
+    if (_isBroadcasting() ||
+        _isHeadlessBusy ||
+        _mode() != WorkspaceMode.webview) {
       _setGlobalNotice(
         cleared
-            ? '$label からログアウトしました（一斉送信中/自動生成中のため画面の再読み込みはスキップしました）。'
+            ? (_mode() != WorkspaceMode.webview
+                  ? '$label からログアウトしました（API モード中のため画面の再読み込みはスキップしました）。'
+                  : '$label からログアウトしました（一斉送信中/自動生成中のため画面の再読み込みはスキップしました）。')
             : '$label の Cookie 削除に失敗しました。',
         notify: true,
       );
@@ -1170,13 +1231,15 @@ class WebViewCoordinator extends ChangeNotifier {
     if (cleared) {
       final navSeq = ++_navigationSeq;
       final navigatedPanes = <int>[];
+      final navigatedPaneSeqs = <int, int>{};
       var loadedOrder = 0;
       var didResetSession = false;
       for (final paneIndex in targetPanes) {
         if (_isDisposed ||
             navSeq != _navigationSeq ||
             _isBroadcasting() ||
-            _isHeadlessBusy) {
+            _isHeadlessBusy ||
+            _mode() != WorkspaceMode.webview) {
           return true;
         }
         final controller = _webControllers[paneIndex];
@@ -1187,7 +1250,8 @@ class WebViewCoordinator extends ChangeNotifier {
               _isDisposed ||
               navSeq != _navigationSeq ||
               _isBroadcasting() ||
-              _isHeadlessBusy) {
+              _isHeadlessBusy ||
+              _mode() != WorkspaceMode.webview) {
             return true;
           }
         }
@@ -1197,6 +1261,7 @@ class WebViewCoordinator extends ChangeNotifier {
           didResetSession = true;
         }
         _paneWasOnLoginPage[paneIndex] = false;
+        navigatedPaneSeqs[paneIndex] = ++_paneNavigationSeq[paneIndex];
         if (_isWebViewImageMode) {
           _markPendingRunSettingsSync(paneIndex);
           navigatedPanes.add(paneIndex);
@@ -1211,17 +1276,23 @@ class WebViewCoordinator extends ChangeNotifier {
         } catch (_) {
           _pendingRunSettingsSyncOnLoad[paneIndex] = false;
           navigatedPanes.remove(paneIndex);
+          navigatedPaneSeqs.remove(paneIndex);
         }
       }
       if (_isDisposed ||
           navSeq != _navigationSeq ||
           _isBroadcasting() ||
-          _isHeadlessBusy) {
+          _isHeadlessBusy ||
+          _mode() != WorkspaceMode.webview) {
         return true;
       }
       if (navigatedPanes.isNotEmpty) {
         safeUnawaited(
-          _runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq),
+          _runFallbackRunSettingsSync(
+            navigatedPanes,
+            navSeq: navSeq,
+            paneNavSeqs: navigatedPaneSeqs,
+          ),
         );
       }
       notice = loadedOrder > 0
@@ -1287,9 +1358,7 @@ class WebViewCoordinator extends ChangeNotifier {
     final paneNavSeq = ++_paneNavigationSeq[paneIndex];
     final shouldSync =
         _isWebViewImageMode && isConfiguredAiStudioDestination(url);
-    if (shouldSync) {
-      _pendingRunSettingsSyncOnLoad[paneIndex] = true;
-    }
+    _pendingRunSettingsSyncOnLoad[paneIndex] = shouldSync;
     var didLoad = false;
     try {
       await controller
@@ -1323,6 +1392,7 @@ class WebViewCoordinator extends ChangeNotifier {
     final shouldSyncRunSettings = _isWebViewImageMode;
     final count = _activePaneCount();
     final navigatedPanes = <int>[];
+    final navigatedPaneSeqs = <int, int>{};
 
     for (var i = 0; i < count; i++) {
       if (_isDisposed ||
@@ -1346,6 +1416,7 @@ class WebViewCoordinator extends ChangeNotifier {
         }
       }
       if (!identical(_webControllers[i], controller)) continue;
+      navigatedPaneSeqs[i] = ++_paneNavigationSeq[i];
       if (shouldSyncRunSettings) {
         _pendingRunSettingsSyncOnLoad[i] = true;
       }
@@ -1357,11 +1428,18 @@ class WebViewCoordinator extends ChangeNotifier {
       } catch (_) {
         _pendingRunSettingsSyncOnLoad[i] = false;
         navigatedPanes.remove(i);
+        navigatedPaneSeqs.remove(i);
       }
     }
 
     if (navigatedPanes.isNotEmpty) {
-      safeUnawaited(_runFallbackRunSettingsSync(navigatedPanes, navSeq: navSeq));
+      safeUnawaited(
+        _runFallbackRunSettingsSync(
+          navigatedPanes,
+          navSeq: navSeq,
+          paneNavSeqs: navigatedPaneSeqs,
+        ),
+      );
     }
   }
 
@@ -1406,23 +1484,23 @@ class WebViewCoordinator extends ChangeNotifier {
     return reason?.broadcastMessage;
   }
 
-  Future<void> installObserverOnPane(
+  Future<bool> installObserverOnPane(
     int paneIndex, {
     bool forceConfigUpdate = false,
     bool resetPostSubmit = false,
   }) async {
-    if (_isDisposed) return;
-    if (!forceConfigUpdate && _mode() != WorkspaceMode.webview) return;
-    if (!forceConfigUpdate && !_effectiveAutoCapture()) return;
-    if (!isValidPaneIndex(paneIndex)) return;
+    if (_isDisposed) return false;
+    if (!forceConfigUpdate && _mode() != WorkspaceMode.webview) return false;
+    if (!forceConfigUpdate && !_effectiveAutoCapture()) return false;
+    if (!isValidPaneIndex(paneIndex)) return false;
     final controller = _webControllers[paneIndex];
-    if (controller == null) return;
+    if (controller == null) return false;
     final rejection = await checkPaneOriginRejection(paneIndex, controller);
     if (rejection != null ||
         _isDisposed ||
         (!forceConfigUpdate && _mode() != WorkspaceMode.webview) ||
         !identical(_webControllers[paneIndex], controller)) {
-      return;
+      return false;
     }
     final script = AiStudioJsBridge.buildImageObserverScript(
       paneIndex: paneIndex,
@@ -1430,12 +1508,19 @@ class WebViewCoordinator extends ChangeNotifier {
       autoCaptureEnabled: _effectiveAutoCapture(),
       requirePostSubmit: _headlessBatch.isRunning,
       resetPostSubmit: resetPostSubmit,
+      captureNonce: _paneCaptureNonces[paneIndex],
     );
     try {
       await controller
           .evaluateJavascript(source: script)
           .timeout(_webviewCommandTimeout);
-    } catch (_) {}
+      return true;
+    } catch (e) {
+      debugPrint(
+        'installObserverOnPane($paneIndex) failed: ${e.runtimeType}',
+      );
+      return false;
+    }
   }
 
   Future<Map<String, dynamic>?> inspectPaneGenerationStatus(
@@ -1445,7 +1530,11 @@ class WebViewCoordinator extends ChangeNotifier {
     final controller = _webControllers[paneIndex];
     if (controller == null) return null;
     final rejection = await checkPaneOriginRejection(paneIndex, controller);
-    if (_isDisposed || rejection != null) return null;
+    if (_isDisposed ||
+        rejection != null ||
+        !identical(_webControllers[paneIndex], controller)) {
+      return null;
+    }
     try {
       final body = AiStudioJsBridge.buildPaneStatusCheckFunctionBody(
         selectors: _settings().selectorConfig,
@@ -1453,32 +1542,40 @@ class WebViewCoordinator extends ChangeNotifier {
       final res = await controller
           .callAsyncJavaScript(functionBody: body)
           .timeout(const Duration(seconds: 8));
-      if (_isDisposed || res?.error != null) return null;
+      if (_isDisposed ||
+          res?.error != null ||
+          !identical(_webControllers[paneIndex], controller)) {
+        return null;
+      }
       return parseJsReport(res?.value);
     } catch (_) {
       return null;
     }
   }
 
-  Future<void> triggerPaneAutoScanQuietly(
+  Future<bool> triggerPaneAutoScanQuietly(
     int paneIndex, {
     bool installObserver = false,
   }) async {
-    if (_isDisposed || !isValidPaneIndex(paneIndex)) return;
+    if (_isDisposed || !isValidPaneIndex(paneIndex)) return false;
     final controller = _webControllers[paneIndex];
-    if (controller == null) return;
+    if (controller == null) return false;
     try {
+      var observerOk = true;
       if (installObserver) {
-        await installObserverOnPane(paneIndex, forceConfigUpdate: true);
+        observerOk = await installObserverOnPane(
+          paneIndex,
+          forceConfigUpdate: true,
+        );
         if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
-          return;
+          return false;
         }
       }
       final rejection = await checkPaneOriginRejection(paneIndex, controller);
       if (_isDisposed ||
           rejection != null ||
           !identical(_webControllers[paneIndex], controller)) {
-        return;
+        return false;
       }
       await controller
           .evaluateJavascript(
@@ -1486,7 +1583,13 @@ class WebViewCoordinator extends ChangeNotifier {
                 'window.__aiStudioMultiAutoScan && window.__aiStudioMultiAutoScan();',
           )
           .timeout(_webviewCommandTimeout);
-    } catch (_) {}
+      return observerOk;
+    } catch (e) {
+      debugPrint(
+        'triggerPaneAutoScanQuietly($paneIndex) failed: ${e.runtimeType}',
+      );
+      return false;
+    }
   }
 
   Future<bool> _installObserverAndManualScan(
@@ -1738,7 +1841,19 @@ class WebViewCoordinator extends ChangeNotifier {
       paneIndex: paneIndex,
       captureRunSeq: captureBatchRunSeq,
       captureRound: captureBatchRound,
+      isAutoCapture: isAutoCapture,
     );
+    var releasedInFlightSave = false;
+    void releaseInFlightSave() {
+      if (releasedInFlightSave) return;
+      releasedInFlightSave = true;
+      _headlessBatch.endInFlightSave(
+        tracked: trackInFlightHeadlessSave,
+        paneIndex: paneIndex,
+        captureRunSeq: captureBatchRunSeq,
+        captureRound: captureBatchRound,
+      );
+    }
     String? targetSessionId;
 
     try {
@@ -1757,7 +1872,7 @@ class WebViewCoordinator extends ChangeNotifier {
           (!_effectiveAutoCapture() || _mode() != WorkspaceMode.webview)) {
         return (ok: false, permanent: false);
       }
-      if (captureEpoch != _sessionEpoch) return (ok: false, permanent: false);
+      if (captureEpoch != _sessionEpoch) return (ok: false, permanent: true);
       if (validatedPayload == null ||
           validatedPayload.mimeType == null ||
           !ImageMediaUtils.allowedRasterMimeTypes.contains(
@@ -1800,7 +1915,7 @@ class WebViewCoordinator extends ChangeNotifier {
           (!_effectiveAutoCapture() || _mode() != WorkspaceMode.webview)) {
         return (ok: false, permanent: false);
       }
-      if (captureEpoch != _sessionEpoch) return (ok: false, permanent: false);
+      if (captureEpoch != _sessionEpoch) return (ok: false, permanent: true);
       if (bytes.length < 1024) return (ok: false, permanent: true);
       if (bytes.length > _maxCapturedImageBytes) {
         _setPaneStatusIfCaptureCurrent(
@@ -1878,6 +1993,7 @@ class WebViewCoordinator extends ChangeNotifier {
           remainingInBatch: remainingInBatch,
         );
       }
+      releaseInFlightSave();
       _safeNotifyListeners();
       try {
         await _library.refreshLibrary();
@@ -1899,12 +2015,7 @@ class WebViewCoordinator extends ChangeNotifier {
       );
       return (ok: false, permanent: false);
     } finally {
-      _headlessBatch.endInFlightSave(
-        tracked: trackInFlightHeadlessSave,
-        paneIndex: paneIndex,
-        captureRunSeq: captureBatchRunSeq,
-        captureRound: captureBatchRound,
-      );
+      releaseInFlightSave();
     }
   }
 
@@ -1917,7 +2028,6 @@ class WebViewCoordinator extends ChangeNotifier {
     if (controller == null) return;
     final rejection = await checkPaneOriginRejection(paneIndex, controller);
     if (_isDisposed || rejection != null) return;
-    final forcedAtLoadComplete = _pendingRunSettingsSyncOnLoad[paneIndex];
     final shouldProceed = await _delayCancellable(700);
     if (!shouldProceed ||
         _isDisposed ||
@@ -1928,14 +2038,16 @@ class WebViewCoordinator extends ChangeNotifier {
       return;
     }
     if (!identical(_webControllers[paneIndex], controller)) return;
-    final forcedByReload =
-        forcedAtLoadComplete || _pendingRunSettingsSyncOnLoad[paneIndex];
+    final forcedByReload = _pendingRunSettingsSyncOnLoad[paneIndex];
     _pendingRunSettingsSyncOnLoad[paneIndex] = false;
+    final seqBeforeApply = _settingsSyncSeq[paneIndex];
     final applied = await applyRunSettingsToPane(
       paneIndex,
       silent: !forcedByReload,
     );
+    final wasSuperseded = _settingsSyncSeq[paneIndex] > seqBeforeApply + 1;
     if (!applied &&
+        !wasSuperseded &&
         forcedByReload &&
         !_isDisposed &&
         !_isBroadcasting() &&
@@ -2158,7 +2270,13 @@ class WebViewCoordinator extends ChangeNotifier {
       }
       return success;
     } catch (e) {
-      if (_isDisposed || seq != _settingsSyncSeq[paneIndex]) {
+      if (_isDisposed ||
+          _isBroadcasting() ||
+          (!allowDuringHeadlessAutoBatch && _isHeadlessBusy) ||
+          !_isWebViewImageMode ||
+          seq != _settingsSyncSeq[paneIndex] ||
+          !identical(_webControllers[paneIndex], controller) ||
+          _paneStates[paneIndex].isApiGenerating) {
         return false;
       }
       if (!silent) {
@@ -2451,7 +2569,7 @@ class WebViewCoordinator extends ChangeNotifier {
               isBatch: false,
             ),
           );
-          final submitEpoch = ++_broadcastSubmitEpoch;
+          final submitEpoch = nextSubmitEpoch();
           final basePayload =
               baseCall.arguments['payload'] as Map<String, dynamic>;
           final paneArguments = <String, dynamic>{
@@ -2460,12 +2578,26 @@ class WebViewCoordinator extends ChangeNotifier {
               'submitEpoch': submitEpoch,
             },
           };
-          final asyncResult = await controller
-              .callAsyncJavaScript(
-                functionBody: baseCall.functionBody,
-                arguments: paneArguments,
-              )
-              .timeout(const Duration(seconds: 30));
+          final CallAsyncJavaScriptResult? asyncResult;
+          try {
+            asyncResult = await controller
+                .callAsyncJavaScript(
+                  functionBody: baseCall.functionBody,
+                  arguments: paneArguments,
+                )
+                .timeout(const Duration(seconds: 30));
+          } on TimeoutException {
+            unawaited(
+              controller
+                  .evaluateJavascript(
+                    source:
+                        'window.__aiStudioMultiAbortBroadcast?.($submitEpoch);',
+                  )
+                  .timeout(const Duration(seconds: 5))
+                  .then((_) {}, onError: (_) {}),
+            );
+            rethrow;
+          }
           if (_isDisposed || !identical(_webControllers[paneIndex], controller)) {
             skippedCount++;
             return;
@@ -2566,6 +2698,7 @@ class WebViewCoordinator extends ChangeNotifier {
       setPaneStatusMessage: setPaneStatusMessage,
       checkPaneOriginRejection: checkPaneOriginRejection,
       installObserverOnPane: installObserverOnPane,
+      installObserverOnPaneResult: installObserverOnPane,
       applyRunSettingsForBatch: (paneIndex) =>
           applyRunSettingsToPaneInternalQueued(
             paneIndex,
@@ -2574,12 +2707,14 @@ class WebViewCoordinator extends ChangeNotifier {
           ),
       inspectPaneGenerationStatus: inspectPaneGenerationStatus,
       triggerPaneAutoScanQuietly: triggerPaneAutoScanQuietly,
+      triggerPaneAutoScanQuietlyResult: triggerPaneAutoScanQuietly,
       parseJsReport: parseJsReport,
       prepareBatchSession: preparePendingSession,
       computeBroadcastDelays: computeBroadcastDelays,
       computeWebviewExtraSubmitDelays: computeWebviewExtraSubmitDelays,
       accountIndexForPane: accountIndexForPane,
       targetUrlForPane: targetUrlForPane,
+      nextSubmitEpoch: nextSubmitEpoch,
     );
   }
 }

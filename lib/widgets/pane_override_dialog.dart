@@ -31,11 +31,6 @@ class _PaneOverrideDialog extends StatefulWidget {
 }
 
 class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
-  final GlobalKey<FormFieldState<ImageResolution?>> _resolutionFieldKey =
-      GlobalKey<FormFieldState<ImageResolution?>>();
-  final GlobalKey<FormFieldState<ThinkingLevel?>> _thinkingFieldKey =
-      GlobalKey<FormFieldState<ThinkingLevel?>>();
-
   late String? _selectedModel;
   late ImageResolution? _selectedRes;
   late ThinkingLevel? _selectedThink;
@@ -45,20 +40,55 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
   @override
   void initState() {
     super.initState();
-    final initial = widget.controller.paneOverrideForPane(widget.paneIndex);
+    final ctrl = widget.controller;
+    final initial = ctrl.paneOverrideForPane(widget.paneIndex);
     final rawModel = initial?.modelId?.trim();
     _selectedModel = (rawModel == null || rawModel.isEmpty) ? null : rawModel;
-    _selectedRes = initial?.imageResolution;
-    _selectedThink = initial?.thinkingLevel;
+    final isCustomBaseModel =
+        ctrl.mode == WorkspaceMode.api &&
+        ctrl.settings.activeModelPreset == null;
+    final hasCustomSelectedModel =
+        _selectedModel != null &&
+        GeminiImageModelPreset.findByModelId(_selectedModel!) == null;
+    final isCustom =
+        hasCustomSelectedModel ||
+        (_selectedModel == null && isCustomBaseModel);
+    final resolvedPreset = isCustom
+        ? null
+        : (GeminiImageModelPreset.findByModelId(
+                _selectedModel ?? ctrl.selectedImageModelPreset.id,
+              ) ??
+              ctrl.selectedImageModelPreset);
+    final res = initial?.imageResolution;
+    _selectedRes = (res != null &&
+            (isCustom ||
+                resolvedPreset == null ||
+                resolvedPreset.supportedResolutions.contains(res)))
+        ? res
+        : null;
+    final think = initial?.thinkingLevel;
+    final thinkingLocked =
+        !isCustom &&
+        resolvedPreset != null &&
+        (!resolvedPreset.supportsThinking ||
+            resolvedPreset.supportedThinkingLevels.length <= 1);
+    _selectedThink = (!thinkingLocked &&
+            think != null &&
+            (isCustom ||
+                resolvedPreset == null ||
+                resolvedPreset.supportedThinkingLevels.contains(think)))
+        ? think
+        : null;
   }
 
   Future<void> _applyOverride(PaneGenerationOverride? override) async {
     if (_isSaving) return;
     final controller = widget.controller;
     if (controller.isAnyBatchOrBroadcastRunning ||
-        controller.hasActiveApiGeneration) {
+        controller.hasActiveApiGeneration ||
+        controller.isSyncingWebviewSettings) {
       setState(
-        () => _errorText = '生成・一斉送信中はペイン個別設定を変更できません。完了または停止後にお試しください。',
+        () => _errorText = '生成・一斉送信・設定同期中はペイン個別設定を変更できません。完了または停止後にお試しください。',
       );
       return;
     }
@@ -225,19 +255,15 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                                 _selectedThink = null;
                               }
                             });
-                            if (resetRes) {
-                              _resolutionFieldKey.currentState?.didChange(null);
-                            }
-                            if (resetThink) {
-                              _thinkingFieldKey.currentState?.didChange(null);
-                            }
                           },
                   ),
                   const SizedBox(height: 12),
                   KeyedSubtree(
                     key: const ValueKey('pane_override_resolution_dropdown'),
                     child: DropdownButtonFormField<ImageResolution?>(
-                      key: _resolutionFieldKey,
+                      key: ValueKey(
+                        'res_${safeRes?.name ?? 'null'}_${isEffectiveCustomModel ? 'custom' : resolvedPreset.id}',
+                      ),
                       initialValue: safeRes,
                       isExpanded: true,
                       decoration: const InputDecoration(
@@ -268,7 +294,9 @@ class _PaneOverrideDialogState extends State<_PaneOverrideDialog> {
                   KeyedSubtree(
                     key: const ValueKey('pane_override_thinking_dropdown'),
                     child: DropdownButtonFormField<ThinkingLevel?>(
-                      key: _thinkingFieldKey,
+                      key: ValueKey(
+                        'think_${safeThink?.name ?? 'null'}_${thinkingLocked ? 'locked' : (isEffectiveCustomModel ? 'custom' : resolvedPreset.id)}',
+                      ),
                       initialValue: safeThink,
                       isExpanded: true,
                       decoration: InputDecoration(

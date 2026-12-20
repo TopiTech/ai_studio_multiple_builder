@@ -81,6 +81,7 @@ class _ApiPaneCard extends StatefulWidget {
 
 class _ApiPaneCardState extends State<_ApiPaneCard> {
   bool _isExporting = false;
+  bool _isCopyingOrSharing = false;
   final Set<String> _pendingReviewIds = <String>{};
 
   int get paneIndex => widget.paneIndex;
@@ -94,6 +95,7 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
       _isExporting = false;
+      _isCopyingOrSharing = false;
       _pendingReviewIds.clear();
     }
   }
@@ -165,6 +167,8 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
       AddToReferenceResult.duplicate => 'この画像は既に参照画像に追加されています。',
       AddToReferenceResult.limitReached => '参照画像は最大14枚までです。',
       AddToReferenceResult.missingFile => '元画像ファイルが見つかりませんでした。',
+      AddToReferenceResult.busy =>
+        controller.lastGlobalNotice ?? '生成中は参照画像を追加できません。',
     };
     ScaffoldMessenger.maybeOf(context)
         ?.showSnackBar(SnackBar(content: Text(msg)));
@@ -174,15 +178,24 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
     BuildContext context,
     GeneratedImageRecord record,
   ) async {
-    final usesShare = controller.imagePlatformActions.usesShareSheet;
-    await runGuardedUiAction(context, () async {
-      await controller.copyOrShareGeneratedImage(record);
-      if (!usesShare && context.mounted) {
-        ScaffoldMessenger.maybeOf(
-          context,
-        )?.showSnackBar(const SnackBar(content: Text('画像をクリップボードにコピーしました。')));
+    if (_isCopyingOrSharing) return;
+    final targetController = controller;
+    final usesShare = targetController.imagePlatformActions.usesShareSheet;
+    _isCopyingOrSharing = true;
+    try {
+      await runGuardedUiAction(context, () async {
+        await targetController.copyOrShareGeneratedImage(record);
+        if (!usesShare && context.mounted) {
+          ScaffoldMessenger.maybeOf(
+            context,
+          )?.showSnackBar(const SnackBar(content: Text('画像をクリップボードにコピーしました。')));
+        }
+      }, errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました');
+    } finally {
+      if (identical(widget.controller, targetController)) {
+        _isCopyingOrSharing = false;
       }
-    }, errorPrefix: usesShare ? '画像の共有に失敗しました' : 'クリップボードへのコピーに失敗しました');
+    }
   }
 
   @override
@@ -246,7 +259,7 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                         (record != null ? 160.0 : 64.0) * textScale;
                 final badgeMaxWidth = 72.0 * textScale;
                 final reservedBadgeWidth = showOverrideBadge
-                    ? 64.0 * textScale
+                    ? (badgeMaxWidth + 4.0)
                     : 0.0;
                 final reviewRoom = remainingWidth - reservedBadgeWidth;
                 final compactActions = reviewRoom < 176.0;
@@ -317,6 +330,9 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                         constraints: const BoxConstraints(
                           minWidth: 28,
                           minHeight: 28,
+                        ),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         icon: Icon(
                           Icons.tune,
@@ -396,6 +412,9 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                           minWidth: 28,
                           minHeight: 28,
                         ),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                         color: theme.colorScheme.error,
                         icon: const Icon(Icons.stop_circle_outlined),
                         onPressed: () =>
@@ -410,6 +429,9 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                         constraints: const BoxConstraints(
                           minWidth: 28,
                           minHeight: 28,
+                        ),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         icon: const Icon(Icons.refresh),
                         onPressed:
@@ -445,21 +467,24 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
     if (controller.isPaneApiBusy(paneIndex)) {
       final canCancel = controller.isPaneApiCancellable(paneIndex);
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(height: 10),
-            const Text('Gemini API で生成中...'),
-            if (canCancel) ...[
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
               const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: () => controller.cancelSingleApiPane(paneIndex),
-                icon: const Icon(Icons.stop, size: 16),
-                label: const Text('この画面を中止'),
-              ),
+              const Text('Gemini API で生成中...'),
+              if (canCancel) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () => controller.cancelSingleApiPane(paneIndex),
+                  icon: const Icon(Icons.stop, size: 16),
+                  label: const Text('この画面を中止'),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       );
     }

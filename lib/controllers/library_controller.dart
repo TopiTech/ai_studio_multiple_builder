@@ -21,7 +21,7 @@ class LibraryController extends ChangeNotifier {
     required LibraryRepository repository,
     ImageReviewAppliedCallback? onReviewApplied,
     void Function(String sessionId)? onSessionDeleted,
-    VoidCallback? onRejectedImagesPurged,
+    void Function(Set<String> deletedImageIds)? onRejectedImagesPurged,
     CoalescedNotifyRunner? runCoalesced,
     int pageSize = defaultPageSize,
   }) : this._(
@@ -102,7 +102,7 @@ class LibraryController extends ChangeNotifier {
   final LibraryRepository _repository;
   final ImageReviewAppliedCallback? _onReviewApplied;
   final void Function(String sessionId)? _onSessionDeleted;
-  final VoidCallback? _onRejectedImagesPurged;
+  final void Function(Set<String> deletedImageIds)? _onRejectedImagesPurged;
   final CoalescedNotifyRunner? _runCoalesced;
   final int _pageSize;
 
@@ -153,6 +153,12 @@ class LibraryController extends ChangeNotifier {
 
   bool _favoritesOnly = false;
   bool get favoritesOnly => _favoritesOnly;
+
+  String _committedSearchQuery = '';
+  WorkspaceMode? _committedModeFilter;
+  ReviewStatus? _committedStatusFilter;
+  bool _committedFavoritesOnly = false;
+  int _committedLoadedWindowSize = defaultPageSize;
 
   bool _isDisposed = false;
 
@@ -245,9 +251,20 @@ class LibraryController extends ChangeNotifier {
       if (mutationSeq == _libraryMutationSeq) {
         final previous = _sessionsById[sessionId];
         if (session != null) {
-          cacheSession(session);
+          _replaceSessionInMemoryLists(session);
         } else {
           _sessionsById.remove(sessionId);
+          final prevLength = _sessions.length;
+          _sessions = List<GenerationSession>.unmodifiable(
+            _sessions.where((s) => s.id != sessionId),
+          );
+          final removedCount = prevLength - _sessions.length;
+          if (removedCount > 0) {
+            _nextRawOffset = max(0, _nextRawOffset - removedCount);
+          }
+          if (_latestSession?.id == sessionId) {
+            _latestSession = null;
+          }
         }
         if (!_isSameSessionSnapshot(previous, session)) {
           _safeNotifyListeners();
@@ -321,7 +338,7 @@ class LibraryController extends ChangeNotifier {
     if (listIdx >= 0) {
       final nextList = List<GenerationSession>.of(_sessions);
       nextList[listIdx] = updatedSession;
-      _sessions = nextList;
+      _sessions = List<GenerationSession>.unmodifiable(nextList);
     }
   }
 
@@ -389,13 +406,20 @@ class LibraryController extends ChangeNotifier {
     _refreshQueued = true;
     var waitedOnInFlight = false;
     var mutationRetries = 0;
+    Object? lastWaitedError;
+    StackTrace? lastWaitedStack;
     while (!_isDisposed) {
       final inFlight = _inFlightRefresh;
       if (inFlight != null) {
         waitedOnInFlight = true;
         try {
           await inFlight;
-        } catch (_) {}
+          lastWaitedError = null;
+          lastWaitedStack = null;
+        } catch (e, st) {
+          lastWaitedError = e;
+          lastWaitedStack = st;
+        }
         if (identical(_inFlightRefresh, inFlight)) {
           _inFlightRefresh = null;
         }
@@ -405,17 +429,36 @@ class LibraryController extends ChangeNotifier {
         }
         continue;
       }
-      if (!_refreshQueued) return;
+      if (!_refreshQueued) {
+        if (waitedOnInFlight &&
+            !_lastRefreshSucceeded &&
+            !_isRefreshUpToDate(requestedMutationSeq, requestedFilterSeq)) {
+          if (lastWaitedError != null) {
+            Error.throwWithStackTrace(lastWaitedError, lastWaitedStack!);
+          }
+          final storedError = _lastRefreshError;
+          if (storedError != null) {
+            throw storedError;
+          }
+        }
+        return;
+      }
       if (waitedOnInFlight &&
           _isRefreshUpToDate(requestedMutationSeq, requestedFilterSeq)) {
         _refreshQueued = false;
         return;
       }
       _refreshQueued = false;
+      lastWaitedError = null;
+      lastWaitedStack = null;
       final beforeMutationSeq = _libraryMutationSeq;
       final beforeFilterSeq = _libraryFilterSeq;
 
-      final future = _runSingleRefresh();
+      final forceCommitOnMutation =
+          mutationRetries >= _maxRefreshMutationRetries - 1;
+      final future = _runSingleRefresh(
+        forceCommitOnMutation: forceCommitOnMutation,
+      );
       _inFlightRefresh = future;
       try {
         await future;
@@ -429,8 +472,10 @@ class LibraryController extends ChangeNotifier {
           _libraryFilterSeq == beforeFilterSeq) {
         mutationRetries++;
         if (mutationRetries >= _maxRefreshMutationRetries) {
-          _refreshQueued = false;
-          return;
+          mutationRetries = 0;
+          if (!_isRefreshUpToDate(requestedMutationSeq, requestedFilterSeq)) {
+            return;
+          }
         }
       } else {
         mutationRetries = 0;
@@ -438,18 +483,22 @@ class LibraryController extends ChangeNotifier {
     }
   }
 
-  Future<void> _runSingleRefresh() async {
+  Future<void> _runSingleRefresh({bool forceCommitOnMutation = false}) async {
     final seq = ++_libraryRefreshSeq;
     final mutationSeq = _libraryMutationSeq;
     final filterSeq = _libraryFilterSeq;
     final maxWindow = max(maxLoadedWindowSize, _pageSize);
     final windowSize = min(max(_loadedWindowSize, _pageSize), maxWindow);
+    final activeQuery = _searchQuery;
+    final activeMode = _modeFilter;
+    final activeStatus = _statusFilter;
+    final activeFavorites = _favoritesOnly;
     try {
       final sessionsFuture = _repository.listSessions(
-        searchQuery: _searchQuery,
-        modeFilter: _modeFilter,
-        statusFilter: _statusFilter,
-        favoritesOnly: _favoritesOnly,
+        searchQuery: activeQuery,
+        modeFilter: activeMode,
+        statusFilter: activeStatus,
+        favoritesOnly: activeFavorites,
         onlyWithImages: true,
         limit: windowSize + 1,
         offset: 0,
@@ -460,7 +509,9 @@ class LibraryController extends ChangeNotifier {
       final rawSessions = await sessionsFuture;
       final latest = await latestFuture;
       if (seq != _libraryRefreshSeq || _isDisposed) return;
-      if (mutationSeq != _libraryMutationSeq || filterSeq != _libraryFilterSeq) {
+      final hasFilterChanged = filterSeq != _libraryFilterSeq;
+      final hasMutationChanged = mutationSeq != _libraryMutationSeq;
+      if (hasFilterChanged || (hasMutationChanged && !forceCommitOnMutation)) {
         _lastRefreshSucceeded = false;
         _refreshQueued = true;
         return;
@@ -489,10 +540,10 @@ class LibraryController extends ChangeNotifier {
         }
       }
       final hasActiveFilters =
-          _searchQuery.isNotEmpty ||
-          _modeFilter != null ||
-          _statusFilter != null ||
-          _favoritesOnly;
+          activeQuery.isNotEmpty ||
+          activeMode != null ||
+          activeStatus != null ||
+          activeFavorites;
       if (resolvedLatest == null &&
           latest != null &&
           !hasActiveFilters &&
@@ -500,7 +551,7 @@ class LibraryController extends ChangeNotifier {
         resolvedLatest = visibleSessions.first;
       }
 
-      _sessions = visibleSessions;
+      _sessions = List<GenerationSession>.unmodifiable(visibleSessions);
       _hasMoreSessions = hasMore;
       _nextRawOffset = rawPage.length;
       _latestSession = resolvedLatest;
@@ -514,10 +565,19 @@ class LibraryController extends ChangeNotifier {
       }
       _pruneSessionCache();
 
+      _committedSearchQuery = activeQuery;
+      _committedModeFilter = activeMode;
+      _committedStatusFilter = activeStatus;
+      _committedFavoritesOnly = activeFavorites;
+      _committedLoadedWindowSize = windowSize;
+
       _lastRefreshError = null;
       _latestCompletedMutationSeq = mutationSeq;
       _latestCompletedFilterSeq = filterSeq;
-      _lastRefreshSucceeded = true;
+      _lastRefreshSucceeded = !hasMutationChanged;
+      if (hasMutationChanged) {
+        _refreshQueued = true;
+      }
       _safeNotifyListeners();
     } catch (e) {
       if (seq == _libraryRefreshSeq && !_isDisposed) {
@@ -581,7 +641,7 @@ class LibraryController extends ChangeNotifier {
           break;
         }
       }
-      _sessions = nextList;
+      _sessions = List<GenerationSession>.unmodifiable(nextList);
       _hasMoreSessions = hasMore;
       _nextRawOffset = currentOffset;
       final maxWindow = max(maxLoadedWindowSize, _pageSize);
@@ -614,12 +674,6 @@ class LibraryController extends ChangeNotifier {
     bool? favoritesOnly,
   }) async {
     if (_isDisposed) return;
-    final prevSearchQuery = _searchQuery;
-    final prevModeFilter = _modeFilter;
-    final prevStatusFilter = _statusFilter;
-    final prevFavoritesOnly = _favoritesOnly;
-    final prevLoadedWindowSize = _loadedWindowSize;
-
     final appliedFilterSeq = ++_libraryFilterSeq;
     _loadedWindowSize = _pageSize;
     if (searchQuery != null) {
@@ -641,11 +695,11 @@ class LibraryController extends ChangeNotifier {
       await refreshLibrary();
     } catch (_) {
       if (!_isDisposed && appliedFilterSeq == _libraryFilterSeq) {
-        _searchQuery = prevSearchQuery;
-        _modeFilter = prevModeFilter;
-        _statusFilter = prevStatusFilter;
-        _favoritesOnly = prevFavoritesOnly;
-        _loadedWindowSize = prevLoadedWindowSize;
+        _searchQuery = _committedSearchQuery;
+        _modeFilter = _committedModeFilter;
+        _statusFilter = _committedStatusFilter;
+        _favoritesOnly = _committedFavoritesOnly;
+        _loadedWindowSize = _committedLoadedWindowSize;
         _safeNotifyListeners();
       }
       rethrow;
@@ -701,7 +755,11 @@ class LibraryController extends ChangeNotifier {
 
       _safeNotifyListeners();
     });
-    await refreshLibrary();
+    try {
+      await refreshLibrary();
+    } catch (e) {
+      debugPrint('refreshLibrary failed after review update: ${e.runtimeType}');
+    }
   }
 
   Future<void> deleteSession(String sessionId) {
@@ -744,7 +802,9 @@ class LibraryController extends ChangeNotifier {
           _markSessionDeleted(sessionId);
           _sessionsById.remove(sessionId);
           final prevLength = _sessions.length;
-          _sessions = _sessions.where((s) => s.id != sessionId).toList();
+          _sessions = List<GenerationSession>.unmodifiable(
+            _sessions.where((s) => s.id != sessionId),
+          );
           final removedCount = prevLength - _sessions.length;
           if (removedCount > 0) {
             _nextRawOffset = max(0, _nextRawOffset - removedCount);
@@ -789,6 +849,7 @@ class LibraryController extends ChangeNotifier {
       int deletedImages,
       int deletedSessions,
       List<String> deletedSessionIds,
+      Set<String> deletedImageIds,
       int freedBytes,
     }) res;
     try {
@@ -798,9 +859,10 @@ class LibraryController extends ChangeNotifier {
     } finally {
       _libraryMutationSeq++;
     }
-    if (!_isDisposed) {
+    if (!_isDisposed && (res.deletedImages > 0 || res.deletedSessions > 0)) {
       _executeCoalesced(() {
         final deletedIds = res.deletedSessionIds.toSet();
+        final deletedImageIds = res.deletedImageIds;
         final removedFromListIds = Set<String>.of(deletedIds);
         for (final id in deletedIds) {
           _markSessionDeleted(id);
@@ -810,7 +872,7 @@ class LibraryController extends ChangeNotifier {
           }
           _onSessionDeleted?.call(id);
         }
-        // Remove purged rejected images from cached, latest, and listed sessions.
+        // Remove only the exact image IDs deleted by the repository transaction.
         final candidateSessions = <String, GenerationSession>{
           ..._sessionsById,
           if (_latestSession != null) _latestSession!.id: _latestSession!,
@@ -818,13 +880,16 @@ class LibraryController extends ChangeNotifier {
         };
         for (final session in candidateSessions.values) {
           if (deletedIds.contains(session.id)) continue;
-          if (session.images.any((img) => img.status == ReviewStatus.rejected)) {
+          if (session.images.any((img) => deletedImageIds.contains(img.id))) {
             final kept = session.images
-                .where((img) => img.status != ReviewStatus.rejected)
+                .where((img) => !deletedImageIds.contains(img.id))
                 .toList();
             if (kept.isEmpty) {
               removedFromListIds.add(session.id);
-              _sessionsById.remove(session.id);
+              // Session row still exists in DB (e.g., protected active session):
+              // keep it in _sessionsById with empty images so future saves still promote.
+              final emptySession = session.copyWith(images: const []);
+              _sessionsById[session.id] = emptySession;
               if (_latestSession?.id == session.id) {
                 _latestSession = null;
               }
@@ -834,18 +899,25 @@ class LibraryController extends ChangeNotifier {
           }
         }
         final prevLength = _sessions.length;
-        _sessions = _sessions
-            .where((s) => !removedFromListIds.contains(s.id))
-            .where((s) => s.images.isNotEmpty)
-            .toList();
+        _sessions = List<GenerationSession>.unmodifiable(
+          _sessions
+              .where((s) => !removedFromListIds.contains(s.id))
+              .where((s) => s.images.isNotEmpty),
+        );
         final removedCount = prevLength - _sessions.length;
         if (removedCount > 0) {
           _nextRawOffset = max(0, _nextRawOffset - removedCount);
         }
-        _onRejectedImagesPurged?.call();
+        _onRejectedImagesPurged?.call(deletedImageIds);
         _safeNotifyListeners();
       });
-      await refreshLibrary();
+      try {
+        await refreshLibrary();
+      } catch (e) {
+        debugPrint(
+          'refreshLibrary failed after purgeRejectedImages: ${e.runtimeType}',
+        );
+      }
     }
     return (
       deletedImages: res.deletedImages,

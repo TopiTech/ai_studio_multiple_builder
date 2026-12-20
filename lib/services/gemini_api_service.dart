@@ -340,7 +340,22 @@ class GeminiApiService {
       'https://generativelanguage.googleapis.com/v1beta';
   static const String _filesUploadHost = 'generativelanguage.googleapis.com';
   static const String _filesUploadCooldownScope = 'files_upload';
-  static final RegExp _validFileNamePattern = RegExp(r'^files/[a-zA-Z0-9._-]+$');
+  static final RegExp _validFileIdPattern = RegExp(r'^[a-zA-Z0-9._-]+$');
+  static const int _maxUploadedFileIdLength = 128;
+
+  static String? _extractValidUploadedFileId(String rawName) {
+    final trimmed = rawName.trim();
+    if (!trimmed.startsWith('files/')) return null;
+    final fileId = trimmed.substring('files/'.length);
+    if (fileId.isEmpty ||
+        fileId.length > _maxUploadedFileIdLength ||
+        fileId == '.' ||
+        fileId == '..' ||
+        !_validFileIdPattern.hasMatch(fileId)) {
+      return null;
+    }
+    return fileId;
+  }
   static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K', '8K'};
   static final Set<String> _supportedExplicitAspectRatios = {
     for (final ratio in AppSettings.supportedAspectRatios)
@@ -1195,10 +1210,10 @@ class GeminiApiService {
           continue;
         }
         break;
-      } on http.ClientException catch (e) {
+      } on IOException catch (e) {
         lastTransportError = e;
         final canRetry =
-            isIdempotent &&
+            (isIdempotent || _isPreSendConnectionError(e)) &&
             attempt < _maxRetries &&
             !_isCancelled(cancelToken, secondaryToken);
         if (canRetry) {
@@ -1217,10 +1232,10 @@ class GeminiApiService {
           continue;
         }
         break;
-      } on IOException catch (e) {
+      } on http.ClientException catch (e) {
         lastTransportError = e;
         final canRetry =
-            (isIdempotent || _isPreSendConnectionError(e)) &&
+            isIdempotent &&
             attempt < _maxRetries &&
             !_isCancelled(cancelToken, secondaryToken);
         if (canRetry) {
@@ -1379,6 +1394,7 @@ class GeminiApiService {
           'Files API アップロード状態を確認中 ($attempt/$_maxRetries)...',
         );
         _BoundedHttpResponse queryResp;
+        lastResponse = null;
         try {
           queryResp = await _sendRequestCancellable(
             method: 'POST',
@@ -1663,11 +1679,17 @@ class GeminiApiService {
     GeminiCancelToken? secondaryToken,
     void Function(String status)? onStatusUpdate,
   }) async {
-    if (!_validFileNamePattern.hasMatch(name)) {
+    final fileId = _extractValidUploadedFileId(name);
+    if (fileId == null) {
       throw const FormatException('Files API レスポンスのファイル名が不正です。');
     }
+    final pollUri = Uri.parse(
+      '$_filesBaseUrl/files/${Uri.encodeComponent(fileId)}',
+    );
     var currentUri = uri;
     var currentMime = mimeType;
+    var transientRetries = 0;
+    final maxTransientRetries = _maxRetries < 1 ? 1 : _maxRetries;
     for (var attempt = 1; attempt <= _maxFileStatePollAttempts; attempt++) {
       onStatusUpdate?.call(
         'Files API ファイル処理を待機中 ($attempt/$_maxFileStatePollAttempts)...',
@@ -1678,15 +1700,92 @@ class GeminiApiService {
         secondaryToken: secondaryToken,
       );
       if (!ok) throw const _CancelledException();
-      final pollResp = await _sendRequestCancellable(
-        method: 'GET',
-        uri: Uri.parse('$_filesBaseUrl/$name'),
-        headers: {'x-goog-api-key': apiKey},
-        timeout: const Duration(seconds: 15),
-        maxResponseBytes: _maxMetadataResponseBytes,
+      final cooldownOk = await _waitForSharedCooldownIfNeeded(
+        cooldownScope: _filesUploadCooldownScope,
         cancelToken: cancelToken,
         secondaryToken: secondaryToken,
       );
+      if (!cooldownOk || _isCancelled(cancelToken, secondaryToken)) {
+        throw const _CancelledException();
+      }
+      _BoundedHttpResponse pollResp;
+      try {
+        pollResp = await _sendRequestCancellable(
+          method: 'GET',
+          uri: pollUri,
+          headers: {'x-goog-api-key': apiKey},
+          timeout: const Duration(seconds: 15),
+          maxResponseBytes: _maxMetadataResponseBytes,
+          cancelToken: cancelToken,
+          secondaryToken: secondaryToken,
+        );
+      } on _CancelledException {
+        rethrow;
+      } on TimeoutException {
+        if (transientRetries < maxTransientRetries) {
+          transientRetries++;
+          final delayMs = _computeRetryDelayMs(attempt: transientRetries - 1);
+          final waitOk = await _delayCancellable(
+            delayMs,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          if (!waitOk) throw const _CancelledException();
+          attempt--;
+          continue;
+        }
+        rethrow;
+      } on IOException {
+        if (transientRetries < maxTransientRetries) {
+          transientRetries++;
+          final delayMs = _computeRetryDelayMs(attempt: transientRetries - 1);
+          final waitOk = await _delayCancellable(
+            delayMs,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          if (!waitOk) throw const _CancelledException();
+          attempt--;
+          continue;
+        }
+        rethrow;
+      } on http.ClientException {
+        if (transientRetries < maxTransientRetries) {
+          transientRetries++;
+          final delayMs = _computeRetryDelayMs(attempt: transientRetries - 1);
+          final waitOk = await _delayCancellable(
+            delayMs,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          if (!waitOk) throw const _CancelledException();
+          attempt--;
+          continue;
+        }
+        rethrow;
+      }
+      if (_idempotentRetryableStatusCodes.contains(pollResp.statusCode) &&
+          transientRetries < maxTransientRetries) {
+        final delayMs = _computeRetryDelayMs(
+          attempt: transientRetries,
+          retryAfterHeader: _headerValueIgnoreCase(
+            pollResp.headers,
+            'retry-after',
+          ),
+        );
+        if (pollResp.statusCode == 429 || pollResp.statusCode == 503) {
+          _recordRateLimitCooldown(_filesUploadCooldownScope, delayMs);
+        }
+        transientRetries++;
+        final waitOk = await _delayCancellable(
+          delayMs,
+          cancelToken: cancelToken,
+          secondaryToken: secondaryToken,
+        );
+        if (!waitOk) throw const _CancelledException();
+        attempt--;
+        continue;
+      }
       if (pollResp.statusCode < 200 || pollResp.statusCode >= 300) {
         throw FormatException(
           await _formatApiErrorBody(
@@ -1696,6 +1795,7 @@ class GeminiApiService {
           ),
         );
       }
+      transientRetries = 0;
       final decoded = await _decodeResponseJson(pollResp.bodyBytes);
       final rawFile = decoded?['file'];
       final fileMap = rawFile is Map<String, dynamic> ? rawFile : decoded;
@@ -1802,12 +1902,6 @@ class GeminiApiService {
       final serverMime =
           fileMap?['mimeType']?.toString().trim() ?? mimeType;
       final effectiveMime = serverMime.isEmpty ? mimeType : serverMime;
-      if (uri.isEmpty) {
-        if (name.isNotEmpty) {
-          await _cleanupUploadedFiles([name], apiKey: trimmedKey);
-        }
-        throw const FormatException('Files API レスポンスに file URI が含まれていませんでした。');
-      }
       if (state == 'PROCESSING') {
         try {
           return await _waitForUploadedFileActive(
@@ -1825,6 +1919,12 @@ class GeminiApiService {
           }
           rethrow;
         }
+      }
+      if (uri.isEmpty) {
+        if (name.isNotEmpty) {
+          await _cleanupUploadedFiles([name], apiKey: trimmedKey);
+        }
+        throw const FormatException('Files API レスポンスに file URI が含まれていませんでした。');
       }
       if (state.isNotEmpty && state != 'ACTIVE') {
         if (name.isNotEmpty) {
@@ -1846,11 +1946,11 @@ class GeminiApiService {
     if (fileNames.isEmpty) return;
     final trimmedKey = apiKey.trim();
     if (trimmedKey.isEmpty) return;
-    final validNames = [
+    final validFileIds = [
       for (final rawName in fileNames)
-        if (_validFileNamePattern.hasMatch(rawName.trim())) rawName.trim(),
+        if (_extractValidUploadedFileId(rawName) case final id?) id,
     ];
-    if (validNames.isEmpty) return;
+    if (validFileIds.isEmpty) return;
 
     // Deliberately detached from _isDisposed / _cancelWaiters so remote Files API
     // objects are still cleaned up when the service is disposed mid-flight.
@@ -1875,11 +1975,13 @@ class GeminiApiService {
     try {
       unawaited(
         Future.wait(
-          validNames.map((name) async {
+          validFileIds.map((fileId) async {
             try {
               await _sendRequestCancellable(
                 method: 'DELETE',
-                uri: Uri.parse('$_filesBaseUrl/$name'),
+                uri: Uri.parse(
+                  '$_filesBaseUrl/files/${Uri.encodeComponent(fileId)}',
+                ),
                 headers: {'x-goog-api-key': trimmedKey},
                 timeout: const Duration(seconds: 6),
                 maxResponseBytes: _maxMetadataResponseBytes,
@@ -2932,6 +3034,17 @@ class GeminiApiService {
               );
             }
             releaseSharedRefPartsIfDone();
+            if (_isCancelled(cancelToken, paneCancelToken)) {
+              final cancelled = GeminiImageGenerationResult(
+                paneIndex: paneIndex,
+                durationMs: 0,
+                isCancelled: true,
+                errorMessage: '処理がキャンセルされました。',
+              );
+              resultsBySlot[slot] = cancelled;
+              await onPaneCompleted?.call(cancelled);
+              return;
+            }
 
             onPaneStarted?.call(paneIndex);
             final result = await _generateSingleImageInternal(
@@ -3231,20 +3344,28 @@ class GeminiApiService {
           textBuffer.write(part['text'] as String);
         }
       }
+      final finishReason = firstCandidate is Map
+          ? firstCandidate['finishReason']?.toString().trim() ?? ''
+          : '';
       final optimized = _cleanOptimizedPrompt(
         textBuffer.toString(),
         originalPrompt: trimmedPrompt,
       );
-      if (optimized.isEmpty) {
-        final finishReason = firstCandidate is Map
-            ? firstCandidate['finishReason']?.toString().trim()
-            : null;
+      if (finishReason.isNotEmpty && finishReason != 'STOP') {
+        final safeReason = _sanitizeErrorMessage(
+          finishReason,
+          apiKey: trimmedKey,
+        );
         return failure(
-          finishReason != null &&
-                  finishReason.isNotEmpty &&
-                  finishReason != 'STOP'
-              ? '最適化結果が空でした (finishReason: ${_sanitizeErrorMessage(finishReason, apiKey: trimmedKey)})'
-              : '最適化結果が空でした。',
+          optimized.isEmpty
+              ? '最適化結果が空でした (finishReason: $safeReason)'
+              : 'プロンプト最適化が途中で終了したため、元のプロンプトを維持しました (finishReason: $safeReason)。',
+          usageMetadata: usageMetadata,
+        );
+      }
+      if (optimized.isEmpty) {
+        return failure(
+          '最適化結果が空でした。',
           usageMetadata: usageMetadata,
         );
       }

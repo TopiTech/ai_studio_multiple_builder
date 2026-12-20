@@ -80,6 +80,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _registerExitWorkspaceFocusMode(VoidCallback? callback) {
+    _exitWorkspaceFocusCallback = callback;
+  }
+
   void _selectTab(int index) {
     if (index == _selectedTab && (index != 0 || !_isWorkspaceFocusMode)) {
       return;
@@ -155,7 +159,7 @@ class _HomeScreenState extends State<HomeScreen> {
         isFocusMode: isFocusEligible && _isWorkspaceFocusMode,
         onToggleFocusMode: () =>
             setState(() => _isWorkspaceFocusMode = !_isWorkspaceFocusMode),
-        onRegisterExitFocusMode: (cb) => _exitWorkspaceFocusCallback = cb,
+        onRegisterExitFocusMode: _registerExitWorkspaceFocusMode,
         pickDirectoryOverride: widget.pickDirectoryOverride,
         safWriterOverride: widget.safWriterOverride,
       ),
@@ -329,6 +333,7 @@ class _HomeScreenState extends State<HomeScreen> {
               heightFactor: 1.0,
               child: CaptureNotificationOverlay(
                 controller: widget.controller,
+                applyHorizontalSafeArea: false,
                 autoDismissDuration: widget.captureNotificationDuration,
                 pickDirectoryOverride: widget.pickDirectoryOverride,
                 safWriterOverride: widget.safWriterOverride,

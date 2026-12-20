@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -48,10 +49,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Timer? _staggerSaveDebounce;
 
   late AppSettings _lastSyncedSettings;
+  late String _lastSyncedSelectorPrettyJson;
+  late bool _observedIsBusy;
+  late bool _observedSupportsMultiAccount;
+  bool _pendingRebuildWhileInactive = false;
   int? _pendingSliderStaggerMs;
   bool _obscureApiKey = true;
   bool _testingConnection = false;
   bool _isSaving = false;
+  bool _isConfirmingDiscard = false;
+  int _connectionTestSeq = 0;
   final Set<int> _loggingOutAccounts = {};
   String? _connectionMessage;
   bool _connectionOk = false;
@@ -72,19 +79,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late String _prevCustomUaText;
   late String _prevSelectorJsonText;
 
+  bool _isControllerBusy(WorkspaceController ctrl) =>
+      ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
+
   bool _computeIsDirty() {
     final s = _lastSyncedSettings;
+    final maxAccounts = s.webViewAccountMode.maxAccountCount;
     return _apiKeyCtrl.text != s.geminiApiKey ||
         _customModelCtrl.text != s.customApiModelId ||
         _promptOptimizationModelCtrl.text != s.promptOptimizationModelId ||
         _aiStudioUrlCtrl.text != s.aiStudioUrl ||
         _aiStudioImageUrlCtrl.text != s.aiStudioImageUrl ||
-        _customUaCtrl.text != s.customUserAgent ||
+        (s.userAgentPreset == UserAgentPreset.custom &&
+            _customUaCtrl.text != s.customUserAgent) ||
         _account1LabelCtrl.text != s.account1Label ||
-        _account2LabelCtrl.text != s.account2Label ||
-        _account3LabelCtrl.text != s.account3Label ||
-        _account4LabelCtrl.text != s.account4Label ||
-        _selectorJsonCtrl.text != s.selectorConfig.toPrettyJson();
+        (maxAccounts >= 2 && _account2LabelCtrl.text != s.account2Label) ||
+        (maxAccounts >= 3 && _account3LabelCtrl.text != s.account3Label) ||
+        (maxAccounts >= 4 && _account4LabelCtrl.text != s.account4Label) ||
+        _selectorJsonCtrl.text != _lastSyncedSelectorPrettyJson;
+  }
+
+  void _resetControllersToSettings(AppSettings s) {
+    _lastSyncedSettings = s;
+    _lastSyncedSelectorPrettyJson = s.selectorConfig.toPrettyJson();
+    _apiKeyCtrl.text = s.geminiApiKey;
+    _customModelCtrl.text = s.customApiModelId;
+    _promptOptimizationModelCtrl.text = s.promptOptimizationModelId;
+    _aiStudioUrlCtrl.text = s.aiStudioUrl;
+    _aiStudioImageUrlCtrl.text = s.aiStudioImageUrl;
+    _customUaCtrl.text = s.customUserAgent;
+    _account1LabelCtrl.text = s.account1Label;
+    _account2LabelCtrl.text = s.account2Label;
+    _account3LabelCtrl.text = s.account3Label;
+    _account4LabelCtrl.text = s.account4Label;
+    _selectorJsonCtrl.text = _lastSyncedSelectorPrettyJson;
+    _recordPrevTexts();
   }
 
   void _onFormFieldChanged() {
@@ -92,7 +121,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     var needsRebuild = false;
     if (_apiKeyCtrl.text != _prevApiKeyText) {
       _prevApiKeyText = _apiKeyCtrl.text;
-      if (_apiKeyError != null || _connectionMessage != null || _connectionOk) {
+      _connectionTestSeq++;
+      if (_testingConnection ||
+          _apiKeyError != null ||
+          _connectionMessage != null ||
+          _connectionOk) {
+        _testingConnection = false;
         _apiKeyError = null;
         _connectionMessage = null;
         _connectionOk = false;
@@ -101,9 +135,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (_customModelCtrl.text != _prevCustomModelText) {
       _prevCustomModelText = _customModelCtrl.text;
-      if (_customModelError != null ||
+      _connectionTestSeq++;
+      if (_testingConnection ||
+          _customModelError != null ||
           _connectionMessage != null ||
           _connectionOk) {
+        _testingConnection = false;
         _customModelError = null;
         _connectionMessage = null;
         _connectionOk = false;
@@ -179,6 +216,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     final s = widget.controller.settings;
     _lastSyncedSettings = s;
+    _lastSyncedSelectorPrettyJson = s.selectorConfig.toPrettyJson();
+    _observedIsBusy = _isControllerBusy(widget.controller);
+    _observedSupportsMultiAccount = widget.controller.supportsMultiAccount;
     _apiKeyCtrl = TextEditingController(text: s.geminiApiKey);
     _customModelCtrl = TextEditingController(text: s.customApiModelId);
     _promptOptimizationModelCtrl = TextEditingController(
@@ -192,13 +232,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _account3LabelCtrl = TextEditingController(text: s.account3Label);
     _account4LabelCtrl = TextEditingController(text: s.account4Label);
     _selectorJsonCtrl = TextEditingController(
-      text: s.selectorConfig.toPrettyJson(),
+      text: _lastSyncedSelectorPrettyJson,
     );
     _recordPrevTexts();
     for (final c in _allControllers) {
       c.addListener(_onFormFieldChanged);
     }
     _lifecycleListener = AppLifecycleListener(
+      onInactive: _maskApiKeyIfShown,
       onHide: _maskApiKeyIfShown,
       onPause: _maskApiKeyIfShown,
     );
@@ -230,8 +271,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.controller.addListener(_handleExternalSettingsChange);
       _staggerSaveDebounce?.cancel();
       _pendingSliderStaggerMs = null;
+      _connectionTestSeq++;
       _testingConnection = false;
       _isSaving = false;
+      _isConfirmingDiscard = false;
+      _obscureApiKey = true;
       _loggingOutAccounts.clear();
       _dropdownResetSeq++;
       _connectionMessage = null;
@@ -243,13 +287,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _urlError = null;
       _imageUrlError = null;
       _uaError = null;
-      _handleExternalSettingsChange();
+      _pendingRebuildWhileInactive = false;
+      _observedIsBusy = _isControllerBusy(widget.controller);
+      _observedSupportsMultiAccount = widget.controller.supportsMultiAccount;
+      _resetControllersToSettings(widget.controller.settings);
+    } else if (!oldWidget.isActive && widget.isActive) {
+      if (_pendingRebuildWhileInactive) {
+        _pendingRebuildWhileInactive = false;
+        _observedIsBusy = _isControllerBusy(widget.controller);
+        _observedSupportsMultiAccount = widget.controller.supportsMultiAccount;
+        _syncSettingsFields(widget.controller.settings);
+      }
     }
   }
 
-  void _handleExternalSettingsChange() {
-    if (!mounted) return;
-    final next = widget.controller.settings;
+  void _syncSettingsFields(AppSettings next) {
     if (next == _lastSyncedSettings) return;
 
     void syncField(
@@ -332,8 +384,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       next.account4Label,
     );
     if (_lastSyncedSettings.selectorConfig != next.selectorConfig) {
-      final prevPretty = _lastSyncedSettings.selectorConfig.toPrettyJson();
+      final prevPretty = _lastSyncedSelectorPrettyJson;
       final nextPretty = next.selectorConfig.toPrettyJson();
+      _lastSyncedSelectorPrettyJson = nextPretty;
       if (_selectorJsonCtrl.text == prevPretty && prevPretty != nextPretty) {
         _selectorJsonCtrl.text = nextPretty;
         _selectorError = null;
@@ -341,6 +394,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     _lastSyncedSettings = next;
     _recordPrevTexts();
+  }
+
+  void _handleExternalSettingsChange() {
+    if (!mounted) return;
+    final ctrl = widget.controller;
+    final next = ctrl.settings;
+    final nextIsBusy = _isControllerBusy(ctrl);
+    final nextSupportsMulti = ctrl.supportsMultiAccount;
+    final settingsChanged = next != _lastSyncedSettings;
+    final relevantChanged =
+        settingsChanged ||
+        nextIsBusy != _observedIsBusy ||
+        nextSupportsMulti != _observedSupportsMultiAccount;
+    if (!relevantChanged) return;
+    if (!widget.isActive) {
+      _pendingRebuildWhileInactive = true;
+      return;
+    }
+    _observedIsBusy = nextIsBusy;
+    _observedSupportsMultiAccount = nextSupportsMulti;
+    if (settingsChanged) {
+      _syncSettingsFields(next);
+    }
+    setState(() {});
   }
 
   @override
@@ -527,6 +604,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted || !identical(widget.controller, activeCtrl)) return;
       final saved = activeCtrl.settings;
       _lastSyncedSettings = saved;
+      _lastSyncedSelectorPrettyJson = saved.selectorConfig.toPrettyJson();
       if (_apiKeyCtrl.text == submittedApiKeyText) {
         _apiKeyCtrl.text = saved.geminiApiKey;
       }
@@ -559,7 +637,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _account4LabelCtrl.text = saved.account4Label;
       }
       if (_selectorJsonCtrl.text == submittedSelectorText) {
-        _selectorJsonCtrl.text = saved.selectorConfig.toPrettyJson();
+        _selectorJsonCtrl.text = _lastSyncedSelectorPrettyJson;
       }
       _recordPrevTexts();
       _showSettingsSnackBar('設定を保存しました。');
@@ -575,9 +653,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _testConnection() async {
     if (_testingConnection) return;
+    final trimmedKey = _apiKeyCtrl.text.trim();
+    final keyError = (trimmedKey.isNotEmpty && !AppSettings.isValidApiKey(trimmedKey))
+        ? _apiKeyErrorMessage
+        : null;
+    final modelError = _validateModelField(_customModelCtrl.text);
+    if (keyError != null || modelError != null) {
+      setState(() {
+        _apiKeyError = keyError;
+        _customModelError = modelError;
+        _connectionOk = false;
+        _connectionMessage = null;
+      });
+      return;
+    }
     final activeCtrl = widget.controller;
+    final testSeq = ++_connectionTestSeq;
     setState(() {
       _testingConnection = true;
+      _apiKeyError = null;
+      _customModelError = null;
       _connectionMessage = null;
     });
     final customModel = AppSettings.normalizeModelId(_customModelCtrl.text);
@@ -588,14 +683,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     var msg = '';
     try {
       (ok, msg) = await activeCtrl.testApiConnection(
-        apiKey: _apiKeyCtrl.text.trim(),
+        apiKey: trimmedKey,
         modelId: modelId,
       );
     } catch (e) {
       ok = false;
       msg = '接続エラー: $e';
     } finally {
-      if (mounted && identical(widget.controller, activeCtrl)) {
+      if (mounted &&
+          identical(widget.controller, activeCtrl) &&
+          testSeq == _connectionTestSeq) {
         setState(() {
           _testingConnection = false;
           _connectionOk = ok;
@@ -682,62 +779,70 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    final settings = ctrl.settings;
+    final theme = Theme.of(context);
+    final isBusy = _isControllerBusy(ctrl);
+    final customModelTrimmed = settings.customApiModelId.trim();
+    final connectionOkColor = theme.brightness == Brightness.dark
+        ? Colors.lightGreenAccent.shade400
+        : Colors.green.shade800;
+    final isDirty = _computeIsDirty();
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final selectorEditorMaxLines = screenHeight < 520 ? 6 : 12;
+    final effectivePresetValue =
+        GeminiImageModelPreset.presets.any((p) => p.id == settings.apiModelId)
+        ? settings.apiModelId
+        : GeminiImageModelPreset.presets.first.id;
+    final displayedStaggerMs =
+        (_pendingSliderStaggerMs ?? settings.broadcastStaggerIntervalMs).clamp(
+          AppSettings.minBroadcastStaggerIntervalMs,
+          AppSettings.maxBroadcastStaggerIntervalMs,
+        );
 
-    return ListenableBuilder(
-      listenable: ctrl,
-      builder: (context, _) {
-        final settings = ctrl.settings;
-        final theme = Theme.of(context);
-        final isBusy =
-            ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
-        final customModelTrimmed = settings.customApiModelId.trim();
-        final connectionOkColor = theme.brightness == Brightness.dark
-            ? Colors.lightGreenAccent.shade400
-            : Colors.green.shade800;
-        final isDirty = _computeIsDirty();
-        final screenHeight = MediaQuery.sizeOf(context).height;
-        final selectorEditorMaxLines = screenHeight < 520 ? 6 : 12;
-        final effectivePresetValue =
-            GeminiImageModelPreset.presets.any(
-              (p) => p.id == settings.apiModelId,
-            )
-            ? settings.apiModelId
-            : GeminiImageModelPreset.presets.first.id;
-        final displayedStaggerMs =
-            (_pendingSliderStaggerMs ?? settings.broadcastStaggerIntervalMs)
-                .clamp(
-                  AppSettings.minBroadcastStaggerIntervalMs,
-                  AppSettings.maxBroadcastStaggerIntervalMs,
-                );
-
-        return PopScope(
-          canPop: !widget.isActive || !isDirty,
-          onPopInvokedWithResult: (didPop, _) async {
-            if (didPop) return;
-            final leave = await showDialog<bool>(
-              context: context,
-              builder: (dialogContext) => AlertDialog(
-                title: const Text('未保存の変更があります'),
-                content: const Text('保存していない設定変更を破棄して戻りますか？'),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(dialogContext).pop(false),
-                    child: const Text('キャンセル'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.of(dialogContext).pop(true),
-                    child: const Text('破棄して戻る'),
-                  ),
-                ],
-              ),
-            );
-            if (leave == true &&
-                context.mounted &&
-                Navigator.of(context).canPop()) {
-              Navigator.of(context).pop();
-            }
-          },
-          child: Column(
+    return PopScope(
+      canPop: !widget.isActive || !isDirty,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop ||
+            !widget.isActive ||
+            !_computeIsDirty() ||
+            _isConfirmingDiscard) {
+          return;
+        }
+        _isConfirmingDiscard = true;
+        final bool? leave;
+        try {
+          leave = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('未保存の変更があります'),
+              content: const Text('保存していない設定変更を破棄して戻りますか？'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('キャンセル'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: const Text('破棄して戻る'),
+                ),
+              ],
+            ),
+          );
+        } finally {
+          _isConfirmingDiscard = false;
+        }
+        if (leave == true && mounted) {
+          setState(() => _resetControllersToSettings(_lastSyncedSettings));
+          if (!context.mounted) return;
+          final nav = Navigator.of(context);
+          if (nav.canPop()) {
+            nav.pop();
+          } else {
+            await SystemNavigator.pop();
+          }
+        }
+      },
+      child: Column(
             children: [
               Expanded(
                 child: ListView(
@@ -1584,7 +1689,5 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
         );
-      },
-    );
   }
 }

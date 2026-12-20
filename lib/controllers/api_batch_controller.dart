@@ -108,6 +108,7 @@ class ApiBatchController extends ChangeNotifier {
     required Future<({int successCount, double estimatedCostUsd, bool cancelled})>
     Function(List<int> roundTargets)
     runRound,
+    Future<void> Function()? prepareRound,
     required void Function(String? notice, {bool notify}) setGlobalNotice,
   }) async {
     if (_isDisposed || _isStarting || _isRunning || isBroadcasting()) return;
@@ -177,6 +178,14 @@ class ApiBatchController extends ChangeNotifier {
       _generatedCount = 0;
       _spentUsd = 0.0;
       _round = 0;
+    } catch (e) {
+      if (!_isDisposed) {
+        setGlobalNotice(
+          'API 連続生成を開始できませんでした: ${_sanitizeErrorNotice(e)}',
+          notify: false,
+        );
+      }
+      return;
     } finally {
       _isStarting = false;
       if (!_isRunning) {
@@ -194,6 +203,10 @@ class ApiBatchController extends ChangeNotifier {
     var stopReason = '';
     try {
       while (!_isDisposed && !_stopRequested && _generatedCount < _targetCount) {
+        if (prepareRound != null) {
+          await prepareRound();
+          if (_isDisposed || _stopRequested) break;
+        }
         final targets = selectedTargets();
         if (targets.isEmpty) {
           stopReason = '送信対象の画面が選択されていないため停止しました。';

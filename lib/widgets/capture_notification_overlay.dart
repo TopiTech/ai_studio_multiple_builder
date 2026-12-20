@@ -21,6 +21,7 @@ class CaptureNotificationOverlay extends StatefulWidget {
     this.autoDismissDuration = const Duration(seconds: 8),
     this.pickDirectoryOverride,
     this.safWriterOverride,
+    this.applyHorizontalSafeArea = true,
   });
 
   final WorkspaceController controller;
@@ -28,6 +29,7 @@ class CaptureNotificationOverlay extends StatefulWidget {
   final Duration autoDismissDuration;
   final PickDirectoryCallback? pickDirectoryOverride;
   final SafFileWriter? safWriterOverride;
+  final bool applyHorizontalSafeArea;
 
   @override
   State<CaptureNotificationOverlay> createState() =>
@@ -232,7 +234,9 @@ class _CaptureNotificationOverlayState
 
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final horizontalPadding = MediaQuery.paddingOf(context);
+    final horizontalPadding = widget.applyHorizontalSafeArea
+        ? MediaQuery.paddingOf(context)
+        : EdgeInsets.zero;
     final latest = _activeEvents.last;
     final count = _activeEvents.length;
 
@@ -368,7 +372,7 @@ class _CaptureNotificationOverlayState
                         minWidth: 28,
                         minHeight: 28,
                       ),
-                      onPressed: _dismiss,
+                      onPressed: _isExporting ? null : _dismiss,
                     ),
                   ],
                 ),
@@ -381,11 +385,13 @@ class _CaptureNotificationOverlayState
                   children: [
                     OutlinedButton.icon(
                       key: const ValueKey('capture_notification_inspect'),
-                      onPressed: () {
-                        final sessionId = latest.sessionId;
-                        _dismiss();
-                        widget.onInspectSession(sessionId);
-                      },
+                      onPressed: _isExporting
+                          ? null
+                          : () {
+                              final sessionId = latest.sessionId;
+                              _dismiss();
+                              widget.onInspectSession(sessionId);
+                            },
                       icon: const Icon(Icons.compare, size: 15),
                       label: const Text('精査比較'),
                       style: OutlinedButton.styleFrom(

@@ -16,7 +16,39 @@ class PromptVariationUtils {
       for (final token in tokens)
         _PromptToken(token.choices.toSet().toList(growable: false)),
     ];
-    return _expandTokens(deduped, trimmed, maxCombinations: 2).toSet().length > 1;
+    return _hasAtLeastTwoDistinctExpansions(deduped);
+  }
+
+  static bool _hasAtLeastTwoDistinctExpansions(List<_PromptToken> tokens) {
+    var prefixes = <String>{''};
+    for (var tokenIndex = 0; tokenIndex < tokens.length; tokenIndex++) {
+      final isLastToken = tokenIndex == tokens.length - 1;
+      final choices = tokens[tokenIndex].choices;
+      if (isLastToken) {
+        final distinct = <String>{};
+        for (final prefix in prefixes) {
+          for (final choice in choices) {
+            final normalized = '$prefix$choice'.trim();
+            if (normalized.isEmpty) continue;
+            distinct.add(normalized);
+            if (distinct.length >= 2) return true;
+          }
+        }
+        return false;
+      }
+      final next = <String>{};
+      for (final prefix in prefixes) {
+        for (final choice in choices) {
+          next.add('$prefix$choice');
+          // Keep bounded even on degenerate multi-group templates; distinct
+          // final outputs are still checked before exhausting combinations.
+          if (next.length >= defaultMaxCombinations) break;
+        }
+        if (next.length >= defaultMaxCombinations) break;
+      }
+      prefixes = next;
+    }
+    return false;
   }
 
   /// ブレース構文 `{a|b|c}` を展開し、バリエーション文字列のリストを返す。

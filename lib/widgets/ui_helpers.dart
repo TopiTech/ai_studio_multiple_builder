@@ -35,7 +35,10 @@ double computeResponsiveGridAspectRatio({
   final rows = (safeCount / safeCols).ceil();
   final tileWidth = (constraints.maxWidth - (safeCols - 1) * spacing) / safeCols;
   final tileHeight = (constraints.maxHeight - (rows - 1) * spacing) / rows;
-  final rawRatio = (tileWidth > 0 && tileHeight > 0)
+  final rawRatio = (tileWidth.isFinite &&
+          tileHeight.isFinite &&
+          tileWidth > 0 &&
+          tileHeight > 0)
       ? tileWidth / tileHeight
       : 1.0;
   return rawRatio.isFinite ? rawRatio.clamp(0.45, 2.5) : 1.0;

@@ -183,16 +183,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     super.dispose();
   }
 
+  bool _isOpeningCompare = false;
+
   void _openSessionCompare(String sessionId) {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => SynchronizedCompareView(
-          sessionId: sessionId,
-          controller: widget.controller,
-          pickDirectoryOverride: widget.pickDirectoryOverride,
-          safWriterOverride: widget.safWriterOverride,
-        ),
-      ),
+    if (_isOpeningCompare) return;
+    _isOpeningCompare = true;
+    safeUnawaited(
+      Navigator.of(context)
+          .push<void>(
+            MaterialPageRoute<void>(
+              builder: (_) => SynchronizedCompareView(
+                sessionId: sessionId,
+                controller: widget.controller,
+                pickDirectoryOverride: widget.pickDirectoryOverride,
+                safWriterOverride: widget.safWriterOverride,
+              ),
+            ),
+          )
+          .whenComplete(() {
+            _isOpeningCompare = false;
+          }),
     );
   }
 
@@ -556,6 +566,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final showFocusControl =
         MediaQuery.sizeOf(context).width <
         WorkspaceScreen.compactWidthBreakpoint;
+    final isLayoutBusy =
+        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
 
     final modeSelector = SegmentedButton<WorkspaceMode>(
       showSelectedIcon: false,
@@ -573,7 +585,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
       ],
       selected: {ctrl.mode},
-      onSelectionChanged: (set) => ctrl.setMode(set.first),
+      onSelectionChanged: isLayoutBusy
+          ? null
+          : (set) => ctrl.setMode(set.first),
     );
 
     final contentSelector = SegmentedButton<WebViewContentMode>(
@@ -592,15 +606,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
       ],
       selected: {ctrl.webViewContentMode},
-      onSelectionChanged: (set) => runGuardedUiAction(
-        context,
-        () => ctrl.setWebViewContentMode(set.first),
-        errorPrefix: 'WebView モードの切替に失敗しました',
-      ),
+      onSelectionChanged: isLayoutBusy
+          ? null
+          : (set) => runGuardedUiAction(
+              context,
+              () => ctrl.setWebViewContentMode(set.first),
+              errorPrefix: 'WebView モードの切替に失敗しました',
+            ),
     );
 
-    final isLayoutBusy =
-        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
     final apiLayoutButton = PopupMenuButton<PaneLayout>(
       tooltip: '画面数を選択',
       enabled: !isLayoutBusy,
@@ -1077,6 +1091,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   Widget _buildWideHeader(WorkspaceController ctrl) {
     final theme = Theme.of(context);
     final style = _compactSegmentStyle();
+    final isLayoutBusy =
+        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
 
     final modeSelector = SegmentedButton<WorkspaceMode>(
       showSelectedIcon: false,
@@ -1094,7 +1110,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
       ],
       selected: {ctrl.mode},
-      onSelectionChanged: (set) => ctrl.setMode(set.first),
+      onSelectionChanged: isLayoutBusy
+          ? null
+          : (set) => ctrl.setMode(set.first),
     );
 
     final contentSelector = SegmentedButton<WebViewContentMode>(
@@ -1113,15 +1131,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
       ],
       selected: {ctrl.webViewContentMode},
-      onSelectionChanged: (set) => runGuardedUiAction(
-        context,
-        () => ctrl.setWebViewContentMode(set.first),
-        errorPrefix: 'WebView モードの切替に失敗しました',
-      ),
+      onSelectionChanged: isLayoutBusy
+          ? null
+          : (set) => runGuardedUiAction(
+              context,
+              () => ctrl.setWebViewContentMode(set.first),
+              errorPrefix: 'WebView モードの切替に失敗しました',
+            ),
     );
 
-    final isLayoutBusy =
-        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
     final layoutSelector = SegmentedButton<PaneLayout>(
       showSelectedIcon: false,
       style: style,

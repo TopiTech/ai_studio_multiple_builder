@@ -3,7 +3,7 @@ function __aiStudioIsViewportHidden() {
   return Boolean(docEl && (docEl.clientWidth === 0 || docEl.clientHeight === 0));
 }
 
-function __aiStudioIsSrOnlyOrExplicitZero(node, style) {
+function __aiStudioIsVisuallyHiddenClassOrStyle(node, style) {
   if (!node) return false;
   const cls = typeof node.className === 'string'
     ? node.className
@@ -11,22 +11,27 @@ function __aiStudioIsSrOnlyOrExplicitZero(node, style) {
   if (cls && /(?:^|\s)(?:sr-only|cdk-visually-hidden|visually-hidden)(?:\s|$)/i.test(cls)) {
     return true;
   }
-  if (style) {
-    if (style.clip === 'rect(0px, 0px, 0px, 0px)') return true;
-    const clipPath = typeof style.clipPath === 'string' ? style.clipPath.trim() : '';
-    if (clipPath && /^inset\((?:50|100)%/.test(clipPath)) return true;
-    if (
-      style.overflow === 'hidden' &&
-      style.position === 'absolute' &&
-      style.width === '1px' &&
-      style.height === '1px'
-    ) {
-      return true;
-    }
-    if (style.width === '0px' && style.height === '0px' && style.overflow === 'hidden') {
-      return true;
-    }
+  if (!style) return false;
+  if (style.clip === 'rect(0px, 0px, 0px, 0px)') return true;
+  const clipPath = typeof style.clipPath === 'string' ? style.clipPath.trim() : '';
+  if (clipPath && /^inset\((?:50|100)%/.test(clipPath)) return true;
+  if (
+    style.overflow === 'hidden' &&
+    style.position === 'absolute' &&
+    style.width === '1px' &&
+    style.height === '1px'
+  ) {
+    return true;
   }
+  if (style.width === '0px' && style.height === '0px' && style.overflow === 'hidden') {
+    return true;
+  }
+  return false;
+}
+
+function __aiStudioIsSrOnlyOrExplicitZero(node, style) {
+  if (__aiStudioIsVisuallyHiddenClassOrStyle(node, style)) return true;
+  if (!node) return false;
   const inlineStyle = node.style;
   const inlineW = inlineStyle && typeof inlineStyle.width === 'string' ? inlineStyle.width.trim() : '';
   const inlineH = inlineStyle && typeof inlineStyle.height === 'string' ? inlineStyle.height.trim() : '';
@@ -43,29 +48,7 @@ function __aiStudioIsSrOnlyOrExplicitZero(node, style) {
 }
 
 function __aiStudioIsAncestorSrOnlyOrHiddenBox(node, style) {
-  if (!node) return false;
-  const cls = typeof node.className === 'string'
-    ? node.className
-    : (node.className && typeof node.className.baseVal === 'string' ? node.className.baseVal : '');
-  if (cls && /(?:^|\s)(?:sr-only|cdk-visually-hidden|visually-hidden)(?:\s|$)/i.test(cls)) {
-    return true;
-  }
-  if (!style) return false;
-  if (style.clip === 'rect(0px, 0px, 0px, 0px)') return true;
-  const clipPath = typeof style.clipPath === 'string' ? style.clipPath.trim() : '';
-  if (clipPath && /^inset\((?:50|100)%/.test(clipPath)) return true;
-  if (style.overflow === 'hidden' && style.width === '0px' && style.height === '0px') {
-    return true;
-  }
-  if (
-    style.overflow === 'hidden' &&
-    style.position === 'absolute' &&
-    style.width === '1px' &&
-    style.height === '1px'
-  ) {
-    return true;
-  }
-  return false;
+  return __aiStudioIsVisuallyHiddenClassOrStyle(node, style);
 }
 
 function isVisible(el) {
@@ -74,6 +57,9 @@ function isVisible(el) {
   const viewportHidden = __aiStudioIsViewportHidden();
   const style = window.getComputedStyle(el);
   if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+  if (__aiStudioIsVisuallyHiddenClassOrStyle(el, style)) {
     return false;
   }
   if (viewportHidden && __aiStudioIsSrOnlyOrExplicitZero(el, style)) {
@@ -90,7 +76,7 @@ function isVisible(el) {
     ) {
       return false;
     }
-    if (viewportHidden && __aiStudioIsAncestorSrOnlyOrHiddenBox(cur, parentStyle)) {
+    if (__aiStudioIsAncestorSrOnlyOrHiddenBox(cur, parentStyle)) {
       return false;
     }
     cur = cur.parentElement;

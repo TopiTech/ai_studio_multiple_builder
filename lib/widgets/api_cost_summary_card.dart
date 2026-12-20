@@ -30,22 +30,34 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
   void initState() {
     super.initState();
     if (widget.autoLoad) {
-      safeUnawaited(_refreshSummary());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.autoLoad) {
+          safeUnawaited(_refreshSummary());
+        }
+      });
     }
   }
 
   @override
   void didUpdateWidget(covariant ApiCostSummaryCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.controller, widget.controller)) {
+    final controllerChanged = !identical(oldWidget.controller, widget.controller);
+    final autoLoadEnabled = !oldWidget.autoLoad && widget.autoLoad;
+    if (controllerChanged) {
       _loadSeq++;
       _summary = null;
       _error = null;
       _isLoading = false;
       _isClearing = false;
-      if (widget.autoLoad) {
-        safeUnawaited(_refreshSummary());
-      }
+    }
+    if ((controllerChanged || autoLoadEnabled) &&
+        widget.autoLoad &&
+        (_summary == null || controllerChanged)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.autoLoad) {
+          safeUnawaited(_refreshSummary());
+        }
+      });
     }
   }
 
@@ -112,6 +124,7 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
       if (!mounted || !identical(widget.controller, clearingController)) {
         return;
       }
+      setState(() => _summary = null);
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(const SnackBar(content: Text('API コストログをリセットしました。')));

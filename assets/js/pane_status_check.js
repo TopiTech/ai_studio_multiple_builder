@@ -1,6 +1,6 @@
 function aiStudioCheckPaneStatus(cfg) {
   const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
-  const minDim = Number(safeCfg.minDim) || 0;
+  const minDim = Math.max(1, Number(safeCfg.minDim) || 0);
   const busySelector = [
     'ms-progress-spinner',
     'mat-progress-spinner',
@@ -32,6 +32,7 @@ function aiStudioCheckPaneStatus(cfg) {
     '[class*="attachment" i]',
     '[data-turn-role="user"]',
     '[data-message-author-role="user"]',
+    '[data-author="user"]',
     '[data-role="user"]',
     'ms-thinking',
     'ms-thought',
@@ -99,6 +100,7 @@ function aiStudioCheckPaneStatus(cfg) {
           el &&
           el.tagName === 'IMG' &&
           (!el.closest || !el.closest(nonOutputSelector)) &&
+          !(el.closest && __aiStudioIsUserTurn(el.closest('ms-chat-turn'))) &&
           el.src &&
           (el.naturalWidth || 0) >= minDim &&
           (el.naturalHeight || 0) >= minDim

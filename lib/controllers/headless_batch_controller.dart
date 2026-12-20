@@ -19,15 +19,18 @@ class HeadlessBatchWebViewAdapter {
     required this.setPaneStatusMessage,
     required this.checkPaneOriginRejection,
     required this.installObserverOnPane,
+    this.installObserverOnPaneResult,
     required this.applyRunSettingsForBatch,
     required this.inspectPaneGenerationStatus,
     required this.triggerPaneAutoScanQuietly,
+    this.triggerPaneAutoScanQuietlyResult,
     required this.parseJsReport,
     required this.prepareBatchSession,
     required this.computeBroadcastDelays,
     required this.computeWebviewExtraSubmitDelays,
     required this.accountIndexForPane,
     required this.targetUrlForPane,
+    this.nextSubmitEpoch,
   });
 
   final InAppWebViewController? Function(int paneIndex) controllerForPane;
@@ -45,11 +48,19 @@ class HeadlessBatchWebViewAdapter {
     bool resetPostSubmit,
   })
   installObserverOnPane;
+  final Future<bool> Function(
+    int paneIndex, {
+    bool forceConfigUpdate,
+    bool resetPostSubmit,
+  })?
+  installObserverOnPaneResult;
   final Future<bool> Function(int paneIndex) applyRunSettingsForBatch;
   final Future<Map<String, dynamic>?> Function(int paneIndex)
   inspectPaneGenerationStatus;
   final Future<void> Function(int paneIndex, {bool installObserver})
   triggerPaneAutoScanQuietly;
+  final Future<bool> Function(int paneIndex, {bool installObserver})?
+  triggerPaneAutoScanQuietlyResult;
   final Map<String, dynamic>? Function(dynamic rawValue) parseJsReport;
   final void Function({
     required String prompt,
@@ -70,6 +81,7 @@ class HeadlessBatchWebViewAdapter {
   computeWebviewExtraSubmitDelays;
   final int Function(int paneIndex) accountIndexForPane;
   final String Function(int paneIndex) targetUrlForPane;
+  final int Function()? nextSubmitEpoch;
 }
 
 class HeadlessBatchController extends ChangeNotifier {
@@ -198,14 +210,17 @@ class HeadlessBatchController extends ChangeNotifier {
     required int paneIndex,
     required int? captureRunSeq,
     required int? captureRound,
+    bool isAutoCapture = true,
   }) {
     final shouldTrack =
+        isAutoCapture &&
         _isRunning &&
         captureRunSeq != null &&
         captureRound != null &&
         captureRound > 0 &&
         captureRunSeq == _runSeq &&
-        captureRound == _round;
+        captureRound == _round &&
+        _roundActivePanes.contains(paneIndex);
     if (shouldTrack) {
       _inFlightSaveCounts[paneIndex] =
           (_inFlightSaveCounts[paneIndex] ?? 0) + 1;
@@ -219,7 +234,11 @@ class HeadlessBatchController extends ChangeNotifier {
     required int? captureRound,
     required int remainingInBatch,
   }) {
-    if (captureRunSeq == null || !_isRunning || captureRunSeq != _runSeq) {
+    if (captureRunSeq == null ||
+        !_isRunning ||
+        captureRunSeq != _runSeq ||
+        captureRound == null ||
+        captureRound <= 0) {
       return;
     }
     _generatedCount++;
@@ -310,17 +329,19 @@ class HeadlessBatchController extends ChangeNotifier {
     }
   }
 
-  Future<({bool completed, bool timedOut, Object? error})>
-  _awaitCancellableWithTimeout(
-    Future<dynamic> future,
+  Future<({bool completed, bool timedOut, Object? error, T? value})>
+  _awaitCancellableWithTimeout<T>(
+    Future<T> future,
     Duration timeout, {
     required int runSeq,
   }) {
     final completer =
-        Completer<({bool completed, bool timedOut, Object? error})>();
+        Completer<({bool completed, bool timedOut, Object? error, T? value})>();
     late final Timer timer;
     late final void Function() onCancel;
-    void finish(({bool completed, bool timedOut, Object? error}) outcome) {
+    void finish(
+      ({bool completed, bool timedOut, Object? error, T? value}) outcome,
+    ) {
       _cancelWaiters.remove(onCancel);
       _activeTimers.remove(timer);
       timer.cancel();
@@ -329,21 +350,23 @@ class HeadlessBatchController extends ChangeNotifier {
       }
     }
 
-    onCancel = () => finish((completed: false, timedOut: false, error: null));
+    onCancel = () =>
+        finish((completed: false, timedOut: false, error: null, value: null));
     timer = Timer(
       timeout,
       () => finish((
         completed: false,
         timedOut: true,
         error: TimeoutException('Operation timed out', timeout),
+        value: null,
       )),
     );
     _activeTimers.add(timer);
     _cancelWaiters.add(onCancel);
     future.then(
-      (_) => finish((completed: true, timedOut: false, error: null)),
+      (v) => finish((completed: true, timedOut: false, error: null, value: v)),
       onError: (Object error, StackTrace _) =>
-          finish((completed: false, timedOut: false, error: error)),
+          finish((completed: false, timedOut: false, error: error, value: null)),
     );
     if (_isDisposed || _stopRequested || runSeq != _runSeq) {
       onCancel();
@@ -537,7 +560,12 @@ class HeadlessBatchController extends ChangeNotifier {
             !identical(webAdapter.controllerForPane(paneIndex), controller)) {
           return;
         }
-        var applied = await webAdapter.applyRunSettingsForBatch(paneIndex);
+        final applyOutcome = await _awaitCancellableWithTimeout<bool>(
+          webAdapter.applyRunSettingsForBatch(paneIndex),
+          const Duration(seconds: 25),
+          runSeq: runSeq,
+        );
+        var applied = applyOutcome.completed && (applyOutcome.value ?? false);
         if (!applied &&
             !_isDisposed &&
             !_stopRequested &&
@@ -546,7 +574,12 @@ class HeadlessBatchController extends ChangeNotifier {
           final retryOk = await delay(500, runSeq: runSeq);
           if (retryOk &&
               identical(webAdapter.controllerForPane(paneIndex), controller)) {
-            applied = await webAdapter.applyRunSettingsForBatch(paneIndex);
+            final retryOutcome = await _awaitCancellableWithTimeout<bool>(
+              webAdapter.applyRunSettingsForBatch(paneIndex),
+              const Duration(seconds: 25),
+              runSeq: runSeq,
+            );
+            applied = retryOutcome.completed && (retryOutcome.value ?? false);
           }
         }
         if (_isDisposed ||
@@ -629,6 +662,7 @@ class HeadlessBatchController extends ChangeNotifier {
 
     final pendingSettings = pendingSettingsMutation();
     final currentRunSeq = ++_runSeq;
+    _targetCount = resolvedTarget;
     _isStarting = pendingSettings != null;
     _isRunning = pendingSettings == null;
     _stopRequested = false;
@@ -696,6 +730,23 @@ class HeadlessBatchController extends ChangeNotifier {
       }
 
       final settingsAtStart = currentSettings();
+      final initialAvailableTargets = selectedVisiblePaneIndices();
+      final initialRoundCandidates = initialAvailableTargets
+          .take(min(resolvedTarget, initialAvailableTargets.length))
+          .toSet();
+      await Future.wait([
+        for (var i = 0; i < _maxPaneCount; i++)
+          if (!initialRoundCandidates.contains(i) &&
+              webAdapter.controllerForPane(i) != null)
+            webAdapter.installObserverOnPane(
+              i,
+              forceConfigUpdate: true,
+              resetPostSubmit: true,
+            ),
+      ]);
+      if (_isDisposed || _stopRequested || currentRunSeq != _runSeq) {
+        return;
+      }
       webAdapter.prepareBatchSession(
         prompt: trimmedPrompt,
         referenceImagePaths: refsSnapshot.map((e) => e.filePath).toList(),
@@ -872,7 +923,8 @@ class HeadlessBatchController extends ChangeNotifier {
             );
             _roundActivePanes.add(paneIndex);
 
-            final submitEpoch = ++_submitEpoch;
+            final submitEpoch =
+                webAdapter.nextSubmitEpoch?.call() ?? ++_submitEpoch;
             var abortSent = false;
             void triggerAbort() {
               if (abortSent) return;
@@ -889,11 +941,31 @@ class HeadlessBatchController extends ChangeNotifier {
 
             var registeredAbortWaiter = false;
             try {
-              await webAdapter.installObserverOnPane(
-                paneIndex,
-                forceConfigUpdate: true,
-                resetPostSubmit: true,
-              );
+              final installFn = webAdapter.installObserverOnPaneResult;
+              final bool installOk;
+              if (installFn != null) {
+                installOk = await installFn(
+                  paneIndex,
+                  forceConfigUpdate: true,
+                  resetPostSubmit: true,
+                );
+              } else {
+                await webAdapter.installObserverOnPane(
+                  paneIndex,
+                  forceConfigUpdate: true,
+                  resetPostSubmit: true,
+                );
+                installOk = true;
+              }
+              if (!installOk) {
+                _roundActivePanes.remove(paneIndex);
+                webAdapter.setPaneStatusMessage(
+                  paneIndex,
+                  '自動生成 監視スクリプト準備失敗 (周回$roundNumber)',
+                  notify: true,
+                );
+                return;
+              }
               if (_isDisposed ||
                   _stopRequested ||
                   currentRunSeq != _runSeq ||
@@ -947,12 +1019,30 @@ class HeadlessBatchController extends ChangeNotifier {
               };
               _cancelWaiters.add(triggerAbort);
               registeredAbortWaiter = true;
-              final asyncResult = await controller
-                  .callAsyncJavaScript(
-                    functionBody: baseCall.functionBody,
-                    arguments: paneArguments,
-                  )
-                  .timeout(_submitTimeout);
+              final callOutcome =
+                  await _awaitCancellableWithTimeout<CallAsyncJavaScriptResult?>(
+                controller.callAsyncJavaScript(
+                  functionBody: baseCall.functionBody,
+                  arguments: paneArguments,
+                ),
+                _submitTimeout,
+                runSeq: currentRunSeq,
+              );
+              if (callOutcome.timedOut) {
+                throw TimeoutException(
+                  'Submit call timed out',
+                  _submitTimeout,
+                );
+              }
+              if (!callOutcome.completed) {
+                if (callOutcome.error != null) {
+                  throw callOutcome.error!;
+                }
+                triggerAbort();
+                _roundActivePanes.remove(paneIndex);
+                return;
+              }
+              final asyncResult = callOutcome.value;
               if (_isDisposed ||
                   _stopRequested ||
                   currentRunSeq != _runSeq ||
@@ -1093,11 +1183,32 @@ class HeadlessBatchController extends ChangeNotifier {
             return true;
           }
           lastAutoScanAt[paneIndex] = now;
-          final needInstall = observerTriggeredInRound.add(paneIndex);
-          await webAdapter.triggerPaneAutoScanQuietly(
-            paneIndex,
-            installObserver: needInstall,
-          );
+          final needInstall = !observerTriggeredInRound.contains(paneIndex);
+          final scanWithResult = webAdapter.triggerPaneAutoScanQuietlyResult;
+          if (scanWithResult != null) {
+            final scanOutcome = await _awaitCancellableWithTimeout<bool>(
+              scanWithResult(paneIndex, installObserver: needInstall),
+              const Duration(seconds: 20),
+              runSeq: currentRunSeq,
+            );
+            if (needInstall &&
+                scanOutcome.completed &&
+                scanOutcome.value == true) {
+              observerTriggeredInRound.add(paneIndex);
+            }
+          } else {
+            final scanOutcome = await _awaitCancellableWithTimeout<void>(
+              webAdapter.triggerPaneAutoScanQuietly(
+                paneIndex,
+                installObserver: needInstall,
+              ),
+              const Duration(seconds: 20),
+              runSeq: currentRunSeq,
+            );
+            if (needInstall && scanOutcome.completed) {
+              observerTriggeredInRound.add(paneIndex);
+            }
+          }
           return !_isDisposed && !_stopRequested && currentRunSeq == _runSeq;
         }
 
@@ -1130,9 +1241,18 @@ class HeadlessBatchController extends ChangeNotifier {
           if (pendingPanes.isEmpty && !hasAnyInFlightSave) break;
           if (pendingPanes.isEmpty) continue;
 
-          final statuses = await Future.wait(
-            pendingPanes.map(webAdapter.inspectPaneGenerationStatus),
+          final statusOutcomes = await Future.wait(
+            pendingPanes.map(
+              (pane) => _awaitCancellableWithTimeout<Map<String, dynamic>?>(
+                webAdapter.inspectPaneGenerationStatus(pane),
+                const Duration(seconds: 15),
+                runSeq: currentRunSeq,
+              ),
+            ),
           );
+          final statuses = [
+            for (final o in statusOutcomes) o.completed ? o.value : null,
+          ];
           if (_isDisposed || _stopRequested || currentRunSeq != _runSeq) {
             break;
           }

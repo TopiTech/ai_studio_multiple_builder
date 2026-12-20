@@ -120,15 +120,14 @@ class ImageMediaUtils {
       return 'image/tiff';
     }
 
-    // BMP: 'BM' + 4 reserved zero bytes + valid DIB header size when present.
-    if (bytes.length >= 14 &&
+    // BMP: 'BM' + 4 reserved zero bytes + valid DIB header size.
+    if (bytes.length >= 18 &&
         bytes[0] == 0x42 &&
         bytes[1] == 0x4D &&
         bytes[6] == 0x00 &&
         bytes[7] == 0x00 &&
         bytes[8] == 0x00 &&
         bytes[9] == 0x00) {
-      if (bytes.length < 18) return 'image/bmp';
       final dibSize = bytes[14] |
           (bytes[15] << 8) |
           (bytes[16] << 16) |
@@ -149,6 +148,9 @@ class ImageMediaUtils {
       if (_heicBrands.contains(majorBrand)) return 'image/heic';
       if (_avifBrands.contains(majorBrand)) return 'image/avif';
       if (_heifContainerBrands.contains(majorBrand)) {
+        if (boxSize > 0 && boxSize < 16) {
+          return 'image/heif';
+        }
         final limit = boxSize >= 16 && boxSize < bytes.length
             ? (boxSize < 64 ? boxSize : 64)
             : (bytes.length < 64 ? bytes.length : 64);
@@ -659,7 +661,7 @@ class GenerationSession {
       modelId: modelId,
       aspectRatio: aspectRatio,
       createdAt: createdAt,
-      images: images ?? this.images,
+      images: List<GeneratedImageRecord>.unmodifiable(images ?? this.images),
     );
   }
 
@@ -683,10 +685,11 @@ class GenerationSession {
       try {
         final decoded = jsonDecode(rawRefs);
         if (decoded is List) {
-          refs = decoded
-              .whereType<String>()
-              .where((e) => e.trim().isNotEmpty)
-              .toList(growable: false);
+          refs = List<String>.unmodifiable(
+            decoded
+                .whereType<String>()
+                .where((e) => e.trim().isNotEmpty),
+          );
         }
       } catch (e) {
         debugPrint(
@@ -710,7 +713,7 @@ class GenerationSession {
         ModelParseUtils.tryString(map['aspect_ratio']),
       ),
       createdAt: ModelParseUtils.dateTimeFromEpochMs(map['created_at']),
-      images: images,
+      images: List<GeneratedImageRecord>.unmodifiable(images),
     );
   }
 }

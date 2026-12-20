@@ -32,6 +32,8 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
   static ImageProvider<Object> thumbnail(
     File file, {
     int cacheWidth = 512,
+    int? cacheHeight,
+    ResizeImagePolicy policy = ResizeImagePolicy.fit,
     int? cacheSalt,
   }) {
     if (cacheWidth <= 0) {
@@ -41,9 +43,19 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
         'cacheWidth must be positive.',
       );
     }
+    final resolvedHeight = cacheHeight ?? cacheWidth;
+    if (resolvedHeight <= 0) {
+      throw ArgumentError.value(
+        resolvedHeight,
+        'cacheHeight',
+        'cacheHeight must be positive.',
+      );
+    }
     return _EvictingResizeImage(
       SafeFileImage(file, cacheSalt: cacheSalt),
       width: cacheWidth,
+      height: resolvedHeight,
+      policy: policy,
     );
   }
 
@@ -108,19 +120,16 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
         throw StateError('$file is empty and cannot be loaded as an image.');
       }
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-      try {
-        return await decode(buffer);
-      } catch (_) {
-        buffer.dispose();
-        rethrow;
-      }
+      return await decode(buffer);
     } catch (_) {
       final cache = PaintingBinding.instance.imageCache;
-      cache.evict(key);
       final Object? outerKey = Zone.current[_outerResizeKeyZoneToken];
-      if (outerKey != null) {
-        cache.evict(outerKey);
-      }
+      scheduleMicrotask(() {
+        cache.evict(key);
+        if (outerKey != null) {
+          cache.evict(outerKey);
+        }
+      });
       rethrow;
     }
   }
@@ -152,6 +161,8 @@ class _EvictingResizeImage extends ResizeImage {
   const _EvictingResizeImage(
     super.imageProvider, {
     required int super.width,
+    super.height,
+    super.policy = ResizeImagePolicy.fit,
   });
 
   @override

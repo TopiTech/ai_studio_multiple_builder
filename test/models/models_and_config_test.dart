@@ -1088,5 +1088,131 @@ void main() {
       final corruptHistory = PromptHistoryEntry.fromMap({'used_at': -1e30});
       expect(corruptHistory.usedAt.millisecondsSinceEpoch, ModelParseUtils.minEpochMs);
     });
+
+    test('Batch 2 regressions: URL percent-encoding/dot-segments, immutable lists, BMP/ftyp bounds, variation syntax, compressor', () async {
+      // B2-01 & B2-02: malformed percent-encoding and unencoded dot segments.
+      expect(AppSettings.isValidAiStudioUrl('https://aistudio.google.com/%FF'), isFalse);
+      expect(AppSettings.isValidAiStudioUrl('https://aistudio.google.com/%ZZ'), isFalse);
+      expect(AppSettings.isValidAiStudioUrl('https://aistudio.google.com/prompts/new_chat?a=%FF'), isFalse);
+      expect(AppSettings.isValidAiStudioUrl('https://aistudio.google.com/prompts/../evil'), isFalse);
+      expect(AppSettings.isValidAiStudioUrl('https://aistudio.google.com/./prompts'), isFalse);
+      expect(AppSettings.imageModelIdFromUrl('https://aistudio.google.com/prompts/new_chat?a=%FF'), isNull);
+      expect(
+        AppSettings.aiStudioImageUrlForModel(
+          'https://aistudio.google.com/prompts/new_chat?a=%FF',
+          'gemini-nano-banana-3',
+        ),
+        AppSettings.defaultAiStudioImageUrl,
+      );
+
+      final nearMaxBase = 'https://aistudio.google.com/prompts/${'a' * 2005}';
+      expect(AppSettings.isValidAiStudioUrl(nearMaxBase), isTrue);
+      expect(
+        AppSettings.aiStudioImageUrlForModel(nearMaxBase, 'gemini-nano-banana-3'),
+        nearMaxBase,
+      );
+
+      // B2-03: PaneGenerationOverride normalization & apiSystemInstruction cap.
+      expect(
+        const PaneGenerationOverride(modelId: 'models/gemini-nano-banana-3'),
+        const PaneGenerationOverride(modelId: 'gemini-nano-banana-3'),
+      );
+      expect(
+        const PaneGenerationOverride(modelId: 'models/gemini-nano-banana-3').toMap()['modelId'],
+        'gemini-nano-banana-3',
+      );
+      final normalizedOverrides = AppSettings.normalizePaneGenerationOverrides(const [
+        PaneGenerationOverride(modelId: '../invalid'),
+      ]);
+      expect(normalizedOverrides.first, isNull);
+      final overlongInst = 'a' * (AppSettings.maxApiSystemInstructionLength + 50);
+      expect(
+        const AppSettings().copyWith(apiSystemInstruction: overlongInst).apiSystemInstruction.length,
+        AppSettings.maxApiSystemInstructionLength,
+      );
+
+      // B2-04: Unmodifiable lists on models.
+      final parsedSelector = SelectorConfig.fromJson(const {
+        'promptInputSelectors': ['textarea'],
+      });
+      expect(() => parsedSelector.promptInputSelectors[0] = 'x', throwsUnsupportedError);
+      final decodedOverrides = AppSettings.decodePaneGenerationOverrides('[null]');
+      expect(
+        () => decodedOverrides[0] = const PaneGenerationOverride(modelId: 'x'),
+        throwsUnsupportedError,
+      );
+      final sourceImages = <GeneratedImageRecord>[];
+      final session = GenerationSession.fromDbMap(
+        {
+          'id': 's1',
+          'prompt': 'p',
+          'reference_image_paths': '["a.png"]',
+          'source_mode': 'api',
+          'model_id': AppSettings.defaultApiModelId,
+          'aspect_ratio': '1:1',
+          'created_at': 1000,
+        },
+        images: sourceImages,
+      );
+      expect(() => session.referenceImagePaths[0] = 'b.png', throwsUnsupportedError);
+      expect(() => session.images.add(
+        GeneratedImageRecord(
+          id: 'i1',
+          sessionId: 's1',
+          paneIndex: 0,
+          filePath: 'a.png',
+          mimeType: 'image/png',
+          status: ReviewStatus.unreviewed,
+          isFavorite: false,
+          note: '',
+          sourceMode: WorkspaceMode.api,
+          modelId: AppSettings.defaultApiModelId,
+          createdAt: DateTime.fromMillisecondsSinceEpoch(1000),
+        ),
+      ), throwsUnsupportedError);
+      expect(session.copyWith(images: sourceImages).images, isEmpty);
+
+      // B2-05: Truncated BMP & small ftyp box.
+      final truncatedBmp = Uint8List.fromList([
+        0x42, 0x4D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      ]);
+      expect(ImageMediaUtils.detectImageMimeFromBytes(truncatedBmp), isNull);
+      final shortFtyp = Uint8List.fromList([
+        0x00, 0x00, 0x00, 0x0C, // boxSize = 12 (< 16)
+        0x66, 0x74, 0x79, 0x70, // 'ftyp'
+        0x6D, 0x69, 0x66, 0x31, // 'mif1'
+        0x00, 0x00, 0x00, 0x00, // bytes 12..15
+        0x68, 0x65, 0x69, 0x63, // 'heic' belongs to next box
+      ]);
+      expect(ImageMediaUtils.detectImageMimeFromBytes(shortFtyp), 'image/heif');
+
+      // B2-06: PromptVariationUtils.containsVariationSyntax deduplicates after trim.
+      expect(PromptVariationUtils.containsVariationSyntax('{a |a|b}'), isTrue);
+      expect(PromptVariationUtils.containsVariationSyntax('{a|b}{ |  }'), isTrue);
+      expect(PromptVariationUtils.containsVariationSyntax('{a |a| a}'), isFalse);
+
+      // B2-07 & B2-08: Extreme aspect ratio compression & killable timeout path.
+      final strip = img.Image(width: 4000, height: 1);
+      final stripPng = Uint8List.fromList(img.encodePng(strip));
+      final compressed = await ReferenceImageCompressor.maybeCompress(
+        bytes: stripPng,
+        mimeType: 'image/png',
+        maxDimension: 100,
+      );
+      expect(compressed.wasModified, isTrue);
+      final decodedStrip = img.decodeImage(compressed.bytes);
+      expect(decodedStrip, isNotNull);
+      expect(decodedStrip!.width, 100);
+      expect(decodedStrip.height, greaterThanOrEqualTo(1));
+
+      final timedOut = await ReferenceImageCompressor.maybeCompress(
+        bytes: stripPng,
+        mimeType: 'image/png',
+        maxDimension: 100,
+        timeoutOverride: Duration.zero,
+      );
+      expect(timedOut.wasModified, isFalse);
+      expect(timedOut.bytes, same(stripPng));
+    });
   });
 }

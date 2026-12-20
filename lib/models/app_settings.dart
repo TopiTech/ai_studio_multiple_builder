@@ -173,9 +173,9 @@ class PaneGenerationOverride {
   }
 
   Map<String, Object?> toMap() {
+    final normalizedModel = _normalizedModelIdForEquality;
     return {
-      if (modelId != null && modelId!.trim().isNotEmpty)
-        'modelId': modelId!.trim(),
+      if (normalizedModel != null) 'modelId': normalizedModel,
       if (imageResolution != null)
         'imageResolution': imageResolution!.apiValue,
       if (thinkingLevel != null) 'thinkingLevel': thinkingLevel!.apiValue,
@@ -212,8 +212,13 @@ class PaneGenerationOverride {
   }
 
   String? get _normalizedModelIdForEquality {
-    final trimmed = modelId?.trim() ?? '';
-    return trimmed.isEmpty ? null : trimmed;
+    final raw = modelId?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    final normalized = AppSettings.normalizeModelId(raw);
+    if (normalized.isEmpty || !AppSettings.isValidModelId(normalized)) {
+      return null;
+    }
+    return normalized;
   }
 
   @override
@@ -544,12 +549,13 @@ class SelectorConfig {
     }) {
       final raw = json[key];
       if (raw is List) {
-        final items = raw
-            .whereType<String>()
-            .map((e) => e.trim())
-            .where((e) => e.isNotEmpty && e.length <= maxSelectorLength)
-            .take(maxSelectorsPerList)
-            .toList(growable: false);
+        final items = List<String>.unmodifiable(
+          raw
+              .whereType<String>()
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty && e.length <= maxSelectorLength)
+              .take(maxSelectorsPerList),
+        );
         if (items.isNotEmpty || allowEmpty) return items;
       }
       return fallback;
@@ -847,6 +853,20 @@ class AppSettings {
   static const int maxApiKeyLength = 1024;
   static const int maxModelIdLength = 128;
   static const int maxAiStudioUrlLength = 2048;
+  static const int maxApiSystemInstructionLength = 8000;
+
+  static String normalizeApiSystemInstruction(String raw) {
+    if (raw.length <= maxApiSystemInstructionLength) return raw;
+    var end = maxApiSystemInstructionLength;
+    // Do not split a UTF-16 surrogate pair.
+    if (end > 0 && end < raw.length) {
+      final prev = raw.codeUnitAt(end - 1);
+      if (prev >= 0xD800 && prev <= 0xDBFF) {
+        end -= 1;
+      }
+    }
+    return raw.substring(0, end);
+  }
 
   static String canonicalHost(String host) =>
       host.trim().toLowerCase().replaceFirst(_trailingDotsPattern, '');
@@ -918,7 +938,8 @@ class AppSettings {
     if (trimmed.isEmpty ||
         trimmed.length > maxAiStudioUrlLength ||
         trimmed.contains('\\') ||
-        _controlOrWhitespacePattern.hasMatch(trimmed)) {
+        _controlOrWhitespacePattern.hasMatch(trimmed) ||
+        RegExp(r'%(?![0-9a-fA-F]{2})').hasMatch(trimmed)) {
       return false;
     }
     final schemeSep = trimmed.indexOf('://');
@@ -933,6 +954,12 @@ class AppSettings {
           ? authorityAndPath
           : authorityAndPath.substring(0, pathStart);
       if (rawAuthority.contains('@')) return false;
+      if (pathStart != -1) {
+        final rawPath = authorityAndPath.substring(pathStart + 1);
+        if (rawPath.split('/').any((seg) => seg == '.' || seg == '..')) {
+          return false;
+        }
+      }
       if (RegExp(r'%(?:2e|2f|5c)', caseSensitive: false)
           .hasMatch(authorityAndPath)) {
         return false;
@@ -946,7 +973,17 @@ class AppSettings {
     }
     if (uri.userInfo.isNotEmpty || uri.authority.contains('@')) return false;
     if (uri.host.contains('%')) return false;
-    if (uri.pathSegments.any((seg) => seg == '.' || seg == '..')) {
+    try {
+      if (uri.pathSegments.any((seg) => seg == '.' || seg == '..')) {
+        return false;
+      }
+      if (uri.hasQuery) {
+        // Force percent-decoding validation so malformed UTF-8 / %ZZ fails here.
+        uri.queryParameters;
+      }
+    } on FormatException {
+      return false;
+    } on ArgumentError {
       return false;
     }
     if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
@@ -980,7 +1017,15 @@ class AppSettings {
 
   static String? imageModelIdFromUrl(String? rawUrl) {
     final uri = Uri.tryParse(rawUrl?.trim() ?? '');
-    final model = uri?.queryParameters['model']?.trim() ?? '';
+    if (uri == null) return null;
+    final String model;
+    try {
+      model = uri.queryParameters['model']?.trim() ?? '';
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
     if (model.isEmpty) return null;
     final normalized = normalizeModelId(model);
     return isValidModelId(normalized) ? normalized : null;
@@ -994,12 +1039,20 @@ class AppSettings {
     }
     final uri = Uri.tryParse(base);
     if (uri == null) return base;
-    final params = <String, List<String>>{
-      for (final entry in uri.queryParametersAll.entries)
-        entry.key: List<String>.from(entry.value),
-    };
+    final Map<String, List<String>> params;
+    try {
+      params = <String, List<String>>{
+        for (final entry in uri.queryParametersAll.entries)
+          entry.key: List<String>.from(entry.value),
+      };
+    } on FormatException {
+      return base;
+    } on ArgumentError {
+      return base;
+    }
     params['model'] = [normalizedModelId];
-    return uri.replace(queryParameters: params).toString();
+    final rebuilt = uri.replace(queryParameters: params).toString();
+    return isValidAiStudioUrl(rebuilt) ? rebuilt : base;
   }
 
   static List<int> normalizePaneAccountAssignments(List<int> raw) {
@@ -1025,7 +1078,22 @@ class AppSettings {
         if (i >= raw.length) return null;
         final item = raw[i];
         if (item == null || item.isEmpty) return null;
-        return item;
+        final rawModel = item.modelId?.trim() ?? '';
+        final normalizedModel = rawModel.isEmpty
+            ? null
+            : normalizeModelId(rawModel);
+        final validModel =
+            normalizedModel != null &&
+                normalizedModel.isNotEmpty &&
+                isValidModelId(normalizedModel)
+            ? normalizedModel
+            : null;
+        final sanitized = PaneGenerationOverride(
+          modelId: validModel,
+          imageResolution: item.imageResolution,
+          thinkingLevel: item.thinkingLevel,
+        );
+        return sanitized.isEmpty ? null : sanitized;
       }, growable: false),
     );
   }
@@ -1041,12 +1109,14 @@ class AppSettings {
       if (decoded is! List<Object?>) {
         return defaultPaneGenerationOverrides;
       }
-      return List<PaneGenerationOverride?>.generate(
-        4,
-        (i) => i < decoded.length
-            ? PaneGenerationOverride.fromMap(decoded[i])
-            : null,
-        growable: false,
+      return List<PaneGenerationOverride?>.unmodifiable(
+        List<PaneGenerationOverride?>.generate(
+          4,
+          (i) => i < decoded.length
+              ? PaneGenerationOverride.fromMap(decoded[i])
+              : null,
+          growable: false,
+        ),
       );
     } catch (_) {
       return defaultPaneGenerationOverrides;
@@ -1400,7 +1470,9 @@ class AppSettings {
           : this.paneGenerationOverrides,
       autoResizeReferenceImages:
           autoResizeReferenceImages ?? this.autoResizeReferenceImages,
-      apiSystemInstruction: apiSystemInstruction ?? this.apiSystemInstruction,
+      apiSystemInstruction: apiSystemInstruction != null
+          ? normalizeApiSystemInstruction(apiSystemInstruction)
+          : this.apiSystemInstruction,
       apiTemperature: clearApiTemperature
           ? null
           : normalizeApiTemperature(apiTemperature ?? this.apiTemperature),
