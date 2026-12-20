@@ -102,6 +102,9 @@ class ImagePlatformActions {
     if (!await file.exists()) {
       throw FileSystemException('画像ファイルが見つかりません', filePath);
     }
+    if (await file.length() <= 0) {
+      throw StateError('画像ファイルが空です');
+    }
     final launcher = _shareFileLauncher;
     if (launcher != null) {
       await launcher(filePath: filePath, mimeType: mimeType, text: text);
@@ -152,21 +155,74 @@ class ImagePlatformActions {
     return null;
   }
 
+  static final RegExp _invalidFileNameChars = RegExp(
+    r'[\x00-\x1F\x7F<>:"/\\|?*]',
+  );
+  static final RegExp _trailingDotsOrSpaces = RegExp(r'[. ]+$');
+  static final RegExp _safeExtensionPattern = RegExp(r'^\.[A-Za-z0-9]{1,8}$');
+  static final RegExp _windowsReservedDeviceName = RegExp(
+    r'^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$',
+  );
+
   static String sanitizeFileName(
     String rawName, {
     String fallback = 'image.png',
   }) {
     final lastSegment = rawName.split(RegExp(r'[/\\]')).last.trim();
     var sanitized = lastSegment
-        .replaceAll(RegExp(r'[\x00-\x1F\x7F<>:"/\\|?*]'), '_')
+        .replaceAll(_invalidFileNameChars, '_')
+        .replaceFirst(_trailingDotsOrSpaces, '')
         .trim();
     if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
       return fallback;
     }
     if (sanitized.length > 200) {
-      sanitized = sanitized.substring(0, 200);
+      sanitized = _truncateFileName(sanitized, 200);
+    }
+    if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+      return fallback;
+    }
+    final stem = sanitized.split('.').first.trim().toUpperCase();
+    if (_windowsReservedDeviceName.hasMatch(stem)) {
+      sanitized = '_$sanitized';
     }
     return sanitized;
+  }
+
+  static String _truncateFileName(String value, int maxLength) {
+    if (value.length <= maxLength) return value;
+    var extension = '';
+    final dotIndex = value.lastIndexOf('.');
+    if (dotIndex > 0) {
+      final candidate = value.substring(dotIndex);
+      if (_safeExtensionPattern.hasMatch(candidate)) {
+        extension = candidate;
+      }
+    }
+    var maxBaseLength = maxLength - extension.length;
+    if (maxBaseLength < 1) {
+      extension = '';
+      maxBaseLength = maxLength;
+    }
+    var base = value.substring(0, maxBaseLength);
+    if (base.isNotEmpty) {
+      final lastUnit = base.codeUnitAt(base.length - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        base = base.substring(0, base.length - 1);
+      }
+    }
+    base = base.replaceFirst(_trailingDotsOrSpaces, '');
+    if (base.isEmpty) {
+      var raw = value.substring(0, maxLength);
+      if (raw.isNotEmpty) {
+        final lastUnit = raw.codeUnitAt(raw.length - 1);
+        if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+          raw = raw.substring(0, raw.length - 1);
+        }
+      }
+      return raw.replaceFirst(_trailingDotsOrSpaces, '');
+    }
+    return '$base$extension';
   }
 
   /// Saves an image file via the platform save dialog (native Save As on desktop

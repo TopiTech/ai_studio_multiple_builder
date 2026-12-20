@@ -117,6 +117,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sessionId != widget.sessionId ||
         !identical(oldWidget.controller, widget.controller)) {
+      if (!identical(oldWidget.controller, widget.controller)) {
+        _isExporting = false;
+      }
       if (oldWidget.sessionId != widget.sessionId) {
         _resetZoom();
         _quadPageIndex = 0;
@@ -288,13 +291,16 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
   Future<void> _downloadSingle(GeneratedImageRecord record) async {
     if (_isExporting) return;
+    final targetController = widget.controller;
     setState(() => _isExporting = true);
     try {
-      await saveSingleGeneratedImage(context, widget.controller, record);
+      await saveSingleGeneratedImage(context, targetController, record);
     } finally {
       if (mounted) {
-        setState(() => _isExporting = false);
-        _focusNode.requestFocus();
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isExporting = false);
+          _focusNode.requestFocus();
+        }
       } else {
         _isExporting = false;
       }
@@ -306,11 +312,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     required bool pickedOnly,
   }) async {
     if (_isExporting) return;
+    final targetController = widget.controller;
     setState(() => _isExporting = true);
     try {
       await exportSessionWithPicker(
         context,
-        widget.controller,
+        targetController,
         session,
         pickedOnly: pickedOnly,
         pickDirectoryOverride: widget.pickDirectoryOverride,
@@ -318,8 +325,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       );
     } finally {
       if (mounted) {
-        setState(() => _isExporting = false);
-        _focusNode.requestFocus();
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isExporting = false);
+          _focusNode.requestFocus();
+        }
       } else {
         _isExporting = false;
       }
@@ -327,6 +336,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   }
 
   Future<void> _editNote(GeneratedImageRecord record) async {
+    final targetController = widget.controller;
     try {
       final saved = await showDialog<String>(
         context: context,
@@ -335,10 +345,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
           initialNote: record.note,
         ),
       );
-      if (saved != null && mounted) {
+      if (saved != null &&
+          mounted &&
+          identical(widget.controller, targetController)) {
         await runGuardedUiAction(
           context,
-          () => widget.controller.updateImageReview(
+          () => targetController.updateImageReview(
             imageId: record.id,
             note: saved,
           ),
@@ -391,11 +403,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
   }
 
   Future<void> _restoreToWorkspace(GenerationSession session) async {
+    final targetController = widget.controller;
     await runGuardedUiAction(context, () async {
-      final result = await widget.controller.restoreSessionToWorkspace(session);
-      if (!mounted) return;
+      final result = await targetController.restoreSessionToWorkspace(session);
+      if (!mounted || !identical(widget.controller, targetController)) return;
       if (result == null) {
-        final notice = widget.controller.lastGlobalNotice;
+        final notice = targetController.lastGlobalNotice;
         if (notice != null && notice.isNotEmpty) {
           ScaffoldMessenger.maybeOf(context)
               ?.showSnackBar(SnackBar(content: Text(notice)));

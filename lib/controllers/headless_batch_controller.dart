@@ -391,13 +391,13 @@ class HeadlessBatchController extends ChangeNotifier {
       minTargetCount,
       maxTargetCount,
     );
-    _targetCount = resolvedTarget;
 
     final initialTargets = selectedVisiblePaneIndices();
     if (initialTargets.isEmpty) {
       setGlobalNotice('送信対象の画面を1つ以上選択してください。', notify: true);
       return;
     }
+    _targetCount = resolvedTarget;
 
     final safePollIntervalMs = pollIntervalMs.clamp(10, 60000);
     final safeRoundTimeoutMs = roundTimeoutMs.clamp(200, 600000);
@@ -1064,14 +1064,16 @@ class HeadlessBatchController extends ChangeNotifier {
               ]);
             } catch (_) {}
           }
+          if (!_isDisposed && currentRunSeq == _runSeq) {
+            try {
+              await refreshLibrary();
+            } catch (_) {}
+          }
         } finally {
           _isCleaningUp = false;
         }
         if (!_isDisposed && currentRunSeq == _runSeq) {
           _safeNotifyListeners();
-          try {
-            await refreshLibrary();
-          } catch (_) {}
         }
       }
     }

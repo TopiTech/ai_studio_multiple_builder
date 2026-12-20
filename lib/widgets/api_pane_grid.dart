@@ -86,17 +86,28 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
   void Function(String sessionId) get onInspectSession =>
       widget.onInspectSession;
 
+  @override
+  void didUpdateWidget(covariant _ApiPaneCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _isExporting = false;
+    }
+  }
+
   Future<void> _handleDownload(
     BuildContext context,
     GeneratedImageRecord record,
   ) async {
     if (_isExporting) return;
+    final targetController = controller;
     setState(() => _isExporting = true);
     try {
-      await saveSingleGeneratedImage(context, controller, record);
+      await saveSingleGeneratedImage(context, targetController, record);
     } finally {
       if (mounted) {
-        setState(() => _isExporting = false);
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isExporting = false);
+        }
       } else {
         _isExporting = false;
       }

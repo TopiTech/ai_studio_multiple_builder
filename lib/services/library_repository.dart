@@ -596,7 +596,7 @@ class LibraryRepository {
     }
 
     final checkedEmptyIds = <String>[];
-    for (var attempt = 0; attempt < 5; attempt++) {
+    while (true) {
       final whereParts = <String>[
         'EXISTS (SELECT 1 FROM images WHERE images.session_id = sessions.id)',
       ];
@@ -614,7 +614,9 @@ class LibraryRepository {
         limit: 1,
       );
       if (rows.isEmpty) return null;
-      final sessionId = rows.first['id'] as String;
+      final rawSessionId = rows.first['id'];
+      if (rawSessionId is! String || rawSessionId.isEmpty) return null;
+      final sessionId = rawSessionId;
       final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
       final images = imagesBySession[sessionId] ?? const [];
       if (images.isNotEmpty) {
@@ -625,7 +627,6 @@ class LibraryRepository {
       }
       checkedEmptyIds.add(sessionId);
     }
-    return null;
   }
 
   Future<Map<String, List<GeneratedImageRecord>>> _loadImagesForSessionIds(
@@ -700,15 +701,12 @@ class LibraryRepository {
   }
 
   static final RegExp _safeExtPattern = RegExp(r'^\.[a-zA-Z0-9]{1,8}$');
-  static final RegExp _unsafeFileTagPattern = RegExp(r'[^A-Za-z0-9_-]');
 
   static String _sessionFileTag(String sessionId) {
-    final cleaned = sessionId.replaceAll(_unsafeFileTagPattern, '');
-    if (cleaned.isEmpty) return 'session';
     // FNV-1a over the full id avoids prefix/suffix collisions between session
     // ids while keeping export filenames short.
     var hash = 0x811c9dc5;
-    for (final unit in cleaned.codeUnits) {
+    for (final unit in sessionId.codeUnits) {
       hash ^= unit;
       hash = (hash * 0x01000193) & 0xffffffff;
     }
@@ -1716,25 +1714,42 @@ class LibraryRepository {
   Future<ApiCostSummary> getApiCostSummary({DateTime? now}) async {
     final db = await _getDb();
     final ref = now ?? DateTime.now();
-    final todayStartMs = (ref.isUtc
-            ? DateTime.utc(ref.year, ref.month, ref.day)
-            : DateTime(ref.year, ref.month, ref.day))
-        .millisecondsSinceEpoch;
-    final monthStartMs = (ref.isUtc
-            ? DateTime.utc(ref.year, ref.month, 1)
-            : DateTime(ref.year, ref.month, 1))
-        .millisecondsSinceEpoch;
+    final todayStart = ref.isUtc
+        ? DateTime.utc(ref.year, ref.month, ref.day)
+        : DateTime(ref.year, ref.month, ref.day);
+    final tomorrowStart = ref.isUtc
+        ? DateTime.utc(ref.year, ref.month, ref.day + 1)
+        : DateTime(ref.year, ref.month, ref.day + 1);
+    final monthStart = ref.isUtc
+        ? DateTime.utc(ref.year, ref.month, 1)
+        : DateTime(ref.year, ref.month, 1);
+    final nextMonthStart = ref.isUtc
+        ? DateTime.utc(ref.year, ref.month + 1, 1)
+        : DateTime(ref.year, ref.month + 1, 1);
+    final todayStartMs = todayStart.millisecondsSinceEpoch;
+    final tomorrowStartMs = tomorrowStart.millisecondsSinceEpoch;
+    final monthStartMs = monthStart.millisecondsSinceEpoch;
+    final nextMonthStartMs = nextMonthStart.millisecondsSinceEpoch;
 
     final rows = await db.rawQuery(
       'SELECT '
-      'COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_usd ELSE 0.0 END), 0.0) AS today_usd, '
-      'COALESCE(SUM(CASE WHEN created_at >= ? THEN image_count ELSE 0 END), 0) AS today_imgs, '
-      'COALESCE(SUM(CASE WHEN created_at >= ? THEN estimated_usd ELSE 0.0 END), 0.0) AS month_usd, '
-      'COALESCE(SUM(CASE WHEN created_at >= ? THEN image_count ELSE 0 END), 0) AS month_imgs, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN estimated_usd ELSE 0.0 END), 0.0) AS today_usd, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN image_count ELSE 0 END), 0) AS today_imgs, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN estimated_usd ELSE 0.0 END), 0.0) AS month_usd, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN image_count ELSE 0 END), 0) AS month_imgs, '
       'COALESCE(SUM(estimated_usd), 0.0) AS total_usd, '
       'COALESCE(SUM(image_count), 0) AS total_imgs '
       'FROM api_cost_logs',
-      [todayStartMs, todayStartMs, monthStartMs, monthStartMs],
+      [
+        todayStartMs,
+        tomorrowStartMs,
+        todayStartMs,
+        tomorrowStartMs,
+        monthStartMs,
+        nextMonthStartMs,
+        monthStartMs,
+        nextMonthStartMs,
+      ],
     );
     if (rows.isEmpty) return ApiCostSummary.empty;
     final row = rows.first;

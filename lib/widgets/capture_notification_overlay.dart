@@ -158,15 +158,18 @@ class _CaptureNotificationOverlayState
   Future<void> _downloadLatestSingle() async {
     if (_isExporting || _activeEvents.isEmpty) return;
     final target = _activeEvents.last.record;
+    final targetController = widget.controller;
     _dismissTimer?.cancel();
     setState(() => _isExporting = true);
     try {
-      await saveSingleGeneratedImage(context, widget.controller, target);
+      await saveSingleGeneratedImage(context, targetController, target);
     } finally {
       if (mounted) {
-        setState(() => _isExporting = false);
-        if (_visible) {
-          _scheduleDismissTimer();
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isExporting = false);
+          if (_visible) {
+            _scheduleDismissTimer();
+          }
         }
       } else {
         _isExporting = false;
@@ -176,8 +179,9 @@ class _CaptureNotificationOverlayState
 
   Future<void> _downloadBurstAll() async {
     if (_isExporting || _activeEvents.isEmpty) return;
+    final targetController = widget.controller;
     final latest = _activeEvents.last;
-    final session = widget.controller.findSessionById(latest.sessionId);
+    final session = targetController.findSessionById(latest.sessionId);
     if (session == null) {
       _dismiss();
       return;
@@ -195,7 +199,7 @@ class _CaptureNotificationOverlayState
     try {
       await exportRecordsWithPicker(
         context,
-        widget.controller,
+        targetController,
         session,
         records,
         pickDirectoryOverride: widget.pickDirectoryOverride,
@@ -203,9 +207,11 @@ class _CaptureNotificationOverlayState
       );
     } finally {
       if (mounted) {
-        setState(() => _isExporting = false);
-        if (_visible) {
-          _scheduleDismissTimer();
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isExporting = false);
+          if (_visible) {
+            _scheduleDismissTimer();
+          }
         }
       } else {
         _isExporting = false;

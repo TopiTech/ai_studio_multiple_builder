@@ -125,15 +125,6 @@ class ApiBatchController extends ChangeNotifier {
         return;
       }
 
-      if (targetCountOverride != null) {
-        _targetCount = targetCountOverride.clamp(minTargetCount, maxTargetCount);
-      }
-      if (maxCostUsdOverride != null) {
-        _maxCostUsd = (maxCostUsdOverride > 0 && maxCostUsdOverride.isFinite)
-            ? maxCostUsdOverride
-            : null;
-      }
-
       final validationError = validateBeforeStart();
       if (validationError != null) {
         setGlobalNotice(validationError, notify: true);
@@ -144,6 +135,15 @@ class ApiBatchController extends ChangeNotifier {
       if (initialTargets.isEmpty) {
         setGlobalNotice('送信対象の画面を1つ以上選択してください。', notify: true);
         return;
+      }
+
+      if (targetCountOverride != null) {
+        _targetCount = targetCountOverride.clamp(minTargetCount, maxTargetCount);
+      }
+      if (maxCostUsdOverride != null) {
+        _maxCostUsd = (maxCostUsdOverride > 0 && maxCostUsdOverride.isFinite)
+            ? maxCostUsdOverride
+            : null;
       }
 
       _isRunning = true;

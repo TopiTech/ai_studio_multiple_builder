@@ -66,6 +66,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_handlePromptRestoreSync);
+      _isExporting = false;
       _lastPromptRestoreSeq = widget.controller.promptRestoreSeq;
       if (_lastPromptRestoreSeq > 0) {
         final restored = widget.controller.lastRestoredPrompt;
@@ -149,22 +150,28 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       enabled: !_isExporting,
       tooltip: '最新画像をダウンロード',
       onSelected: (value) async {
+        if (!mounted || !identical(widget.controller, ctrl)) return;
         if (value == 'compare') {
           _openSessionCompare(latest.id);
           return;
         }
         if (_isExporting) return;
+        final targetController = ctrl;
         setState(() => _isExporting = true);
         try {
           if (value == 'single') {
             final latestImage = latest.latestImageByCreatedAt;
             if (latestImage != null) {
-              await saveSingleGeneratedImage(context, ctrl, latestImage);
+              await saveSingleGeneratedImage(
+                context,
+                targetController,
+                latestImage,
+              );
             }
           } else if (value == 'picked') {
             await exportSessionWithPicker(
               context,
-              ctrl,
+              targetController,
               latest,
               pickedOnly: true,
               pickDirectoryOverride: widget.pickDirectoryOverride,
@@ -173,7 +180,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           } else if (value == 'all') {
             await exportSessionWithPicker(
               context,
-              ctrl,
+              targetController,
               latest,
               pickedOnly: false,
               pickDirectoryOverride: widget.pickDirectoryOverride,
@@ -182,7 +189,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           }
         } finally {
           if (mounted) {
-            setState(() => _isExporting = false);
+            if (identical(widget.controller, targetController)) {
+              setState(() => _isExporting = false);
+            }
           } else {
             _isExporting = false;
           }

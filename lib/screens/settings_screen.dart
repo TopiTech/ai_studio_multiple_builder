@@ -73,6 +73,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _pendingSliderStaggerMs = null;
       _testingConnection = false;
       _isSaving = false;
+      _loggingOutAccounts.clear();
+      _dropdownResetSeq++;
       _connectionMessage = null;
       _connectionOk = false;
       _selectorError = null;
@@ -369,13 +371,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Future<void> Function() action, {
     required String errorPrefix,
   }) async {
+    final activeCtrl = widget.controller;
     final wasBusy =
-        widget.controller.isAnyBatchOrBroadcastRunning ||
-        widget.controller.hasActiveApiGeneration;
-    final prevNotice = widget.controller.lastGlobalNotice;
+        activeCtrl.isAnyBatchOrBroadcastRunning ||
+        activeCtrl.hasActiveApiGeneration;
+    final prevNotice = activeCtrl.lastGlobalNotice;
     await runGuardedUiAction(context, action, errorPrefix: errorPrefix);
-    if (!mounted) return;
-    final notice = widget.controller.lastGlobalNotice;
+    if (!mounted || !identical(widget.controller, activeCtrl)) return;
+    final notice = activeCtrl.lastGlobalNotice;
     if (notice != null &&
         notice.isNotEmpty &&
         (wasBusy || notice != prevNotice)) {
@@ -386,29 +389,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _logoutAccount(int accountIndex) async {
     if (_loggingOutAccounts.contains(accountIndex)) return;
+    final activeCtrl = widget.controller;
+    final prevNotice = activeCtrl.lastGlobalNotice;
     setState(() => _loggingOutAccounts.add(accountIndex));
     try {
-      final ok = await widget.controller.logoutAccount(accountIndex);
-      if (!mounted) return;
-      final label = widget.controller.settings.accountLabel(accountIndex);
+      final ok = await activeCtrl.logoutAccount(accountIndex);
+      if (!mounted || !identical(widget.controller, activeCtrl)) return;
+      final label = activeCtrl.settings.accountLabel(accountIndex);
+      final notice = activeCtrl.lastGlobalNotice;
+      final String? changedNotice =
+          notice != null && notice.isNotEmpty && notice != prevNotice
+              ? notice
+              : null;
+      final busy =
+          activeCtrl.isAnyBatchOrBroadcastRunning ||
+          activeCtrl.hasActiveApiGeneration;
       final String message;
       if (ok) {
-        message = '$label からログアウトしました。';
-      } else if (widget.controller.isAnyBatchOrBroadcastRunning) {
+        message = changedNotice ?? '$label からログアウトしました。';
+      } else if (busy) {
         message =
-            widget.controller.lastGlobalNotice ?? '$label のログアウトを実行できませんでした。';
+            changedNotice ??
+            (notice != null && notice.isNotEmpty
+                ? notice
+                : '$label のログアウトを実行できませんでした。');
       } else {
-        message = '$label の Cookie 削除に失敗しました。';
+        message = changedNotice ?? '$label の Cookie 削除に失敗しました。';
       }
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text(message)));
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.controller, activeCtrl)) return;
       ScaffoldMessenger.maybeOf(context)
           ?.showSnackBar(SnackBar(content: Text('ログアウトに失敗しました: $e')));
     } finally {
       if (mounted) {
-        setState(() => _loggingOutAccounts.remove(accountIndex));
+        if (identical(widget.controller, activeCtrl)) {
+          setState(() => _loggingOutAccounts.remove(accountIndex));
+        }
       } else {
         _loggingOutAccounts.remove(accountIndex);
       }
@@ -559,7 +577,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             () => ctrl.setImageModelPreset(value),
                             errorPrefix: 'モデルの変更に失敗しました',
                           );
-                          if (mounted && ctrl.settings.apiModelId != value) {
+                          if (mounted &&
+                              identical(widget.controller, ctrl) &&
+                              ctrl.settings.apiModelId != value) {
                             setState(() => _dropdownResetSeq++);
                           }
                         }
@@ -714,14 +734,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           AppSettings.minBroadcastStaggerIntervalMs,
                           AppSettings.maxBroadcastStaggerIntervalMs,
                         );
+                        final activeCtrl = ctrl;
                         setState(() => _pendingSliderStaggerMs = rounded);
                         safeUnawaited(
                           runGuardedUiAction(
                             context,
-                            () => ctrl.setBroadcastStagger(intervalMs: rounded),
+                            () => activeCtrl.setBroadcastStagger(
+                              intervalMs: rounded,
+                            ),
                             errorPrefix: '送信間隔の保存に失敗しました',
                           ).whenComplete(() {
-                            if (mounted && _pendingSliderStaggerMs == rounded) {
+                            if (mounted &&
+                                identical(widget.controller, activeCtrl) &&
+                                _pendingSliderStaggerMs == rounded) {
                               setState(() => _pendingSliderStaggerMs = null);
                             }
                           }),
@@ -885,6 +910,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             errorPrefix: 'User-Agent の変更に失敗しました',
                           );
                           if (mounted &&
+                              identical(widget.controller, ctrl) &&
                               ctrl.settings.userAgentPreset != value) {
                             setState(() => _dropdownResetSeq++);
                           }

@@ -487,6 +487,16 @@ class GeminiApiService {
       if (_isCancelled(cancelToken, secondaryToken)) {
         throw const _CancelledException();
       }
+      final effectiveMime = ref.effectiveMimeType;
+      final resolvedMime = ref.resolvedMimeType;
+      if (!resolvedMime.startsWith('image/') ||
+          resolvedMime.contains('svg') ||
+          !supportedReferenceMimeTypes.contains(effectiveMime)) {
+        throw FormatException(
+          '未対応の参照画像形式です: ${ref.fileName}'
+          '（PNG / JPEG / WebP / HEIC / HEIF に対応）',
+        );
+      }
       final Uint8List rawBytes;
       try {
         rawBytes = await ref.readBytes();
@@ -511,13 +521,6 @@ class GeminiApiService {
       runningRawTotal += rawBytes.length;
       if (runningRawTotal > preReadMaxTotal) {
         throw FormatException('参照画像の合計サイズが$totalLimitLabelを超えています。');
-      }
-      final effectiveMime = ref.effectiveMimeType;
-      if (!supportedReferenceMimeTypes.contains(effectiveMime)) {
-        throw FormatException(
-          '未対応の参照画像形式です: ${ref.fileName}'
-          '（PNG / JPEG / WebP / HEIC / HEIF に対応）',
-        );
       }
       var finalBytes = rawBytes;
       var finalMime = effectiveMime;

@@ -117,7 +117,7 @@ class WorkspaceController extends ChangeNotifier {
       effectiveAutoCaptureWebviewImages: () => effectiveAutoCaptureWebviewImages,
       selectedImageModelPreset: () => selectedImageModelPreset,
       referenceImages: () => _referenceImages,
-      isBroadcasting: () => _isBroadcasting,
+      isBroadcasting: () => _isBroadcasting && !_isBroadcastWaitingSettings,
       rejectIfBroadcasting: _rejectIfBroadcasting,
       setGlobalNotice: _setGlobalNotice,
       delayCancellable: _delayCancellable,
@@ -309,6 +309,7 @@ class WorkspaceController extends ChangeNotifier {
       _webView.isConfiguredAiStudioDestination(url);
 
   bool _isBroadcasting = false;
+  bool _isBroadcastWaitingSettings = false;
   bool get isBroadcasting => _isBroadcasting;
   Future<void>? _broadcastCompletion;
   GeminiCancelToken? _activeApiBatchCancelToken;
@@ -1495,6 +1496,7 @@ class WorkspaceController extends ChangeNotifier {
     );
     final pendingSettings = _settingsMutationQueue;
     _isBroadcasting = true;
+    _isBroadcastWaitingSettings = pendingSettings != null;
     final broadcastDone = Completer<void>();
     _broadcastCompletion = broadcastDone.future;
     _lastGlobalNotice = null;
@@ -1504,6 +1506,7 @@ class WorkspaceController extends ChangeNotifier {
       if (pendingSettings != null) {
         await pendingSettings;
       }
+      _isBroadcastWaitingSettings = false;
       if (_isDisposed) return;
 
       final postMutationHolds = _acquireTempRefHolds(
@@ -1562,6 +1565,7 @@ class WorkspaceController extends ChangeNotifier {
     } finally {
       _releaseTempRefHolds(refHolds);
       _isBroadcasting = false;
+      _isBroadcastWaitingSettings = false;
       _broadcastCompletion = null;
       if (!broadcastDone.isCompleted) {
         broadcastDone.complete();
@@ -1678,86 +1682,104 @@ class WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> setImageModelPreset(String modelId) async {
+  Future<void> setImageModelPreset(String modelId) {
     final preset = GeminiImageModelPreset.findByModelId(modelId);
-    if (_isDisposed || preset == null) return;
+    if (_isDisposed || preset == null) return Future<void>.value();
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('画像モデルの変更');
-      return;
+      return Future<void>.value();
     }
-    await mutateSettings(
-      (current) => current.copyWith(
-        apiModelId: preset.id,
-        customApiModelId: '',
-        aiStudioImageUrl: AppSettings.aiStudioImageUrlForModel(
-          current.aiStudioImageUrl,
-          preset.id,
+    return _enqueueSettingsMutation(() async {
+      if (_isDisposed) return;
+      await _applySettingsUpdate(
+        _settings.copyWith(
+          apiModelId: preset.id,
+          customApiModelId: '',
+          aiStudioImageUrl: AppSettings.aiStudioImageUrlForModel(
+            _settings.aiStudioImageUrl,
+            preset.id,
+          ),
+          imageResolution: preset.normalizeResolution(
+            _settings.imageResolution,
+          ),
+          thinkingLevel: preset.normalizeThinkingLevel(_settings.thinkingLevel),
         ),
-        imageResolution: preset.normalizeResolution(current.imageResolution),
-        thinkingLevel: preset.normalizeThinkingLevel(current.thinkingLevel),
-      ),
-    );
-    if (_isDisposed) return;
-    _lastGlobalNotice =
-        '画像モデルを ${preset.shortLabel} に切り替えました（全$activePaneCount画面）。';
-    _safeNotifyListeners();
+      );
+      if (_isDisposed) return;
+      _lastGlobalNotice =
+          '画像モデルを ${preset.shortLabel} に切り替えました（全$activePaneCount画面）。';
+      _safeNotifyListeners();
+    });
   }
 
-  Future<void> setImageResolution(ImageResolution resolution) async {
-    if (_isDisposed) return;
+  Future<void> setImageResolution(ImageResolution resolution) {
+    if (_isDisposed) return Future<void>.value();
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('解像度の変更');
-      return;
+      return Future<void>.value();
     }
-    await mutateSettings((current) {
+    return _enqueueSettingsMutation(() async {
+      if (_isDisposed) return;
       final preset = GeminiImageModelPreset.findByModelId(
-        isWebViewImageMode ? selectedImageModelId : current.effectiveApiModelId,
+        isWebViewImageMode ? selectedImageModelId : _settings.effectiveApiModelId,
       );
-      return current.copyWith(
-        imageResolution: preset?.normalizeResolution(resolution) ?? resolution,
+      await _applySettingsUpdate(
+        _settings.copyWith(
+          imageResolution: preset?.normalizeResolution(resolution) ?? resolution,
+        ),
+      );
+      if (_isDisposed || !isWebViewImageMode) return;
+      final effective = selectedImageModelPreset.normalizeResolution(
+        _settings.imageResolution,
+      );
+      await applyRunSettingsToWebviews(
+        actionLabel: '解像度 (${effective.label})',
       );
     });
-    if (_isDisposed || !isWebViewImageMode) return;
-    final effective = selectedImageModelPreset.normalizeResolution(
-      _settings.imageResolution,
-    );
-    await applyRunSettingsToWebviews(actionLabel: '解像度 (${effective.label})');
   }
 
-  Future<void> setThinkingLevel(ThinkingLevel level) async {
-    if (_isDisposed) return;
+  Future<void> setThinkingLevel(ThinkingLevel level) {
+    if (_isDisposed) return Future<void>.value();
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('思考強度の変更');
-      return;
+      return Future<void>.value();
     }
-    await mutateSettings((current) {
+    return _enqueueSettingsMutation(() async {
+      if (_isDisposed) return;
       final preset = GeminiImageModelPreset.findByModelId(
-        isWebViewImageMode ? selectedImageModelId : current.effectiveApiModelId,
+        isWebViewImageMode ? selectedImageModelId : _settings.effectiveApiModelId,
       );
-      return current.copyWith(
-        thinkingLevel: preset?.normalizeThinkingLevel(level) ?? level,
+      await _applySettingsUpdate(
+        _settings.copyWith(
+          thinkingLevel: preset?.normalizeThinkingLevel(level) ?? level,
+        ),
+      );
+      if (_isDisposed || !isWebViewImageMode) return;
+      final effective = selectedImageModelPreset.normalizeThinkingLevel(
+        _settings.thinkingLevel,
+      );
+      await applyRunSettingsToWebviews(
+        actionLabel: '思考強度 (${effective.label})',
       );
     });
-    if (_isDisposed || !isWebViewImageMode) return;
-    final effective = selectedImageModelPreset.normalizeThinkingLevel(
-      _settings.thinkingLevel,
-    );
-    await applyRunSettingsToWebviews(actionLabel: '思考強度 (${effective.label})');
   }
 
-  Future<void> setAspectRatio(String aspectRatio) async {
-    if (_isDisposed) return;
+  Future<void> setAspectRatio(String aspectRatio) {
+    if (_isDisposed) return Future<void>.value();
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('アスペクト比の変更');
-      return;
+      return Future<void>.value();
     }
     final normalized = AppSettings.normalizeAspectRatio(aspectRatio);
-    await mutateSettings(
-      (current) => current.copyWith(aspectRatio: normalized),
-    );
-    if (_isDisposed || !isWebViewImageMode) return;
-    final label = normalized == 'auto' ? '自動' : normalized;
-    await applyRunSettingsToWebviews(actionLabel: 'アスペクト比 ($label)');
+    return _enqueueSettingsMutation(() async {
+      if (_isDisposed) return;
+      await _applySettingsUpdate(
+        _settings.copyWith(aspectRatio: normalized),
+      );
+      if (_isDisposed || !isWebViewImageMode) return;
+      final label = normalized == 'auto' ? '自動' : normalized;
+      await applyRunSettingsToWebviews(actionLabel: 'アスペクト比 ($label)');
+    });
   }
 
   Future<void> onWebPaneLoadCompleted(int paneIndex) =>
@@ -1944,65 +1966,67 @@ class WorkspaceController extends ChangeNotifier {
   Future<void> setPaneGenerationOverride(
     int paneIndex,
     PaneGenerationOverride? override,
-  ) async {
-    if (_isDisposed || !_isValidPaneIndex(paneIndex)) return;
+  ) {
+    if (_isDisposed || !_isValidPaneIndex(paneIndex)) {
+      return Future<void>.value();
+    }
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('ペイン個別設定の変更');
-      return;
+      return Future<void>.value();
     }
-    var previousModelUrl = _webView.targetUrlForPane(paneIndex);
-    await mutateSettings((current) {
-      previousModelUrl = _webView.targetUrlForPane(paneIndex);
+    return _enqueueSettingsMutation(() async {
+      if (_isDisposed) return;
+      final previousModelUrl = _webView.targetUrlForPane(paneIndex);
       final list = AppSettings.normalizePaneGenerationOverrides(
-        current.paneGenerationOverrides,
+        _settings.paneGenerationOverrides,
       ).toList();
-      list[paneIndex] = (override == null || override.isEmpty)
-          ? null
-          : override;
-      return current.copyWith(
-        paneGenerationOverrides: AppSettings.normalizePaneGenerationOverrides(
-          list,
+      list[paneIndex] = (override == null || override.isEmpty) ? null : override;
+      await _applySettingsUpdate(
+        _settings.copyWith(
+          paneGenerationOverrides: AppSettings.normalizePaneGenerationOverrides(
+            list,
+          ),
         ),
       );
+      if (_isDisposed || !isWebViewImageMode) return;
+      final nextModelUrl = _webView.targetUrlForPane(paneIndex);
+      if (!WebViewCoordinator.isSameNormalizedUrl(
+        previousModelUrl,
+        nextModelUrl,
+      )) {
+        await _webView.navigatePaneToTargetUrl(paneIndex);
+      } else {
+        await applyRunSettingsToPane(paneIndex, silent: false);
+      }
     });
-    if (_isDisposed || !isWebViewImageMode) return;
-    final nextModelUrl = _webView.targetUrlForPane(paneIndex);
-    if (!WebViewCoordinator.isSameNormalizedUrl(
-      previousModelUrl,
-      nextModelUrl,
-    )) {
-      await _webView.navigatePaneToTargetUrl(paneIndex);
-    } else {
-      await applyRunSettingsToPane(paneIndex, silent: false);
-    }
   }
 
-  Future<void> clearAllPaneGenerationOverrides() async {
-    if (_isDisposed) return;
+  Future<void> clearAllPaneGenerationOverrides() {
+    if (_isDisposed) return Future<void>.value();
     if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('ペイン個別設定のリセット');
-      return;
+      return Future<void>.value();
     }
-    var prevUrls = [
-      for (var i = 0; i < 4; i++) _webView.targetUrlForPane(i),
-    ];
-    await mutateSettings((current) {
-      prevUrls = [
+    return _enqueueSettingsMutation(() async {
+      if (_isDisposed) return;
+      final prevUrls = [
         for (var i = 0; i < 4; i++) _webView.targetUrlForPane(i),
       ];
-      return current.copyWith(
-        paneGenerationOverrides: AppSettings.defaultPaneGenerationOverrides,
+      await _applySettingsUpdate(
+        _settings.copyWith(
+          paneGenerationOverrides: AppSettings.defaultPaneGenerationOverrides,
+        ),
       );
-    });
-    if (_isDisposed || !isWebViewImageMode) return;
-    for (var i = 0; i < activePaneCount; i++) {
-      final nextUrl = _webView.targetUrlForPane(i);
-      if (!WebViewCoordinator.isSameNormalizedUrl(prevUrls[i], nextUrl)) {
-        await _webView.navigatePaneToTargetUrl(i);
-      } else {
-        await applyRunSettingsToPane(i, silent: true);
+      if (_isDisposed || !isWebViewImageMode) return;
+      for (var i = 0; i < activePaneCount; i++) {
+        final nextUrl = _webView.targetUrlForPane(i);
+        if (!WebViewCoordinator.isSameNormalizedUrl(prevUrls[i], nextUrl)) {
+          await _webView.navigatePaneToTargetUrl(i);
+        } else {
+          await applyRunSettingsToPane(i, silent: true);
+        }
       }
-    }
+    });
   }
 
   Future<void> setBroadcastStagger({bool? enabled, int? intervalMs}) {
@@ -2205,6 +2229,7 @@ class WorkspaceController extends ChangeNotifier {
           }
           final pendingSettings = _settingsMutationQueue;
           _isBroadcasting = true;
+          _isBroadcastWaitingSettings = pendingSettings != null;
           final broadcastDone = Completer<void>();
           _broadcastCompletion = broadcastDone.future;
           _safeNotifyListeners();
@@ -2212,6 +2237,7 @@ class WorkspaceController extends ChangeNotifier {
             if (pendingSettings != null) {
               await pendingSettings;
             }
+            _isBroadcastWaitingSettings = false;
             if (_isDisposed || _apiBatch.stopRequested) {
               return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
             }
@@ -2223,6 +2249,7 @@ class WorkspaceController extends ChangeNotifier {
             );
           } finally {
             _isBroadcasting = false;
+            _isBroadcastWaitingSettings = false;
             _broadcastCompletion = null;
             if (!broadcastDone.isCompleted) {
               broadcastDone.complete();

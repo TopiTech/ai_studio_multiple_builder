@@ -57,7 +57,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       oldWidget.controller.library.removeListener(_onLibraryChanged);
       _searchDebounce?.cancel();
       _selectedSessionIds.clear();
+      _deletingSessionIds.clear();
       _isSelectionMode = false;
+      _isBulkExporting = false;
       if (_searchController.text != widget.controller.librarySearchQuery) {
         _searchController.text = widget.controller.librarySearchQuery;
       }
@@ -165,9 +167,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
           context,
         )?.showSnackBar(SnackBar(content: Text('セッションの削除に失敗しました: $e')));
       } finally {
-        if (mounted) {
+        if (mounted && identical(widget.controller, targetController)) {
           setState(() => _deletingSessionIds.remove(session.id));
-        } else {
+        } else if (!mounted) {
           _deletingSessionIds.remove(session.id);
         }
       }
@@ -175,14 +177,18 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _restoreSession(GenerationSession session) async {
+    final targetController = widget.controller;
     await runGuardedUiAction(
       context,
       () async {
-        final result = await widget.controller.restoreSessionToWorkspace(
+        final result = await targetController.restoreSessionToWorkspace(
           session,
         );
-        if (!mounted) return;
-        final msg = result?.message ?? widget.controller.lastGlobalNotice;
+        if (!mounted || !identical(widget.controller, targetController)) {
+          return;
+        }
+        final msg =
+            result?.message ?? targetController.lastGlobalNotice;
         if (msg != null && msg.isNotEmpty) {
           ScaffoldMessenger.maybeOf(
             context,
@@ -240,12 +246,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
     required bool pickedOnly,
   }) async {
     if (_isBulkExporting) return;
+    final targetController = widget.controller;
     setState(() => _isBulkExporting = true);
     try {
-      await _performBulkExport(targetSessions, pickedOnly: pickedOnly);
+      await _performBulkExport(
+        targetController,
+        targetSessions,
+        pickedOnly: pickedOnly,
+      );
     } finally {
       if (mounted) {
-        setState(() => _isBulkExporting = false);
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isBulkExporting = false);
+        }
       } else {
         _isBulkExporting = false;
       }
@@ -253,12 +266,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _performBulkExport(
+    WorkspaceController targetController,
     List<GenerationSession> targetSessions, {
     required bool pickedOnly,
   }) async {
     await exportMultipleSessionsWithPicker(
       context,
-      widget.controller,
+      targetController,
       targetSessions,
       pickedOnly: pickedOnly,
       pickDirectoryOverride: widget.pickDirectoryOverride,
@@ -269,16 +283,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _downloadSingleFromSession(GenerationSession session) async {
     final target = session.latestImageByCreatedAt;
     if (_isBulkExporting || target == null) return;
+    final targetController = widget.controller;
     setState(() => _isBulkExporting = true);
     try {
       await saveSingleGeneratedImage(
         context,
-        widget.controller,
+        targetController,
         target,
       );
     } finally {
       if (mounted) {
-        setState(() => _isBulkExporting = false);
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isBulkExporting = false);
+        }
       } else {
         _isBulkExporting = false;
       }
@@ -290,11 +307,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
     required bool pickedOnly,
   }) async {
     if (_isBulkExporting) return;
+    final targetController = widget.controller;
     setState(() => _isBulkExporting = true);
     try {
       await exportSessionWithPicker(
         context,
-        widget.controller,
+        targetController,
         session,
         pickedOnly: pickedOnly,
         pickDirectoryOverride: widget.pickDirectoryOverride,
@@ -302,7 +320,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
       );
     } finally {
       if (mounted) {
-        setState(() => _isBulkExporting = false);
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isBulkExporting = false);
+        }
       } else {
         _isBulkExporting = false;
       }
@@ -311,23 +331,33 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _exportFilteredResults({required bool pickedOnly}) async {
     if (_isBulkExporting) return;
+    final targetController = widget.controller;
     setState(() => _isBulkExporting = true);
     try {
       final List<GenerationSession> allFiltered;
       try {
-        allFiltered = await widget.controller.listAllFilteredLibrarySessions();
+        allFiltered =
+            await targetController.listAllFilteredLibrarySessions();
       } catch (e) {
-        if (!mounted) return;
+        if (!mounted || !identical(widget.controller, targetController)) {
+          return;
+        }
         ScaffoldMessenger.maybeOf(
           context,
         )?.showSnackBar(SnackBar(content: Text('対象セッションの取得に失敗しました: $e')));
         return;
       }
-      if (!mounted) return;
-      await _performBulkExport(allFiltered, pickedOnly: pickedOnly);
+      if (!mounted || !identical(widget.controller, targetController)) return;
+      await _performBulkExport(
+        targetController,
+        allFiltered,
+        pickedOnly: pickedOnly,
+      );
     } finally {
       if (mounted) {
-        setState(() => _isBulkExporting = false);
+        if (identical(widget.controller, targetController)) {
+          setState(() => _isBulkExporting = false);
+        }
       } else {
         _isBulkExporting = false;
       }

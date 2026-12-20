@@ -92,7 +92,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     if (res.addedCount == 0 &&
         res.skippedDuplicateCount == 0 &&
         res.skippedLimitCount == 0 &&
-        res.skippedUnsupportedCount == 0) {
+        res.skippedUnsupportedCount == 0 &&
+        res.skippedMissingCount == 0) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(
           content: Text('${sourceLabel ?? '指定した'}画像のファイルパスを取得できませんでした。'),
@@ -104,6 +105,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     if (res.addedCount > 0) {
       notes.add('${res.addedCount}枚追加');
     }
+    if (res.skippedMissingCount > 0) {
+      notes.add('見つからないファイル ${res.skippedMissingCount}件スキップ');
+    }
     if (res.skippedUnsupportedCount > 0) {
       notes.add('非対応形式 ${res.skippedUnsupportedCount}件スキップ');
     }
@@ -113,7 +117,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     if (res.skippedDuplicateCount > 0 && res.addedCount == 0) {
       notes.add('既に登録済み');
     }
-    if (res.skippedUnsupportedCount > 0 ||
+    if (res.skippedMissingCount > 0 ||
+        res.skippedUnsupportedCount > 0 ||
         res.skippedLimitCount > 0 ||
         (res.addedCount == 0 && notes.isNotEmpty) ||
         sourceLabel != null) {

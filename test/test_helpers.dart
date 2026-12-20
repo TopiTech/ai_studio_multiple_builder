@@ -424,10 +424,15 @@ class DelayedReadReferenceItem extends ReferenceImageItem {
 }
 
 class InterceptingDbFactory implements DatabaseFactory {
-  InterceptingDbFactory(this._inner, {required this.onAfterSessionsQuery});
+  InterceptingDbFactory(
+    this._inner, {
+    required this.onAfterSessionsQuery,
+    this.triggerOnEverySessionsQuery = false,
+  });
 
   final DatabaseFactory _inner;
   final Future<void> Function(Database db) onAfterSessionsQuery;
+  final bool triggerOnEverySessionsQuery;
 
   @override
   Future<bool> databaseExists(String path) => _inner.databaseExists(path);
@@ -444,7 +449,11 @@ class InterceptingDbFactory implements DatabaseFactory {
     OpenDatabaseOptions? options,
   }) async {
     final db = await _inner.openDatabase(path, options: options);
-    return InterceptingDatabase(db, onAfterSessionsQuery: onAfterSessionsQuery);
+    return InterceptingDatabase(
+      db,
+      onAfterSessionsQuery: onAfterSessionsQuery,
+      triggerOnEverySessionsQuery: triggerOnEverySessionsQuery,
+    );
   }
 
   @override
@@ -460,10 +469,15 @@ class InterceptingDbFactory implements DatabaseFactory {
 }
 
 class InterceptingDatabase implements Database {
-  InterceptingDatabase(this._inner, {required this.onAfterSessionsQuery});
+  InterceptingDatabase(
+    this._inner, {
+    required this.onAfterSessionsQuery,
+    this.triggerOnEverySessionsQuery = false,
+  });
 
   final Database _inner;
   final Future<void> Function(Database db) onAfterSessionsQuery;
+  final bool triggerOnEverySessionsQuery;
   bool _triggered = false;
 
   @override
@@ -491,7 +505,8 @@ class InterceptingDatabase implements Database {
       limit: limit,
       offset: offset,
     );
-    if (!_triggered && table == 'sessions') {
+    if (table == 'sessions' &&
+        (triggerOnEverySessionsQuery || !_triggered)) {
       _triggered = true;
       await onAfterSessionsQuery(_inner);
     }
