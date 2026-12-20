@@ -1,12 +1,6 @@
 function aiStudioCheckPaneStatus(cfg) {
-  const stopSelectors = [
-    'button[aria-label*="Stop" i]',
-    'button[aria-label*="停止"]',
-    'button[aria-label*="Cancel" i]',
-    'button[aria-label*="キャンセル"]',
-    'ms-stop-button',
-    'button.stop-button'
-  ];
+  const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
+  const minDim = Number(safeCfg.minDim) || 0;
   const busySelector = [
     'ms-progress-spinner',
     'mat-progress-spinner',
@@ -16,57 +10,50 @@ function aiStudioCheckPaneStatus(cfg) {
     '.loading-indicator',
     'ms-loading-indicator'
   ].join(',');
-  function isUserTurn(turn) {
-    if (!turn) return false;
-    try {
-      if (turn.matches && turn.matches(
-        '[data-turn-role="user"], [data-role="user"], [data-message-author-role="user"], ' +
-        '[data-author="user"], .user-turn, [class*="user-turn" i]'
-      )) {
-        return true;
-      }
-      if (turn.querySelector && turn.querySelector(
-        'ms-user-turn, ms-user-query, ms-user-message, .user-turn, .user-query, ' +
-        '.user-message, [class*="user-query" i]'
-      )) {
-        return true;
-      }
-    } catch (_) {}
-    return false;
-  }
-  function findTargetTurn() {
-    let turns = [];
-    try {
-      turns = Array.from(document.querySelectorAll('ms-chat-turn'));
-    } catch (_) {
-      turns = [];
-    }
-    for (let i = turns.length - 1; i >= 0; i--) {
-      if (!isUserTurn(turns[i])) return turns[i];
-    }
-    return null;
-  }
-  let isGenerating = false;
-  for (const s of stopSelectors) {
-    try {
-      const nodes = document.querySelectorAll(s);
-      for (const node of nodes) {
-        if (isVisible(node)) {
-          isGenerating = true;
-          break;
-        }
-      }
-    } catch (_) {}
-    if (isGenerating) break;
-  }
+  const nonOutputSelector = [
+    'ms-prompt-input-wrapper',
+    'ms-prompt-box',
+    'ms-chat-input',
+    'ms-navbar',
+    'header',
+    'nav',
+    'ms-run-settings',
+    'ms-user-turn',
+    'ms-user-query',
+    'ms-user-message',
+    'ms-attachment',
+    'ms-attachment-preview',
+    '.user-turn',
+    '.user-query',
+    '.user-message',
+    '[class*="user-turn" i]',
+    '[class*="user-query" i]',
+    '[class*="user-message" i]',
+    '[class*="attachment" i]',
+    '[data-turn-role="user"]',
+    '[data-message-author-role="user"]',
+    '[data-role="user"]',
+    'ms-thinking',
+    'ms-thought',
+    'ms-thoughts',
+    'ms-thinking-chunk',
+    'ms-reasoning',
+    '[class*="thought-chunk" i]',
+    '[class*="thinking-chunk" i]',
+    '[class*="reasoning-chunk" i]',
+    '[data-test-id*="thought" i]',
+    '[data-test-id*="thinking" i]'
+  ].join(',');
+
+  let isGenerating = __aiStudioFindVisibleStopButtons(document).length > 0;
   if (!isGenerating) {
     try {
       const runButtons = document.querySelectorAll('ms-run-button button, run-button button');
       for (const btn of runButtons) {
         if (!isVisible(btn)) continue;
-        const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+        const aria = btn.getAttribute('aria-label') || '';
         const txt = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        if (aria.includes('stop') || aria.includes('cancel') || aria.includes('停止') || aria.includes('キャンセル')) {
+        if (__aiStudioMatchesStopText(aria)) {
           isGenerating = true;
           break;
         }
@@ -79,7 +66,7 @@ function aiStudioCheckPaneStatus(cfg) {
   }
   if (!isGenerating) {
     const busyContainers = [];
-    const scope = findTargetTurn();
+    const scope = __aiStudioFindTargetTurn(document);
     if (scope) busyContainers.push(scope);
     try {
       document.querySelectorAll('ms-run-button, run-button, ms-prompt-input-wrapper, ms-prompt-box').forEach((el) => {
@@ -100,75 +87,23 @@ function aiStudioCheckPaneStatus(cfg) {
     }
   }
 
-  const rateKeywords = [
-    'too many requests',
-    'rate limit',
-    'quota exceeded',
-    'resource exhausted',
-    'resource_exhausted',
-    "you've reached your limit",
-    'reached your limit',
-    'try again later',
-    'access denied',
-    'permission denied',
-    '制限に達しました',
-    'リクエストが多すぎます',
-    'しばらくしてから',
-    '利用制限'
-  ];
-  const alertSelectors = [
-    '[role="alert"]',
-    'mat-snack-bar-container',
-    '.mat-mdc-snack-bar-label',
-    '.error-message',
-    'ms-toast',
-    'ms-error-banner',
-    '.cdk-overlay-container [role="status"]'
-  ];
-  let rateLimited = false;
-  let errorText = null;
-  for (const s of alertSelectors) {
-    try {
-      const nodes = document.querySelectorAll(s);
-      for (const node of nodes) {
-        if (!isVisible(node)) continue;
-        const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!txt || txt.length > 400) continue;
-        const lower = txt.toLowerCase();
-        if (/(?:^|\D)429(?:\D|$)/.test(lower)) {
-          rateLimited = true;
-          errorText = txt;
-          break;
-        }
-        for (const kw of rateKeywords) {
-          if (lower.includes(kw)) {
-            rateLimited = true;
-            errorText = txt;
-            break;
-          }
-        }
-        if (rateLimited) break;
-        if (!errorText && (lower.includes('error') || lower.includes('failed') || lower.includes('失敗') || lower.includes('エラー'))) {
-          errorText = txt;
-        }
-      }
-    } catch (_) {}
-    if (rateLimited) break;
-  }
+  const banner = __aiStudioScanErrorBanners(document);
+  const rateLimited = banner.rateLimited;
+  const errorText = banner.errorText;
 
   const imgs = new Set();
-  for (const s of (cfg.generatedImageSelectors || [])) {
+  for (const s of (Array.isArray(safeCfg.generatedImageSelectors) ? safeCfg.generatedImageSelectors : [])) {
     try {
       document.querySelectorAll(s).forEach((el) => {
         if (
           el &&
           el.tagName === 'IMG' &&
-          (!el.closest || !el.closest('ms-prompt-input-wrapper, ms-prompt-box, ms-chat-input, ms-navbar, header, nav, ms-run-settings')) &&
+          (!el.closest || !el.closest(nonOutputSelector)) &&
           el.src &&
-          (el.naturalWidth || 0) >= cfg.minDim &&
-          (el.naturalHeight || 0) >= cfg.minDim
+          (el.naturalWidth || 0) >= minDim &&
+          (el.naturalHeight || 0) >= minDim
         ) {
-          imgs.add(el.src);
+          imgs.add(__aiStudioImageSrcKey(el));
         }
       });
     } catch (_) {}

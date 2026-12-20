@@ -100,25 +100,54 @@ class SettingsService {
   static const _kPromptOptimizationModelId =
       'prompt_optimization_model_id';
 
+  static const int _maxAccountLabelLength = 64;
+  static const int _maxApiSystemInstructionLength = 16000;
+
   final SecureStorage _secureStorage;
-  Future<void>? _saveTail;
+  Future<void>? _opTail;
   bool _lastSecureReadFailed = false;
 
-  Future<T> _enqueueSave<T>(Future<T> Function() action) {
-    final prev = _saveTail;
+  Future<T> _enqueueOp<T>(Future<T> Function() action) {
+    final prev = _opTail;
     final next = prev == null
         ? action()
         : prev.catchError((_) {}).then((_) => action());
     final tail = next.then((_) {}, onError: (_) {});
-    _saveTail = tail;
+    _opTail = tail;
     unawaited(
       tail.whenComplete(() {
-        if (identical(_saveTail, tail)) {
-          _saveTail = null;
+        if (identical(_opTail, tail)) {
+          _opTail = null;
         }
       }),
     );
     return next;
+  }
+
+  static String _truncateSafely(String value, int maxCodeUnits) {
+    if (value.length <= maxCodeUnits) return value;
+    var end = maxCodeUnits;
+    if (end > 0) {
+      final last = value.codeUnitAt(end - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) {
+        end--;
+      }
+    }
+    return value.substring(0, end);
+  }
+
+  static bool _prefValuesEqual(Object? a, Object? b) {
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    if (a.runtimeType != b.runtimeType) return false;
+    if (a is List<String> && b is List<String>) {
+      return listEquals(a, b);
+    }
+    if (a is double && b is double) {
+      if (a.isNaN && b.isNaN) return true;
+      return a == b;
+    }
+    return a == b;
   }
 
   List<int> _parsePaneAssignments(String? raw) {
@@ -129,7 +158,7 @@ class SettingsService {
     if (parts.length != 4 || parts.any((e) => e == null)) {
       return AppSettings.defaultPaneAccountAssignments;
     }
-    return parts.map((e) => e!.clamp(0, 3)).toList();
+    return AppSettings.normalizePaneAccountAssignments(parts.cast<int>());
   }
 
   String? _safeGetString(SharedPreferences prefs, String key) {
@@ -153,7 +182,9 @@ class SettingsService {
     try {
       secureApiKey = await _secureStorage.read(key: _kGeminiApiKey);
       readSucceeded = true;
+      _lastSecureReadFailed = false;
     } catch (e) {
+      _lastSecureReadFailed = true;
       // 例外メッセージに secure storage の内部情報やキーが含まれ得るため、
       // API キー関連の例外本文はログに出力しない。
       debugPrint(
@@ -162,7 +193,6 @@ class SettingsService {
       );
     }
 
-    _lastSecureReadFailed = !readSucceeded;
     final legacyApiKey = _safeGetString(prefs, _kGeminiApiKey);
     final trimmedLegacy = legacyApiKey?.trim() ?? '';
     if (!readSucceeded) {
@@ -193,17 +223,29 @@ class SettingsService {
     }
 
     if (prefs.containsKey(_kGeminiApiKey)) {
-      final removed = await prefs.remove(_kGeminiApiKey);
-      if (!removed) {
+      try {
+        final removed = await prefs.remove(_kGeminiApiKey);
+        if (!removed) {
+          debugPrint(
+            'SettingsService: failed to remove residual legacy API key',
+          );
+        }
+      } catch (e) {
+        // 例外メッセージにストレージ内部情報やキーが含まれ得るため本文は出力しない。
         debugPrint(
-          'SettingsService: failed to remove residual legacy API key',
+          'SettingsService: failed to remove residual legacy API key '
+          '(${e.runtimeType})',
         );
       }
     }
     return secureApiKey?.trim() ?? '';
   }
 
-  Future<AppSettings> load() async {
+  Future<AppSettings> load() {
+    return _enqueueOp(_loadSerialized);
+  }
+
+  Future<AppSettings> _loadSerialized() async {
     final prefs = await SharedPreferences.getInstance();
     final geminiApiKey = await _loadAndMigrateApiKey(prefs);
 
@@ -212,7 +254,11 @@ class SettingsService {
     if (rawJson != null && rawJson.trim().isNotEmpty) {
       try {
         selectorConfig = SelectorConfig.tryParseJson(rawJson);
-      } catch (_) {
+      } catch (e) {
+        debugPrint(
+          'SettingsService: failed to parse selector_config_json '
+          '(${e.runtimeType})',
+        );
         selectorConfig = SelectorConfig.defaults;
       }
     }
@@ -312,10 +358,9 @@ class SettingsService {
     return value is num ? value.toDouble() : null;
   }
 
-  /// Keys written by [save] (plus the legacy plaintext API key it removes).
-  /// They are snapshotted before writing so a partial failure can be undone.
+  /// Keys written by [save]. Residual plaintext `_kGeminiApiKey` is excluded
+  /// so rollback can never write a plaintext API key back to SharedPreferences.
   static const List<String> _snapshotPrefKeys = [
-    _kGeminiApiKey,
     _kDefaultMode,
     _kDefaultWebViewContentMode,
     _kDefaultLayout,
@@ -350,10 +395,8 @@ class SettingsService {
 
   Future<({bool known, String? value})> _readApiKeyForRollback() async {
     try {
-      return (
-        known: true,
-        value: await _secureStorage.read(key: _kGeminiApiKey),
-      );
+      final value = await _secureStorage.read(key: _kGeminiApiKey);
+      return (known: true, value: value);
     } catch (e) {
       // 例外メッセージに secure storage の内部情報やキーが含まれ得るため、
       // API キー関連の例外本文はログに出力しない。
@@ -392,29 +435,33 @@ class SettingsService {
   }) async {
     final failures = <String>[];
     for (final entry in snapshot.entries) {
+      // Never write a plaintext API key back into SharedPreferences.
+      if (entry.key == _kGeminiApiKey) continue;
       final target = entry.value;
-      final current = prefs.get(entry.key);
-      final unchanged = target is List<String> && current is List<String>
-          ? listEquals(target, current)
-          : current == target;
-      if (unchanged) continue;
-      final bool restored;
-      if (target == null) {
-        restored = await prefs.remove(entry.key);
-      } else if (target is String) {
-        restored = await prefs.setString(entry.key, target);
-      } else if (target is bool) {
-        restored = await prefs.setBool(entry.key, target);
-      } else if (target is int) {
-        restored = await prefs.setInt(entry.key, target);
-      } else if (target is double) {
-        restored = await prefs.setDouble(entry.key, target);
-      } else if (target is List<String>) {
-        restored = await prefs.setStringList(entry.key, target);
-      } else {
-        restored = false;
+      if (target is double && !target.isFinite) continue;
+      try {
+        final current = prefs.get(entry.key);
+        if (_prefValuesEqual(current, target)) continue;
+        final bool restored;
+        if (target == null) {
+          restored = await prefs.remove(entry.key);
+        } else if (target is String) {
+          restored = await prefs.setString(entry.key, target);
+        } else if (target is bool) {
+          restored = await prefs.setBool(entry.key, target);
+        } else if (target is int) {
+          restored = await prefs.setInt(entry.key, target);
+        } else if (target is double) {
+          restored = await prefs.setDouble(entry.key, target);
+        } else if (target is List<String>) {
+          restored = await prefs.setStringList(entry.key, target);
+        } else {
+          restored = false;
+        }
+        if (!restored) failures.add(entry.key);
+      } catch (e) {
+        failures.add('${entry.key}(${e.runtimeType})');
       }
-      if (!restored) failures.add(entry.key);
     }
     if (failures.isNotEmpty) {
       throw StateError(
@@ -424,11 +471,19 @@ class SettingsService {
     }
   }
 
-  Future<void> save(AppSettings settings) {
-    return _enqueueSave(() => _saveSerialized(settings));
+  Future<void> save(AppSettings settings, {bool clearApiKey = false}) {
+    return _enqueueOp(() => _saveSerialized(settings, clearApiKey: clearApiKey));
   }
 
-  Future<void> _saveSerialized(AppSettings settings) async {
+  Future<void> _saveSerialized(
+    AppSettings settings, {
+    bool clearApiKey = false,
+  }) async {
+    final trimmedApiKey = settings.geminiApiKey.trim();
+    if (trimmedApiKey.isNotEmpty && !AppSettings.isValidApiKey(trimmedApiKey)) {
+      throw const FormatException('API キーの形式が不正です。');
+    }
+
     final prefs = await SharedPreferences.getInstance();
     final normalizedModelId = AppSettings.normalizeModelId(settings.apiModelId);
     final safeModelId = AppSettings.isValidModelId(normalizedModelId)
@@ -442,7 +497,6 @@ class SettingsService {
         ? normalizedCustomModelId
         : '';
 
-    final trimmedApiKey = settings.geminiApiKey.trim();
     final normalizedTemperature = AppSettings.normalizeApiTemperature(
       settings.apiTemperature,
     );
@@ -487,10 +541,22 @@ class SettingsService {
           settings.paneAccountAssignments,
         ).join(','),
       ),
-      MapEntry(_kAccount1Label, settings.account1Label),
-      MapEntry(_kAccount2Label, settings.account2Label),
-      MapEntry(_kAccount3Label, settings.account3Label),
-      MapEntry(_kAccount4Label, settings.account4Label),
+      MapEntry(
+        _kAccount1Label,
+        _truncateSafely(settings.account1Label, _maxAccountLabelLength),
+      ),
+      MapEntry(
+        _kAccount2Label,
+        _truncateSafely(settings.account2Label, _maxAccountLabelLength),
+      ),
+      MapEntry(
+        _kAccount3Label,
+        _truncateSafely(settings.account3Label, _maxAccountLabelLength),
+      ),
+      MapEntry(
+        _kAccount4Label,
+        _truncateSafely(settings.account4Label, _maxAccountLabelLength),
+      ),
       MapEntry(_kBroadcastStaggerEnabled, settings.broadcastStaggerEnabled),
       MapEntry(
         _kBroadcastStaggerIntervalMs,
@@ -512,7 +578,13 @@ class SettingsService {
         _kAutoResizeReferenceImages,
         settings.autoResizeReferenceImages,
       ),
-      MapEntry(_kApiSystemInstruction, settings.apiSystemInstruction),
+      MapEntry(
+        _kApiSystemInstruction,
+        _truncateSafely(
+          settings.apiSystemInstruction,
+          _maxApiSystemInstructionLength,
+        ),
+      ),
       MapEntry(_kApiTemperature, normalizedTemperature),
       MapEntry(
         _kPromptOptimizationEnabled,
@@ -530,16 +602,10 @@ class SettingsService {
     // file-lock contention on Windows, and roll back on either false returns
     // or thrown platform/IO exceptions.
     try {
-      if (prefs.containsKey(_kGeminiApiKey)) {
-        final removed = await prefs.remove(_kGeminiApiKey);
-        if (!removed) {
-          throw StateError('旧平文 API キーの削除に失敗しました。');
-        }
-      }
       for (final entry in targetPrefEntries) {
         final prev = previousPrefs[entry.key];
         final target = entry.value;
-        if (prev == target) continue;
+        if (_prefValuesEqual(prev, target)) continue;
         final bool saved;
         if (target == null) {
           saved = await prefs.remove(entry.key);
@@ -558,6 +624,12 @@ class SettingsService {
           throw StateError('設定の一部を永続化できませんでした。');
         }
       }
+      if (prefs.containsKey(_kGeminiApiKey)) {
+        final removed = await prefs.remove(_kGeminiApiKey);
+        if (!removed) {
+          throw StateError('旧平文 API キーの削除に失敗しました。');
+        }
+      }
     } catch (error) {
       await _restorePrefsSnapshot(
         prefs,
@@ -570,8 +642,9 @@ class SettingsService {
     // 機密値はここで初めて確定する。
     try {
       if (trimmedApiKey.isEmpty) {
-        if (!_lastSecureReadFailed && previousApiKey.known) {
+        if ((clearApiKey || !_lastSecureReadFailed) && previousApiKey.known) {
           await _secureStorage.delete(key: _kGeminiApiKey);
+          _lastSecureReadFailed = false;
         }
       } else {
         await _secureStorage.write(key: _kGeminiApiKey, value: trimmedApiKey);
@@ -581,6 +654,8 @@ class SettingsService {
       final causeLabel = error.runtimeType.toString();
       Object? prefsRollbackError;
       StackTrace? prefsRollbackStack;
+      Object? apiKeyRollbackError;
+      StackTrace? apiKeyRollbackStack;
       try {
         await _restorePrefsSnapshot(
           prefs,
@@ -591,9 +666,23 @@ class SettingsService {
         prefsRollbackError = e;
         prefsRollbackStack = st;
       }
-      await _restoreApiKey(previousApiKey, causeLabel: causeLabel);
+      try {
+        await _restoreApiKey(previousApiKey, causeLabel: causeLabel);
+      } catch (e, st) {
+        apiKeyRollbackError = e;
+        apiKeyRollbackStack = st;
+      }
+      if (prefsRollbackError != null && apiKeyRollbackError != null) {
+        throw StateError(
+          '設定の保存に失敗し、SharedPreferences と API キーの両方の復元に失敗しました '
+          '($causeLabel): [$prefsRollbackError] / [$apiKeyRollbackError]',
+        );
+      }
       if (prefsRollbackError != null) {
         Error.throwWithStackTrace(prefsRollbackError, prefsRollbackStack!);
+      }
+      if (apiKeyRollbackError != null) {
+        Error.throwWithStackTrace(apiKeyRollbackError, apiKeyRollbackStack!);
       }
       rethrow;
     }

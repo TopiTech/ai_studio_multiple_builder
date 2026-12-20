@@ -43,18 +43,80 @@ final Uint8List valid1x1Png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
 );
 
+final Uint8List valid1x1PngBytes = valid1x1Png;
+
+final Uint8List valid1x1JpegBytes = base64Decode(
+  '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD9U6KKKAP/2Q==',
+);
+
+final Uint8List valid1x1WebpBytes = base64Decode(
+  'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+);
+
+final Uint8List valid1x1GifBytes = base64Decode(
+  'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+);
+
+/// Encodes a report matching the real schema returned by `assets/js/apply_run_settings.js`.
+String encodeApplyRunSettingsSuccessReport({
+  bool panelFound = true,
+  bool openedByScript = false,
+  List<String> appliedKeys = const ['resolution'],
+}) {
+  final appliedSet = appliedKeys.toSet();
+  final allKeys = <String>{
+    'resolution',
+    'thinkingLevel',
+    'aspectRatio',
+    ...appliedSet,
+  };
+  final results = <String, Map<String, dynamic>>{
+    for (final key in allKeys)
+      key: appliedSet.contains(key)
+          ? const <String, dynamic>{'status': 'applied'}
+          : const <String, dynamic>{'status': 'skipped'},
+  };
+  return jsonEncode(<String, dynamic>{
+    'panelFound': panelFound,
+    'openedByScript': openedByScript,
+    'results': results,
+    'error': null,
+  });
+}
+
+/// Restores [InAppWebViewPlatform.instance] only when [previous] is non-null,
+/// because the platform interface setter rejects `null`.
+void restoreInAppWebViewPlatform(InAppWebViewPlatform? previous) {
+  if (previous != null) {
+    InAppWebViewPlatform.instance = previous;
+  }
+}
+
+typedef AsyncJavaScriptCallHandler =
+    Future<CallAsyncJavaScriptResult?> Function(
+      String functionBody,
+      Map<String, dynamic> arguments,
+      ContentWorld? contentWorld,
+    );
+
 class FakePlatformInAppWebViewController
     extends PlatformInAppWebViewController {
   FakePlatformInAppWebViewController({
-    required this.onCallAsyncJavaScript,
+    this.onCallAsyncJavaScript,
+    this.onCallAsyncJavaScriptWithArgs,
     this.url,
     this.getUrlOverride,
-  }) : super.implementation(
+  }) : assert(
+         onCallAsyncJavaScript != null || onCallAsyncJavaScriptWithArgs != null,
+         'Provide onCallAsyncJavaScript or onCallAsyncJavaScriptWithArgs',
+       ),
+       super.implementation(
          const PlatformInAppWebViewControllerCreationParams(id: 'fake'),
        );
 
-  final Future<CallAsyncJavaScriptResult?> Function(String functionBody)
+  final Future<CallAsyncJavaScriptResult?> Function(String functionBody)?
   onCallAsyncJavaScript;
+  final AsyncJavaScriptCallHandler? onCallAsyncJavaScriptWithArgs;
   final WebUri? url;
   final Future<WebUri?> Function()? getUrlOverride;
 
@@ -69,7 +131,14 @@ class FakePlatformInAppWebViewController
     Map<String, dynamic> arguments = const <String, dynamic>{},
     ContentWorld? contentWorld,
   }) {
-    return onCallAsyncJavaScript(functionBody);
+    if (onCallAsyncJavaScriptWithArgs != null) {
+      return onCallAsyncJavaScriptWithArgs!(
+        functionBody,
+        arguments,
+        contentWorld,
+      );
+    }
+    return onCallAsyncJavaScript!(functionBody);
   }
 
   @override
@@ -137,6 +206,7 @@ class ThrowingTestGeminiService extends GeminiApiService {
   Future<(bool ok, String message)> testConnection({
     required String apiKey,
     required String modelId,
+    GeminiCancelToken? cancelToken,
   }) async {
     throw StateError('Simulated connection failure');
   }
@@ -221,7 +291,7 @@ class SlowSettingsService extends SettingsService {
   bool failNextSave = false;
 
   @override
-  Future<void> save(AppSettings settings) async {
+  Future<void> save(AppSettings settings, {bool clearApiKey = false}) async {
     saveCalls++;
     final gate = saveGate;
     if (gate != null && !gate.isCompleted) {
@@ -231,7 +301,7 @@ class SlowSettingsService extends SettingsService {
       failNextSave = false;
       throw StateError('Simulated settings save error');
     }
-    await super.save(settings);
+    await super.save(settings, clearApiKey: clearApiKey);
   }
 }
 
@@ -356,7 +426,11 @@ class RecordingPlatformInAppWebViewController
     required this.onLoadUrl,
     required this.onEvaluateJavascript,
     this.onCallAsyncJavaScript,
-  }) : super.implementation(
+    this.onCallAsyncJavaScriptWithArgs,
+    WebUri? initialUrl,
+    this.getUrlOverride,
+  }) : _lastUrl = initialUrl,
+       super.implementation(
          const PlatformInAppWebViewControllerCreationParams(id: 'rec'),
        );
 
@@ -364,6 +438,8 @@ class RecordingPlatformInAppWebViewController
   final void Function(String source) onEvaluateJavascript;
   final Future<CallAsyncJavaScriptResult?> Function(String functionBody)?
   onCallAsyncJavaScript;
+  final AsyncJavaScriptCallHandler? onCallAsyncJavaScriptWithArgs;
+  final Future<WebUri?> Function()? getUrlOverride;
   WebUri? _lastUrl;
 
   @override
@@ -372,6 +448,13 @@ class RecordingPlatformInAppWebViewController
     Map<String, dynamic> arguments = const <String, dynamic>{},
     ContentWorld? contentWorld,
   }) async {
+    if (onCallAsyncJavaScriptWithArgs != null) {
+      return onCallAsyncJavaScriptWithArgs!(
+        functionBody,
+        arguments,
+        contentWorld,
+      );
+    }
     if (onCallAsyncJavaScript != null) {
       return onCallAsyncJavaScript!(functionBody);
     }
@@ -391,7 +474,8 @@ class RecordingPlatformInAppWebViewController
   }
 
   @override
-  Future<WebUri?> getUrl() async => _lastUrl;
+  Future<WebUri?> getUrl() async =>
+      getUrlOverride != null ? getUrlOverride!() : _lastUrl;
 
   @override
   Future<dynamic> evaluateJavascript({
@@ -522,6 +606,10 @@ class InterceptingDatabase implements Database {
   @override
   String get path => _inner.path;
 
+  /// Intentionally delegates to `_inner.database` so callers expecting the
+  /// underlying concrete sqflite instance are not broken. Interception hooks
+  /// `query('sessions', ...)` only; `rawQuery` delegates directly to avoid
+  /// unexpected double-triggers in existing tests.
   @override
   Database get database => _inner.database;
 

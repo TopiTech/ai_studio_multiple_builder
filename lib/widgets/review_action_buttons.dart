@@ -71,6 +71,11 @@ class ReviewActionButtons extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final pickedColor = isDark ? Colors.green.shade400 : Colors.green.shade800;
+    final favoriteColor = isDark
+        ? Colors.amber.shade300
+        : const Color(0xFF9A5B00);
     if (compact) {
       return PopupMenuButton<String>(
         tooltip: '画像の操作',
@@ -84,7 +89,7 @@ class ReviewActionButtons extends StatelessWidget {
                 Icon(
                   _isPicked ? Icons.check_circle : Icons.check_circle_outline,
                   size: 18,
-                  color: _isPicked ? Colors.green : null,
+                  color: _isPicked ? pickedColor : null,
                 ),
                 const SizedBox(width: 8),
                 Text(_isPicked ? '採用解除' : '採用'),
@@ -112,7 +117,7 @@ class ReviewActionButtons extends StatelessWidget {
                 Icon(
                   record.isFavorite ? Icons.star : Icons.star_border,
                   size: 18,
-                  color: record.isFavorite ? Colors.amber : null,
+                  color: record.isFavorite ? favoriteColor : null,
                 ),
                 const SizedBox(width: 8),
                 Text(record.isFavorite ? 'お気に入り解除' : 'お気に入り'),
@@ -167,11 +172,11 @@ class ReviewActionButtons extends StatelessWidget {
             PopupMenuItem(
               value: 'regenerate',
               enabled: regenerateEnabled,
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.refresh, size: 18),
-                  SizedBox(width: 8),
-                  Text('この画面のみ再生成'),
+                  const Icon(Icons.refresh, size: 18),
+                  const SizedBox(width: 8),
+                  Text(regenerateTooltip),
                 ],
               ),
             ),
@@ -190,7 +195,7 @@ class ReviewActionButtons extends StatelessWidget {
         _IconAction(
           tooltip: _isPicked ? '採用解除' : '採用',
           icon: _isPicked ? Icons.check_circle : Icons.check_circle_outline,
-          color: _isPicked ? Colors.green : null,
+          color: _isPicked ? pickedColor : null,
           onPressed: onTogglePicked,
         ),
         _IconAction(
@@ -202,7 +207,7 @@ class ReviewActionButtons extends StatelessWidget {
         _IconAction(
           tooltip: record.isFavorite ? 'お気に入り解除' : 'お気に入り',
           icon: record.isFavorite ? Icons.star : Icons.star_border,
-          color: record.isFavorite ? Colors.amber : null,
+          color: record.isFavorite ? favoriteColor : null,
           onPressed: onToggleFavorite,
         ),
         if (onEditNote != null)

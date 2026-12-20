@@ -174,6 +174,7 @@ void main() {
         (line) => line.contains('failed to migrate API key'),
         orElse: () => '',
       );
+      expect(migrationLog, isNotEmpty);
       expect(migrationLog, isNot(contains(secretInException)));
       expect(migrationLog, isNot(contains('Exception')));
     });

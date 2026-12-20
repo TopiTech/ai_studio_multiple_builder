@@ -355,47 +355,57 @@ class _SyncActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Tooltip(
-      message: '現在選択中の解像度・思考・比率を全 WebView 画面へ再適用',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: enabled ? onPressed : null,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: isSyncing ? 'ページ設定を同期中' : 'ページへ反映',
+      child: Tooltip(
+        message: '現在選択中の解像度・思考・比率を全 WebView 画面へ再適用',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.8),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (isSyncing)
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else
-                Icon(
-                  Icons.sync,
-                  size: 14,
-                  color: enabled
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.outline,
-                ),
-              const SizedBox(width: 5),
-              Text(
-                isSyncing ? '同期中...' : 'ページへ反映',
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: enabled
-                      ? theme.colorScheme.onSurface
-                      : theme.colorScheme.outline,
+            onTap: enabled ? onPressed : null,
+            child: Ink(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: 0.8,
+                  ),
                 ),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isSyncing)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Icon(
+                      Icons.sync,
+                      size: 14,
+                      color: enabled
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outline,
+                    ),
+                  const SizedBox(width: 5),
+                  Text(
+                    isSyncing ? '同期中...' : 'ページへ反映',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: enabled
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.outline,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

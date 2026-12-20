@@ -128,15 +128,11 @@ async function aiStudioBroadcast(payload) {
       aria.includes('toggle') ||
       aria.includes('rerun') ||
       aria.includes('re-run') ||
-      aria.includes('stop') ||
-      aria.includes('cancel') ||
+      __aiStudioMatchesStopText(aria) ||
       aria.includes('settings') ||
       aria.includes('get code') ||
       aria.includes('history') ||
-      aria.includes('reset') ||
-      aria.includes('close') ||
-      aria.includes('停止') ||
-      aria.includes('キャンセル') ||
+      __aiStudioMatchesResetOrCloseText(aria) ||
       aria.includes('再実行') ||
       aria.includes('設定') ||
       title.includes('run settings') ||
@@ -311,6 +307,46 @@ async function aiStudioBroadcast(payload) {
     return fallback;
   }
 
+  if (typeof window.__aiStudioMultiAbortBroadcast !== 'function') {
+    window.__aiStudioMultiAbortBroadcast = (epoch) => {
+      if (typeof epoch !== 'number') return;
+      if (!(window.__aiStudioMultiAbortedEpochs instanceof Set)) {
+        window.__aiStudioMultiAbortedEpochs = new Set();
+      }
+      window.__aiStudioMultiAbortedEpochs.add(epoch);
+      while (window.__aiStudioMultiAbortedEpochs.size > 100) {
+        const oldest = window.__aiStudioMultiAbortedEpochs.values().next().value;
+        if (oldest === undefined) break;
+        window.__aiStudioMultiAbortedEpochs.delete(oldest);
+      }
+      if (
+        typeof window.__aiStudioMultiBroadcastEpoch !== 'number' ||
+        epoch > window.__aiStudioMultiBroadcastEpoch
+      ) {
+        window.__aiStudioMultiBroadcastEpoch = epoch;
+      }
+    };
+  }
+
+  const isSubmissionAborted = () => {
+    if (safePayload.submitEpoch === undefined || safePayload.submitEpoch === null) {
+      return false;
+    }
+    if (
+      typeof window.__aiStudioMultiBroadcastEpoch === 'number' &&
+      window.__aiStudioMultiBroadcastEpoch > safePayload.submitEpoch
+    ) {
+      return true;
+    }
+    if (
+      window.__aiStudioMultiAbortedEpochs instanceof Set &&
+      window.__aiStudioMultiAbortedEpochs.has(safePayload.submitEpoch)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const report = {
     filesInjected: 0,
     promptInjected: false,
@@ -322,144 +358,133 @@ async function aiStudioBroadcast(payload) {
     error: null
   };
 
-  function detectRateLimitBanner() {
-    const keywords = [
-      'too many requests',
-      'rate limit',
-      'quota exceeded',
-      'resource exhausted',
-      'resource_exhausted',
-      "you've reached your limit",
-      'reached your limit',
-      'try again later',
-      'access denied',
-      'permission denied',
-      '制限に達しました',
-      'リクエストが多すぎます',
-      'しばらくしてから',
-      '利用制限'
-    ];
-    const selectors = [
-      '[role="alert"]',
-      'mat-snack-bar-container',
-      '.mat-mdc-snack-bar-label',
-      '.error-message',
-      'ms-toast',
-      'ms-error-banner',
-      '.cdk-overlay-container [role="status"]'
-    ];
-    for (const s of selectors) {
-      try {
-        const nodes = document.querySelectorAll(s);
-        for (const node of nodes) {
-          if (!isVisible(node)) continue;
-          const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!txt || txt.length > 400) continue;
-          const lower = txt.toLowerCase();
-          if (/(?:^|\D)429(?:\D|$)/.test(lower)) {
-            return txt;
-          }
-          for (const kw of keywords) {
-            if (lower.includes(kw)) {
-              return txt;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-    return null;
-  }
-
-  try {
-    // 新しい入力/送信シーケンスの開始時点で前回送信フラグをクリアし、
-    // 注入待機や遅延中に旧タイムスタンプが誤って post-submit 扱いにされるのを防ぐ。
-    window.__aiStudioMultiLastSubmitAt = null;
-    const preRateLimit = detectRateLimitBanner();
-    if (preRateLimit) {
-      report.rateLimited = true;
-      report.rateLimitText = preRateLimit;
-    }
-    // 1. 参照画像の注入 (input[type="file"] またはドロップ/ペースト)
-    if (Array.isArray(safePayload.files) && safePayload.files.length > 0) {
-      const dt = new DataTransfer();
-      for (const f of safePayload.files) {
-        dt.items.add(base64ToFile(f.base64, f.name, f.mimeType));
+  const runOnce = async () => {
+    const prevBaselineSrcs = window.__aiStudioMultiBaselineSrcs instanceof Set
+      ? new Set(window.__aiStudioMultiBaselineSrcs)
+      : null;
+    const prevCapturedSinceSubmit = window.__aiStudioMultiCapturedSinceSubmit ?? 0;
+    let baselineUpdated = false;
+    const shouldRestoreBaseline = () => safePayload.isBatch !== true;
+    const restoreBaselineIfNeeded = () => {
+      if (baselineUpdated && shouldRestoreBaseline()) {
+        window.__aiStudioMultiBaselineSrcs = prevBaselineSrcs || new Set();
+        window.__aiStudioMultiCapturedSinceSubmit = prevCapturedSinceSubmit;
+        baselineUpdated = false;
       }
+    };
 
-      const fileInput = findFileInput(findPromptInput());
-      let injectedViaFileInput = false;
-      if (fileInput) {
-        try {
-          fileInput.files = dt.files;
-          fileInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-          fileInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-          report.filesInjected = dt.files.length;
-          injectedViaFileInput = true;
-        } catch (_) {}
-      }
-      if (!injectedViaFileInput) {
-        const dropTarget = findFirst(sel.dropTargetSelectors, true) || document.body;
-        const dropEvent = new DragEvent('drop', {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer: dt
-        });
-        dropTarget.dispatchEvent(dropEvent);
-        report.filesInjected = dt.files.length;
-      }
-      await new Promise((r) => setTimeout(r, 350));
-    }
-
-    // 2. プロンプトテキストの注入
-    if (safePayload.prompt && safePayload.prompt.length > 0) {
-      const inputEl = findPromptInput();
-      if (!inputEl) {
-        report.error = 'プロンプト入力欄が見つかりませんでした';
+    try {
+      if (isSubmissionAborted()) {
+        report.submitted = false;
+        report.submitMethod = 'aborted_epoch';
+        report.submitDetail = '送信前にキャンセルされました';
         return JSON.stringify(report);
       }
 
-      try {
-        inputEl.focus({ preventScroll: true });
-      } catch (_) {
-        inputEl.focus();
+      // 新しい入力/送信シーケンスの開始時点で前回送信フラグをクリアし、
+      // 注入待機や遅延中に旧タイムスタンプが誤って post-submit 扱いにされるのを防ぐ。
+      window.__aiStudioMultiLastSubmitAt = null;
+      const preRateLimit = detectRateLimitBanner(document);
+      if (preRateLimit) {
+        report.rateLimited = true;
+        report.rateLimitText = preRateLimit;
       }
-      if (inputEl.tagName === 'TEXTAREA' || inputEl.tagName === 'INPUT') {
-        const proto = inputEl.tagName === 'TEXTAREA'
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-        const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
-        if (descriptor && descriptor.set) {
-          descriptor.set.call(inputEl, safePayload.prompt);
-        } else {
-          inputEl.value = safePayload.prompt;
-        }
-        inputEl.dispatchEvent(new InputEvent('input', {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          data: safePayload.prompt,
-          inputType: 'insertText'
-        }));
-        inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-      } else {
-        let insertedByCommand = false;
+
+      // 1. 参照画像の注入 (input[type="file"] またはドロップ/ペースト)
+      let parsedFiles = null;
+      if (Array.isArray(safePayload.files) && safePayload.files.length > 0) {
+        parsedFiles = safePayload.files;
+        safePayload.files = null;
+      } else if (typeof safePayload.filesJson === 'string' && safePayload.filesJson.length > 0) {
         try {
-          const selection = window.getSelection();
-          if (selection) {
-            const range = document.createRange();
-            range.selectNodeContents(inputEl);
-            selection.removeAllRanges();
-            selection.addRange(range);
+          const decoded = JSON.parse(safePayload.filesJson);
+          if (Array.isArray(decoded) && decoded.length > 0) {
+            parsedFiles = decoded;
           }
-          insertedByCommand = Boolean(
-            document.execCommand && document.execCommand('insertText', false, safePayload.prompt)
-          );
-        } catch (_) {}
-        if (
-          !insertedByCommand ||
-          normalizeTextForCompare(readInputValue(inputEl)) !== normalizeTextForCompare(safePayload.prompt)
-        ) {
-          inputEl.textContent = safePayload.prompt;
+        } catch (e) {
+          report.error = '参照ファイルデータの解析に失敗しました: ' + String(e);
+          return JSON.stringify(report);
+        } finally {
+          safePayload.filesJson = null;
+        }
+      }
+      const hasFiles = Boolean(parsedFiles && parsedFiles.length > 0);
+      if (hasFiles) {
+        const dt = new DataTransfer();
+        const totalFiles = parsedFiles.length;
+        for (let i = 0; i < totalFiles; i++) {
+          const f = parsedFiles[i];
+          parsedFiles[i] = null;
+          if (!f || !f.base64) continue;
+          const b64 = f.base64;
+          f.base64 = null;
+          dt.items.add(base64ToFile(b64, f.name, f.mimeType));
+        }
+        parsedFiles = null;
+
+        const fileInput = findFileInput(findPromptInput());
+        let fileInputCount = 0;
+        let injectedFullyViaFileInput = false;
+        if (fileInput) {
+          try {
+            fileInput.files = dt.files;
+            fileInputCount = (fileInput.files && typeof fileInput.files.length === 'number')
+              ? fileInput.files.length
+              : 0;
+            if (fileInputCount > 0) {
+              fileInput.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+              fileInput.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+              report.filesInjected = fileInputCount;
+              injectedFullyViaFileInput = fileInputCount === dt.files.length;
+              if (!injectedFullyViaFileInput) {
+                report.filesPartial = true;
+              }
+            }
+          } catch (_) {
+            fileInputCount = 0;
+            injectedFullyViaFileInput = false;
+          }
+        }
+        if (fileInputCount === 0 && dt.files.length > 0) {
+          const dropTarget = findFirst(sel.dropTargetSelectors, true) || document.body;
+          const dropEvent = new DragEvent('drop', {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: dt
+          });
+          dropTarget.dispatchEvent(dropEvent);
+          report.dropDefaultPrevented = Boolean(dropEvent.defaultPrevented);
+          report.filesInjected = dropEvent.defaultPrevented ? dt.files.length : 0;
+          if (!dropEvent.defaultPrevented) {
+            report.filesUnverified = true;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+
+      // 2. プロンプトテキストの注入
+      if (safePayload.prompt && safePayload.prompt.length > 0) {
+        const inputEl = findPromptInput();
+        if (!inputEl) {
+          report.error = 'プロンプト入力欄が見つかりませんでした';
+          return JSON.stringify(report);
+        }
+
+        try {
+          inputEl.focus({ preventScroll: true });
+        } catch (_) {
+          inputEl.focus();
+        }
+        if (inputEl.tagName === 'TEXTAREA' || inputEl.tagName === 'INPUT') {
+          const proto = inputEl.tagName === 'TEXTAREA'
+            ? HTMLTextAreaElement.prototype
+            : HTMLInputElement.prototype;
+          const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (descriptor && descriptor.set) {
+            descriptor.set.call(inputEl, safePayload.prompt);
+          } else {
+            inputEl.value = safePayload.prompt;
+          }
           inputEl.dispatchEvent(new InputEvent('input', {
             bubbles: true,
             cancelable: true,
@@ -468,171 +493,243 @@ async function aiStudioBroadcast(payload) {
             inputType: 'insertText'
           }));
           inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-        }
-      }
-      report.promptInjected = true;
-    }
-
-    // 送信直前に表示済みだった画像 (添付画像・過去の生成結果) を基準として記録し、
-    // 新しい生成結果と誤認して回収しないようにする。
-    const markGenerationAwaiting = () => {
-      try {
-        const srcs = new Set();
-        document.querySelectorAll('img').forEach((img) => {
-          if (img && img.src) srcs.add(img.src);
-        });
-        window.__aiStudioMultiBaselineSrcs = srcs;
-        window.__aiStudioMultiLastSubmitAt = Date.now();
-        window.__aiStudioMultiCapturedSinceSubmit = 0;
-        if (window.__aiStudioMultiRetryCounts instanceof Map) {
-          window.__aiStudioMultiRetryCounts.clear();
-        }
-        if (window.__aiStudioMultiRetryTimer) {
-          clearTimeout(window.__aiStudioMultiRetryTimer);
-          window.__aiStudioMultiRetryTimer = null;
-        }
-        if (window.__aiStudioMultiDebounceTimer) {
-          clearTimeout(window.__aiStudioMultiDebounceTimer);
-          window.__aiStudioMultiDebounceTimer = null;
-        }
-        window.__aiStudioMultiDebouncePending = false;
-      } catch (_) {}
-    };
-
-    // 3. 送信ボタンのクリック（有効化待機・誤爆防止・送信開始確認付き）
-    if (safePayload.autoSubmit) {
-      const delayMs = (sel.submitDelayMs || 650) + (safePayload.extraSubmitDelayMs || 0);
-      await new Promise((r) => setTimeout(r, delayMs));
-
-      const countVisibleStopButtons = () => {
-        let count = 0;
-        try {
-          const nodes = document.querySelectorAll(
-            'button[aria-label*="Stop" i], button[aria-label*="停止"], ms-stop-button, button.stop-button'
-          );
-          for (const node of nodes) {
-            if (isVisible(node)) count++;
-          }
-        } catch (_) {}
-        return count;
-      };
-
-      const activeInput = findPromptInput();
-      const beforePromptVal = readInputValue(activeInput);
-      const beforeTurnCount = document.querySelectorAll('ms-chat-turn').length;
-      const beforeStopCount = countVisibleStopButtons();
-
-      const maxEnableWaitMs = (Array.isArray(safePayload.files) && safePayload.files.length > 0) ? 6000 : 2500;
-      const enableWaitStart = Date.now();
-      let submitBtn = findSubmitButton(activeInput);
-      while ((!submitBtn || isButtonDisabled(submitBtn)) && (Date.now() - enableWaitStart) < maxEnableWaitMs) {
-        await new Promise((r) => setTimeout(r, 150));
-        submitBtn = findSubmitButton(findPromptInput());
-      }
-
-      const didSubmissionStart = (clickedBtn) => {
-        const curInput = findPromptInput();
-        const curVal = readInputValue(curInput);
-        if (beforePromptVal && curVal.length === 0) return true;
-        if (beforePromptVal && curVal !== beforePromptVal && curVal.length < beforePromptVal.length) return true;
-        if (document.querySelectorAll('ms-chat-turn').length > beforeTurnCount) return true;
-        if (countVisibleStopButtons() > beforeStopCount) return true;
-        if (clickedBtn) {
-          if (!document.contains(clickedBtn) || (!__aiStudioIsViewportHidden() && !isVisible(clickedBtn))) return true;
-          const curText = getCleanButtonText(clickedBtn).toLowerCase();
-          if (curText === 'stop' || curText === 'cancel' || curText === '停止' || curText === 'キャンセル') return true;
-          if (isButtonDisabled(clickedBtn)) return true;
-        }
-        return false;
-      };
-
-      const waitForSubmissionStart = async (clickedBtn, timeoutMs = 600) => {
-        const start = Date.now();
-        while (Date.now() - start < timeoutMs) {
-          await new Promise((r) => setTimeout(r, 150));
-          if (didSubmissionStart(clickedBtn)) return true;
-        }
-        return didSubmissionStart(clickedBtn);
-      };
-
-      if (submitBtn && !isButtonDisabled(submitBtn)) {
-        try {
-          submitBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        } catch (_) {}
-        markGenerationAwaiting();
-        submitBtn.click();
-
-        if (await waitForSubmissionStart(submitBtn, 750)) {
-          report.submitted = true;
-          report.submitMethod = 'button.click';
         } else {
-          // ボタンラベルが Ctrl+Enter モードか Enter モードかに合わせてキーボードフォールバックを1回試行
-          const label = (
-            (submitBtn.getAttribute('aria-label') || '') + ' ' + getCleanButtonText(submitBtn)
-          ).toLowerCase();
-          const prefersCtrl = label.includes('ctrl') || label.includes('⌘') || label.includes('command');
-          const targetInput = findPromptInput();
-          if (targetInput && !didSubmissionStart(submitBtn)) {
-            dispatchEnterShortcut(targetInput, prefersCtrl);
-            if (await waitForSubmissionStart(submitBtn, 600)) {
-              report.submitted = true;
-              report.submitMethod = 'keyboard.fallback';
-            } else {
-              report.submitted = false;
-              report.submitMethod = 'click_no_effect';
-              report.submitDetail = '送信ボタンをクリックしましたが送信が開始されませんでした';
+          let insertedByCommand = false;
+          try {
+            const selection = window.getSelection();
+            if (selection) {
+              const range = document.createRange();
+              range.selectNodeContents(inputEl);
+              selection.removeAllRanges();
+              selection.addRange(range);
             }
-          } else if (didSubmissionStart(submitBtn)) {
+            insertedByCommand = Boolean(
+              document.execCommand && document.execCommand('insertText', false, safePayload.prompt)
+            );
+          } catch (_) {}
+          if (
+            !insertedByCommand ||
+            normalizeTextForCompare(readInputValue(inputEl)) !== normalizeTextForCompare(safePayload.prompt)
+          ) {
+            inputEl.textContent = safePayload.prompt;
+            inputEl.dispatchEvent(new InputEvent('input', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              data: safePayload.prompt,
+              inputType: 'insertText'
+            }));
+            inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          }
+        }
+        report.promptInjected = true;
+      }
+
+      // 送信直前に表示済みだった画像 (添付画像・過去の生成結果) を基準として記録し、
+      // 新しい生成結果と誤認して回収しないようにする。
+      const markGenerationAwaiting = () => {
+        try {
+          const srcs = new Set();
+          document.querySelectorAll('img').forEach((img) => {
+            if (img && img.src) srcs.add(__aiStudioImageSrcKey(img));
+          });
+          window.__aiStudioMultiBaselineSrcs = srcs;
+          baselineUpdated = true;
+          window.__aiStudioMultiLastSubmitAt = Date.now();
+          window.__aiStudioMultiCapturedSinceSubmit = 0;
+          if (window.__aiStudioMultiRetryCounts instanceof Map) {
+            window.__aiStudioMultiRetryCounts.clear();
+          }
+          if (window.__aiStudioMultiRetryTimer) {
+            clearTimeout(window.__aiStudioMultiRetryTimer);
+            window.__aiStudioMultiRetryTimer = null;
+          }
+          if (window.__aiStudioMultiDebounceTimer) {
+            clearTimeout(window.__aiStudioMultiDebounceTimer);
+            window.__aiStudioMultiDebounceTimer = null;
+          }
+          window.__aiStudioMultiDebounceFirstAt = null;
+          window.__aiStudioMultiDebouncePending = false;
+        } catch (_) {}
+      };
+
+      // 3. 送信ボタンのクリック（有効化待機・誤爆防止・送信開始確認付き）
+      if (safePayload.autoSubmit) {
+        const delayMs = (sel.submitDelayMs || 650) + (safePayload.extraSubmitDelayMs || 0);
+        await new Promise((r) => setTimeout(r, delayMs));
+
+        const countVisibleStopButtons = () => __aiStudioFindVisibleStopButtons(document).length;
+
+        const activeInput = findPromptInput();
+        const beforePromptVal = readInputValue(activeInput);
+        const beforeTurnCount = document.querySelectorAll('ms-chat-turn').length;
+        const beforeStopCount = countVisibleStopButtons();
+
+        const maxEnableWaitMs = hasFiles ? 6000 : 2500;
+        const enableWaitStart = Date.now();
+        let submitBtn = findSubmitButton(activeInput);
+        while ((!submitBtn || isButtonDisabled(submitBtn)) && (Date.now() - enableWaitStart) < maxEnableWaitMs) {
+          if (isSubmissionAborted()) break;
+          await new Promise((r) => setTimeout(r, 150));
+          submitBtn = findSubmitButton(findPromptInput());
+        }
+
+        const didSubmissionStart = (clickedBtn) => {
+          const curInput = findPromptInput();
+          const curVal = readInputValue(curInput);
+          if (beforePromptVal && curVal.length === 0) return true;
+          if (beforePromptVal && curVal !== beforePromptVal && curVal.length < beforePromptVal.length) return true;
+          if (document.querySelectorAll('ms-chat-turn').length > beforeTurnCount) return true;
+          if (countVisibleStopButtons() > beforeStopCount) return true;
+          if (clickedBtn) {
+            if (!document.contains(clickedBtn) || (!__aiStudioIsViewportHidden() && !isVisible(clickedBtn))) return true;
+            const curText = getCleanButtonText(clickedBtn).toLowerCase();
+            if (
+              curText === 'stop' ||
+              curText === 'cancel' ||
+              curText === '停止' ||
+              curText === 'キャンセル' ||
+              curText === 'stop_circle' ||
+              __aiStudioMatchesStopText(curText)
+            ) {
+              return true;
+            }
+            if (isButtonDisabled(clickedBtn)) {
+              const banner = __aiStudioScanErrorBanners(document);
+              if (banner.rateLimited) {
+                report.rateLimited = true;
+                report.rateLimitText = banner.rateLimitText;
+                return false;
+              }
+              if (banner.errorText) {
+                return false;
+              }
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const initialWaitMs = hasFiles ? 2500 : 1500;
+        const fallbackWaitMs = hasFiles ? 1200 : 800;
+
+        const waitForSubmissionStart = async (clickedBtn, timeoutMs = initialWaitMs) => {
+          const start = Date.now();
+          while (Date.now() - start < timeoutMs) {
+            await new Promise((r) => setTimeout(r, 150));
+            if (didSubmissionStart(clickedBtn)) return true;
+          }
+          return didSubmissionStart(clickedBtn);
+        };
+
+        if (isSubmissionAborted()) {
+          report.submitted = false;
+          report.submitMethod = 'aborted_epoch';
+          report.submitDetail = '送信前にキャンセルされました';
+        } else if (submitBtn && !isButtonDisabled(submitBtn)) {
+          try {
+            submitBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          } catch (_) {}
+          markGenerationAwaiting();
+          submitBtn.click();
+
+          if (await waitForSubmissionStart(submitBtn, initialWaitMs)) {
             report.submitted = true;
             report.submitMethod = 'button.click';
-          }
-        }
-      } else if (submitBtn && isButtonDisabled(submitBtn)) {
-        report.submitted = false;
-        report.submitMethod = 'button_disabled';
-        report.submitDetail = '送信ボタンが無効状態(disabled)のままでした';
-      } else {
-        const targetInput = findPromptInput();
-        if (targetInput) {
-          markGenerationAwaiting();
-          dispatchEnterShortcut(targetInput, true);
-          if (await waitForSubmissionStart(null, 600)) {
-            report.submitted = true;
-            report.submitMethod = 'keyboard.ctrl_enter';
           } else {
-            dispatchEnterShortcut(targetInput, false);
-            if (await waitForSubmissionStart(null, 600)) {
+            const banner = __aiStudioScanErrorBanners(document);
+            if (banner.rateLimited) {
+              report.rateLimited = true;
+              report.rateLimitText = banner.rateLimitText;
+            }
+            // ボタンラベルが Ctrl+Enter モードか Enter モードかに合わせてキーボードフォールバックを1回試行
+            const label = (
+              (submitBtn.getAttribute('aria-label') || '') + ' ' + getCleanButtonText(submitBtn)
+            ).toLowerCase();
+            const prefersCtrl = label.includes('ctrl') || label.includes('⌘') || label.includes('command');
+            const targetInput = findPromptInput();
+            if (isSubmissionAborted()) {
+              report.submitted = false;
+              report.submitMethod = 'aborted_epoch';
+              report.submitDetail = '送信前にキャンセルされました';
+            } else if (targetInput && !didSubmissionStart(submitBtn) && !banner.rateLimited && !banner.errorText) {
+              dispatchEnterShortcut(targetInput, prefersCtrl);
+              if (await waitForSubmissionStart(submitBtn, fallbackWaitMs)) {
+                report.submitted = true;
+                report.submitMethod = 'keyboard.fallback';
+              } else {
+                report.submitted = false;
+                report.submitMethod = 'click_no_effect';
+                report.submitDetail = '送信ボタンをクリックしましたが送信が開始されませんでした';
+              }
+            } else if (didSubmissionStart(submitBtn)) {
               report.submitted = true;
-              report.submitMethod = 'keyboard.enter';
+              report.submitMethod = 'button.click';
             } else {
               report.submitted = false;
-              report.submitMethod = 'button_not_found';
-              report.submitDetail = '送信ボタンが見つかりませんでした';
+              report.submitMethod = banner.rateLimited ? 'rate_limited' : 'click_no_effect';
+              report.submitDetail = banner.errorText || '送信ボタンをクリックしましたが送信が開始されませんでした';
             }
           }
-        } else {
+        } else if (submitBtn && isButtonDisabled(submitBtn)) {
           report.submitted = false;
-          report.submitMethod = 'button_not_found';
-          report.submitDetail = '送信ボタンおよび入力欄が見つかりませんでした';
+          report.submitMethod = 'button_disabled';
+          report.submitDetail = '送信ボタンが無効状態(disabled)のままでした';
+        } else {
+          const targetInput = findPromptInput();
+          if (targetInput) {
+            markGenerationAwaiting();
+            dispatchEnterShortcut(targetInput, true);
+            if (await waitForSubmissionStart(null, initialWaitMs)) {
+              report.submitted = true;
+              report.submitMethod = 'keyboard.ctrl_enter';
+            } else if (isSubmissionAborted()) {
+              report.submitted = false;
+              report.submitMethod = 'aborted_epoch';
+              report.submitDetail = '送信前にキャンセルされました';
+            } else {
+              dispatchEnterShortcut(targetInput, false);
+              if (await waitForSubmissionStart(null, fallbackWaitMs)) {
+                report.submitted = true;
+                report.submitMethod = 'keyboard.enter';
+              } else {
+                report.submitted = false;
+                report.submitMethod = 'button_not_found';
+                report.submitDetail = '送信ボタンが見つかりませんでした';
+              }
+            }
+          } else {
+            report.submitted = false;
+            report.submitMethod = 'button_not_found';
+            report.submitDetail = '送信ボタンおよび入力欄が見つかりませんでした';
+          }
+        }
+        if (!report.rateLimited) {
+          const postRateLimit = detectRateLimitBanner(document);
+          if (postRateLimit) {
+            report.rateLimited = true;
+            report.rateLimitText = postRateLimit;
+          }
+        }
+        if (!report.submitted) {
+          window.__aiStudioMultiLastSubmitAt = null;
+          restoreBaselineIfNeeded();
         }
       }
-      if (!report.rateLimited) {
-        const postRateLimit = detectRateLimitBanner();
-        if (postRateLimit) {
-          report.rateLimited = true;
-          report.rateLimitText = postRateLimit;
-        }
-      }
+    } catch (e) {
+      report.error = String(e);
       if (!report.submitted) {
         window.__aiStudioMultiLastSubmitAt = null;
+        restoreBaselineIfNeeded();
       }
     }
-  } catch (e) {
-    report.error = String(e);
-    if (!report.submitted) {
-      window.__aiStudioMultiLastSubmitAt = null;
-    }
-  }
 
-  return JSON.stringify(report);
+    return JSON.stringify(report);
+  };
+
+  const task = (window.__aiStudioBroadcastQueue || Promise.resolve())
+    .catch(() => {})
+    .then(runOnce);
+  window.__aiStudioBroadcastQueue = task;
+  return await task;
 }

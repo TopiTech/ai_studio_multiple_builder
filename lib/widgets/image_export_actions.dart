@@ -95,6 +95,44 @@ Future<int> _runDirectoryExportWithPicker(
   }
 }
 
+GenerationSession _resolveFreshSession(
+  WorkspaceController controller,
+  String sessionId, {
+  required bool pickedOnly,
+}) {
+  if (controller.library.isSessionDeleted(sessionId)) {
+    throw StateError('対象のセッションは既に削除されています。');
+  }
+  final latestSession = controller.findSessionById(sessionId);
+  if (latestSession == null) {
+    throw StateError('対象のセッションは既に削除されています。');
+  }
+  if (pickedOnly && latestSession.pickedCount == 0) {
+    throw StateError('採用ステータスの画像がありません。');
+  }
+  return latestSession;
+}
+
+({GenerationSession session, List<GeneratedImageRecord> records})
+_resolveFreshRecords(
+  WorkspaceController controller,
+  String sessionId,
+  Set<String> targetIds,
+) {
+  final latestSession = _resolveFreshSession(
+    controller,
+    sessionId,
+    pickedOnly: false,
+  );
+  final liveRecords = latestSession.images
+      .where((img) => targetIds.contains(img.id))
+      .toList(growable: false);
+  if (liveRecords.isEmpty) {
+    throw StateError('対象の画像が見つかりませんでした。');
+  }
+  return (session: latestSession, records: liveRecords);
+}
+
 /// Exports one [GenerationSession] to a user-selected directory or SAF tree.
 Future<int> exportSessionWithPicker(
   BuildContext context,
@@ -122,13 +160,11 @@ Future<int> exportSessionWithPicker(
     dialogTitle: pickedOnly ? '採用画像の出力先フォルダを選択' : '全画像の出力先フォルダを選択',
     pickDirectoryOverride: pickDirectoryOverride,
     onFileDirectory: (dirPath) {
-      final latestSession = controller.findSessionById(session.id);
-      if (latestSession == null) {
-        throw StateError('対象のセッションは既に削除されています。');
-      }
-      if (pickedOnly && latestSession.pickedCount == 0) {
-        throw StateError('採用ステータスの画像がありません。');
-      }
+      final latestSession = _resolveFreshSession(
+        controller,
+        session.id,
+        pickedOnly: pickedOnly,
+      );
       return controller.exportSession(
         session: latestSession,
         targetDirectoryPath: dirPath,
@@ -136,13 +172,11 @@ Future<int> exportSessionWithPicker(
       );
     },
     onSafTreeUri: (treeUri) {
-      final latestSession = controller.findSessionById(session.id);
-      if (latestSession == null) {
-        throw StateError('対象のセッションは既に削除されています。');
-      }
-      if (pickedOnly && latestSession.pickedCount == 0) {
-        throw StateError('採用ステータスの画像がありません。');
-      }
+      final latestSession = _resolveFreshSession(
+        controller,
+        session.id,
+        pickedOnly: pickedOnly,
+      );
       return controller.exportSessionToSaf(
         session: latestSession,
         treeUri: treeUri,
@@ -172,44 +206,25 @@ Future<int> exportRecordsWithPicker(
     );
     return 0;
   }
+  final targetIds = {for (final r in records) r.id};
 
   return _runDirectoryExportWithPicker(
     context,
     dialogTitle: '回収画像の保存先フォルダを選択 (${records.length}枚)',
     pickDirectoryOverride: pickDirectoryOverride,
     onFileDirectory: (dirPath) {
-      final latestSession = controller.findSessionById(session.id);
-      if (latestSession == null) {
-        throw StateError('対象のセッションは既に削除されています。');
-      }
-      final liveIds = {for (final img in latestSession.images) img.id};
-      final liveRecords = records
-          .where((r) => liveIds.contains(r.id))
-          .toList(growable: false);
-      if (liveRecords.isEmpty) {
-        throw StateError('対象の画像が見つかりませんでした。');
-      }
+      final fresh = _resolveFreshRecords(controller, session.id, targetIds);
       return controller.exportImageRecords(
-        session: latestSession,
-        records: liveRecords,
+        session: fresh.session,
+        records: fresh.records,
         targetDirectoryPath: dirPath,
       );
     },
     onSafTreeUri: (treeUri) {
-      final latestSession = controller.findSessionById(session.id);
-      if (latestSession == null) {
-        throw StateError('対象のセッションは既に削除されています。');
-      }
-      final liveIds = {for (final img in latestSession.images) img.id};
-      final liveRecords = records
-          .where((r) => liveIds.contains(r.id))
-          .toList(growable: false);
-      if (liveRecords.isEmpty) {
-        throw StateError('対象の画像が見つかりませんでした。');
-      }
+      final fresh = _resolveFreshRecords(controller, session.id, targetIds);
       return controller.exportImageRecordsToSaf(
-        session: latestSession,
-        records: liveRecords,
+        session: fresh.session,
+        records: fresh.records,
         treeUri: treeUri,
         safWriter: safWriterOverride,
       );

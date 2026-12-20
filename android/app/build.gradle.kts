@@ -1,5 +1,6 @@
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
@@ -21,11 +22,36 @@ val releaseStoreFilePath = releaseSigningProp("storeFile", "ANDROID_KEYSTORE_PAT
 val releaseStorePassword = releaseSigningProp("storePassword", "ANDROID_KEYSTORE_PASSWORD")
 val releaseKeyAlias = releaseSigningProp("keyAlias", "ANDROID_KEY_ALIAS")
 val releaseKeyPassword = releaseSigningProp("keyPassword", "ANDROID_KEY_PASSWORD")
-val hasReleaseSigning =
-    releaseStoreFilePath != null &&
-        releaseStorePassword != null &&
-        releaseKeyAlias != null &&
-        releaseKeyPassword != null
+val releaseSigningEntries = listOf(
+    "storeFile / ANDROID_KEYSTORE_PATH" to releaseStoreFilePath,
+    "storePassword / ANDROID_KEYSTORE_PASSWORD" to releaseStorePassword,
+    "keyAlias / ANDROID_KEY_ALIAS" to releaseKeyAlias,
+    "keyPassword / ANDROID_KEY_PASSWORD" to releaseKeyPassword,
+)
+val missingReleaseSigningKeys = releaseSigningEntries
+    .filter { it.second == null }
+    .map { it.first }
+val hasAnyReleaseSigningProp = missingReleaseSigningKeys.size < releaseSigningEntries.size
+val hasAllReleaseSigningProps = missingReleaseSigningKeys.isEmpty()
+val requireReleaseSigning =
+    providers.gradleProperty("requireReleaseSigning").orNull.equals("true", ignoreCase = true)
+
+if (hasAnyReleaseSigningProp && !hasAllReleaseSigningProps) {
+    throw GradleException(
+        "Incomplete release signing configuration. Missing: ${missingReleaseSigningKeys.joinToString(", ")}.",
+    )
+}
+if (requireReleaseSigning && !hasAllReleaseSigningProps) {
+    throw GradleException(
+        "Release signing is required (-PrequireReleaseSigning=true), but no signing properties or ANDROID_KEYSTORE_* env vars were provided.",
+    )
+}
+val releaseStoreFile = releaseStoreFilePath?.let { rootProject.file(it) }
+if (hasAllReleaseSigningProps && (releaseStoreFile == null || !releaseStoreFile.isFile)) {
+    throw GradleException(
+        "Release keystore file does not exist or is not a file: ${releaseStoreFile?.path ?: releaseStoreFilePath}",
+    )
+}
 
 android {
     namespace = "com.topitech.ai_studio_multiple_builder"
@@ -53,9 +79,9 @@ android {
     }
 
     signingConfigs {
-        if (hasReleaseSigning) {
+        if (hasAllReleaseSigningProps) {
             create("release") {
-                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storeFile = releaseStoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -65,12 +91,19 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (hasReleaseSigning) {
+            signingConfig = if (hasAllReleaseSigningProps) {
                 signingConfigs.getByName("release")
             } else {
                 // Local/CI builds without key.properties or ANDROID_KEYSTORE_* fall back to debug signing.
+                logger.warn(
+                    "WARNING: Building release without release signing credentials; falling back to debug signing. " +
+                        "Provide android/key.properties or ANDROID_KEYSTORE_* env vars, or pass -PrequireReleaseSigning=true to fail.",
+                )
                 signingConfigs.getByName("debug")
             }
+            // Keep R8/minify disabled until flutter_inappwebview and plugin keep rules are verified on Android.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }

@@ -35,7 +35,7 @@ class _LibraryStorageCardState extends State<LibraryStorageCard> {
   @override
   void didUpdateWidget(covariant LibraryStorageCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller) {
+    if (!identical(oldWidget.controller, widget.controller)) {
       _loadSeq++;
       _stats = null;
       _error = null;

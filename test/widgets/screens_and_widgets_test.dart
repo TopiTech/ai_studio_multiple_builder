@@ -92,7 +92,7 @@ void main() {
           sourceMode: WorkspaceMode.api,
           modelId: 'm',
         ),
-        throwsA(anything),
+        throwsA(isA<StateError>()),
       );
       expect(
         Directory(p.join(tempDir.path, 'images', 'missing-session')).existsSync(),
@@ -145,7 +145,9 @@ void main() {
       expect(filtered.first.id, s2.id);
 
       // Export MIME fallback when source filePath lacks extension.
-      final noExtPath = p.join(tempDir.path, 'no_ext_source');
+      final noExtDir = Directory(p.join(tempDir.path, 'images'));
+      await noExtDir.create(recursive: true);
+      final noExtPath = p.join(noExtDir.path, 'no_ext_source');
       await File(noExtPath).writeAsBytes(bytes);
       final syntheticSession = GenerationSession(
         id: 'syn',
@@ -271,7 +273,7 @@ void main() {
         selectors: SelectorConfig.defaults,
         autoCaptureEnabled: false,
       );
-      expect(observer, contains('function hashKey'));
+      expect(observer, contains('__aiStudioImageSrcKey'));
       expect(observer, contains('"autoCaptureEnabled":false'));
       expect(observer, contains(';base64'));
       expect(observer, contains("source: sourceLabel"));
@@ -339,7 +341,7 @@ void main() {
       await controller.updateSettings(
         controller.settings.copyWith(autoCaptureWebviewImages: false),
       );
-      final validB64 = base64Encode(Uint8List.fromList(List.filled(2048, 7)));
+      final validB64 = base64Encode(Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png));
 
       // Auto-capture is skipped when disabled.
       expect(
@@ -353,12 +355,23 @@ void main() {
       );
       expect(controller.sessions, isEmpty);
 
-      // Manual capture works even when auto-capture is off, and sanitizes unsafe MIME.
+      // ISSUE-17/27: Unsafe non-raster MIME (text/html) is rejected permanently even on manual capture.
+      final rejected = await controller.handleWebviewCapturedImageDetailed(
+        paneIndex: 0,
+        base64Data: validB64,
+        mimeType: 'text/html',
+        isAutoCapture: false,
+      );
+      expect(rejected.ok, isFalse);
+      expect(rejected.permanent, isTrue);
+      expect(controller.sessions, isEmpty);
+
+      // Valid raster manual capture succeeds even when auto-capture is off.
       expect(
         await controller.handleWebviewCapturedImage(
           paneIndex: 0,
           base64Data: validB64,
-          mimeType: 'text/html',
+          mimeType: 'image/png',
           isAutoCapture: false,
         ),
         isTrue,
@@ -397,8 +410,22 @@ void main() {
         ),
       );
       await controller.initialize();
+      final fakeWebCtrl = InAppWebViewController.fromPlatform(
+        platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
+          onLoadUrl: (_) {},
+          onEvaluateJavascript: (_) {},
+          onCallAsyncJavaScript: (_) async => CallAsyncJavaScriptResult(
+            value: jsonEncode({'ok': true}),
+          ),
+        ),
+      );
+      controller.registerWebController(0, fakeWebCtrl);
+      controller.updateWebPaneVisitedUrl(0, controller.activeAiStudioUrl);
 
-      final imgB64 = base64Encode(Uint8List.fromList(List.filled(2048, 3)));
+      final imgB64 = base64Encode(
+        Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png),
+      );
 
       await controller.broadcastPromptAndImages(prompt: 'Run 1');
       final run1Capture = controller.handleWebviewCapturedImage(
@@ -906,7 +933,7 @@ void main() {
 
     test('GeminiApiService ignores thinking draft parts, normalizes model prefix, sanitizes MIME, and cancels stagger on dispose', () async {
       final draftBytes = Uint8List.fromList([1, 2, 3, 4]);
-      final finalBytes = Uint8List.fromList([9, 8, 7, 6, 5]);
+      final finalBytes = Uint8List.fromList(valid1x1JpegBytes);
       var requestCount = 0;
 
       final mockClient = MockClient((request) async {
@@ -1072,7 +1099,9 @@ void main() {
       expect(controller.addReferenceImages([refs[15]]), 0);
 
       // WebView capture normalizes data URL prefix + whitespace.
-      final imgB64 = base64Encode(Uint8List.fromList(List.filled(1500, 1)));
+      final imgB64 = base64Encode(
+        Uint8List(1500)..setRange(0, valid1x1Png.length, valid1x1Png),
+      );
       final ok = await controller.handleWebviewCapturedImage(
         paneIndex: 0,
         base64Data: 'data:image/png;base64,\n$imgB64 ',
@@ -1204,7 +1233,7 @@ void main() {
         );
         await tester.pump();
         await tester.scrollUntilVisible(
-          find.text('設定を保存'),
+          find.text('AI Studio DOM セレクタ定義 (JSON)'),
           300,
           scrollable: find.byType(Scrollable).first,
         );
@@ -1359,11 +1388,6 @@ void main() {
 
       // Enter API key with surrounding whitespace.
       await tester.enterText(find.byType(TextField).first, '  AIzaTestKey  ');
-      await tester.scrollUntilVisible(
-        find.text('設定を保存'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('設定を保存'));
@@ -2100,11 +2124,6 @@ void main() {
 
       // 1. Invalid API key containing control character (\t is not stripped by singleLineFormatter).
       await tester.enterText(find.byType(TextField).at(0), 'AIza\tBadKey');
-      await tester.scrollUntilVisible(
-        find.text('設定を保存'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('設定を保存'));
       await tester.pump();
@@ -2119,11 +2138,6 @@ void main() {
       // 2. Fix API key, enter invalid custom model ID ('..').
       await tester.enterText(find.byType(TextField).at(0), 'AIzaGoodKey');
       await tester.enterText(find.byType(TextField).at(1), '..');
-      await tester.scrollUntilVisible(
-        find.text('設定を保存'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('設定を保存'));
       await tester.pump();
@@ -2454,6 +2468,18 @@ void main() {
 
       // 3. Optimistic _latestSession update on WebView capture before refreshLibrary finishes,
       // and session isolation after openAllPanesToAiStudio.
+      final fakeWebCtrl = InAppWebViewController.fromPlatform(
+        platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
+          onLoadUrl: (_) {},
+          onEvaluateJavascript: (_) {},
+          onCallAsyncJavaScript: (_) async => CallAsyncJavaScriptResult(
+            value: jsonEncode({'ok': true}),
+          ),
+        ),
+      );
+      controller.registerWebController(0, fakeWebCtrl);
+      controller.updateWebPaneVisitedUrl(0, controller.activeAiStudioUrl);
       await controller.broadcastPromptAndImages(prompt: 'Session One');
       final listGate = Completer<void>();
       repo.listSessionsGate = listGate;
@@ -2635,7 +2661,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('SettingsScreen validates custom User-Agent even on non-custom presets and guards reset while saving', (tester) async {
+    testWidgets('SettingsScreen validates custom User-Agent when custom preset is active', (tester) async {
       final controller = WorkspaceController(
         settingsService: SettingsService(),
         libraryRepository: repo,
@@ -2662,7 +2688,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Enter invalid control character in custom UA via direct non-custom save first.
+      // Switch preset to custom before entering invalid control character in custom UA.
       await controller.updateSettings(
         controller.settings.copyWith(userAgentPreset: UserAgentPreset.custom),
       );
@@ -2678,11 +2704,6 @@ void main() {
       await tester.enterText(customUaField, 'Mozilla/5.0\tBadUA');
       await tester.pump();
 
-      await tester.scrollUntilVisible(
-        find.text('設定を保存'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('設定を保存'));
       await tester.pump();
@@ -2856,23 +2877,13 @@ void main() {
       });
       await tester.pump();
 
-      await tester.scrollUntilVisible(
-        find.text('設定を保存'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
+      // ISSUE-66: Hidden invalid custom UA must NOT deadlock saving unrelated settings when systemDefault is selected.
       await tester.pumpAndSettle();
       await tester.tap(find.text('設定を保存'));
-      await tester.pump();
-
-      await tester.scrollUntilVisible(
-        find.textContaining('カスタム User-Agent は 1024 文字以内で'),
-        -300,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await tester.pumpAndSettle();
       expect(
         find.textContaining('カスタム User-Agent は 1024 文字以内で'),
-        findsOneWidget,
+        findsNothing,
       );
 
       // Start headless auto-batch and attempt logout from SettingsScreen -> shows rejection notice, not cookie failure.
@@ -2882,6 +2893,7 @@ void main() {
         await controller.setHeadlessMode(true);
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
@@ -2910,17 +2922,23 @@ void main() {
 
       await tester.scrollUntilVisible(
         find.textContaining('ログアウト'),
-        -200,
+        300,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(find.textContaining('ログアウト').first);
+      await tester.pumpAndSettle();
       await tester.tap(find.textContaining('ログアウト').first);
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
 
       expect(find.textContaining('Cookie 削除に失敗しました'), findsNothing);
-      expect(find.textContaining('ヘッドレス自動生成中'), findsWidgets);
+      expect(
+        find.textContaining('ヘッドレス自動生成中'),
+        findsWidgets,
+        reason: 'notice=${controller.lastGlobalNotice} running=${controller.isHeadlessAutoBatchRunning} snack=${find.byType(SnackBar).evaluate().length}',
+      );
 
       controller.stopHeadlessAutoBatch();
       if (!jsCallGate.isCompleted) jsCallGate.complete();
@@ -2933,9 +2951,7 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final previousPlatform = InAppWebViewPlatform.instance;
       InAppWebViewPlatform.instance = FakeInAppWebViewPlatform();
-      if (previousPlatform != null) {
-        addTearDown(() => InAppWebViewPlatform.instance = previousPlatform);
-      }
+      addTearDown(() => restoreInAppWebViewPlatform(previousPlatform));
 
       final jsCallGate = Completer<void>();
       final controller = WorkspaceController(
@@ -2951,6 +2967,7 @@ void main() {
         await controller.setHeadlessMode(true);
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (_) async {
@@ -3056,11 +3073,6 @@ void main() {
         find.widgetWithText(TextField, 'AI Studio テキストモード URL'),
         'ftp://invalid.example.com',
       );
-      await tester.scrollUntilVisible(
-        find.text('設定を保存'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('設定を保存'));
       await tester.pump();
@@ -3101,15 +3113,17 @@ void main() {
         AppSettings.defaultAiStudioUrl,
       );
       final minifiedJson = jsonEncode(SelectorConfig.defaults.toJson());
-      await tester.scrollUntilVisible(
-        find.text('設定を保存'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
       await tester.pumpAndSettle();
       final selectorFieldFinder = find.byWidgetPredicate(
         (w) => w is TextField && w.maxLines == 12,
       );
+      await tester.scrollUntilVisible(
+        selectorFieldFinder,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(selectorFieldFinder);
+      await tester.pumpAndSettle();
       await tester.enterText(selectorFieldFinder, minifiedJson);
       await tester.tap(find.text('設定を保存'));
       await tester.runAsync(
@@ -3135,6 +3149,7 @@ void main() {
         await controller.setHeadlessMode(true);
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (_) async {
@@ -3163,12 +3178,15 @@ void main() {
 
       listScrollable.position.jumpTo(0);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('ヘッドレスモード'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      // Toggles are disabled during active headless auto-batch.
+      final headlessTile = tester.widget<SwitchListTile>(
+        find.widgetWithText(SwitchListTile, 'ヘッドレスモード'),
       );
-      await tester.pump();
-      expect(find.textContaining('ヘッドレス自動生成中'), findsWidgets);
+      expect(headlessTile.onChanged, isNull);
+      final advancedTile = tester.widget<SwitchListTile>(
+        find.widgetWithText(SwitchListTile, 'アドバンスモード'),
+      );
+      expect(advancedTile.onChanged, isNull);
 
       controller.stopHeadlessAutoBatch();
       if (!jsGate.isCompleted) jsGate.complete();
@@ -3479,7 +3497,9 @@ void main() {
     late LibraryRepository repo;
 
     setUp(() async {
+      final previousPlatform = InAppWebViewPlatform.instance;
       InAppWebViewPlatform.instance = FakeInAppWebViewPlatform();
+      addTearDown(() => restoreInAppWebViewPlatform(previousPlatform));
       SharedPreferences.setMockInitialValues({});
       LibraryRepository.ensureInitialized();
       tempDir = await Directory.systemTemp.createTemp('aistudio_ui_fixes_');
@@ -4174,7 +4194,7 @@ void main() {
 
         await tester.tap(find.byTooltip('複数選択モード'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('すべて選択'));
+        await tester.tap(find.text('表示中をすべて選択'));
         await tester.pumpAndSettle();
         expect(find.text('選択中: 1件'), findsOneWidget);
 

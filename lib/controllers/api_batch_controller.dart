@@ -17,6 +17,21 @@ class ApiBatchController extends ChangeNotifier {
     10.00,
   ];
 
+  static const int _maxErrorNoticeLength = 240;
+  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1F\x7F]+');
+  static final RegExp _multiSpacePattern = RegExp(r' {2,}');
+
+  static String _sanitizeErrorNotice(Object error) {
+    final flattened = error
+        .toString()
+        .replaceAll(_controlCharsPattern, ' ')
+        .replaceAll(_multiSpacePattern, ' ')
+        .trim();
+    if (flattened.isEmpty) return '不明なエラー';
+    if (flattened.length <= _maxErrorNoticeLength) return flattened;
+    return '${flattened.substring(0, _maxErrorNoticeLength)}...';
+  }
+
   bool _isRunning = false;
   bool get isRunning => _isRunning;
 
@@ -82,6 +97,7 @@ class ApiBatchController extends ChangeNotifier {
   Future<void> startAutoBatch({
     required int? targetCountOverride,
     double? maxCostUsdOverride,
+    bool clearMaxCostUsd = false,
     Future<void> Function()? prepareBeforeStart,
     required bool Function() isBroadcasting,
     required bool Function() isApiMode,
@@ -115,32 +131,42 @@ class ApiBatchController extends ChangeNotifier {
             _targetCount;
         setGlobalNotice(
           'API 連続生成を停止しました（0 / $displayTarget 枚, ユーザー操作により停止しました。）。',
-          notify: true,
+          notify: false,
         );
         return;
       }
-      if (_isRunning || isBroadcasting()) return;
+      if (_isRunning || isBroadcasting()) {
+        if (!_isRunning) {
+          setGlobalNotice(
+            '別の生成処理が開始されたため API 連続生成を開始できませんでした。',
+            notify: false,
+          );
+        }
+        return;
+      }
       if (!isApiMode()) {
-        setGlobalNotice('API 連続生成は Gemini API モードで利用できます。', notify: true);
+        setGlobalNotice('API 連続生成は Gemini API モードで利用できます。', notify: false);
         return;
       }
 
       final validationError = validateBeforeStart();
       if (validationError != null) {
-        setGlobalNotice(validationError, notify: true);
+        setGlobalNotice(validationError, notify: false);
         return;
       }
 
       final initialTargets = selectedTargets();
       if (initialTargets.isEmpty) {
-        setGlobalNotice('送信対象の画面を1つ以上選択してください。', notify: true);
+        setGlobalNotice('送信対象の画面を1つ以上選択してください。', notify: false);
         return;
       }
 
       if (targetCountOverride != null) {
         _targetCount = targetCountOverride.clamp(minTargetCount, maxTargetCount);
       }
-      if (maxCostUsdOverride != null) {
+      if (clearMaxCostUsd) {
+        _maxCostUsd = null;
+      } else if (maxCostUsdOverride != null) {
         _maxCostUsd = (maxCostUsdOverride > 0 && maxCostUsdOverride.isFinite)
             ? maxCostUsdOverride
             : null;
@@ -159,11 +185,11 @@ class ApiBatchController extends ChangeNotifier {
       }
     }
 
-    _safeNotifyListeners();
     setGlobalNotice(
       'API 連続生成を開始しました（目標 $_targetCount 枚）。',
-      notify: true,
+      notify: false,
     );
+    _safeNotifyListeners();
 
     var stopReason = '';
     try {
@@ -186,21 +212,43 @@ class ApiBatchController extends ChangeNotifier {
             break;
           }
           final nextRoundCost = estimateRoundCostUsd(roundTargets);
+          if (!nextRoundCost.isFinite || nextRoundCost < 0) {
+            stopReason = '推定コストの計算値が不正なため安全のため停止しました。';
+            break;
+          }
           final remainingBudget = budget - _spentUsd;
           if (nextRoundCost > remainingBudget + 1e-9) {
             final fitted = <int>[];
             var runningCost = 0.0;
+            var cheapestOneCost = double.infinity;
+            var abortInvalidCost = false;
             for (final pane in roundTargets) {
               final oneCost = estimateRoundCostUsd([pane]);
+              if (!oneCost.isFinite || oneCost < 0) {
+                stopReason = '推定コストの計算値が不正なため安全のため停止しました。';
+                abortInvalidCost = true;
+                break;
+              }
+              if (oneCost < cheapestOneCost) {
+                cheapestOneCost = oneCost;
+              }
               if (runningCost + oneCost <= remainingBudget + 1e-9) {
                 fitted.add(pane);
                 runningCost += oneCost;
               }
             }
+            if (abortInvalidCost) break;
             if (fitted.isEmpty) {
+              final minCost = cheapestOneCost.isFinite
+                  ? cheapestOneCost
+                  : nextRoundCost;
+              final safeRemaining =
+                  remainingBudget > 0 && remainingBudget.isFinite
+                  ? remainingBudget
+                  : 0.0;
               stopReason = _generatedCount == 0
-                  ? '1回の推定コスト (\$${nextRoundCost.toStringAsFixed(3)}) が上限 (\$${budget.toStringAsFixed(2)}) を超えているため開始できませんでした。'
-                  : 'コスト上限 (\$${budget.toStringAsFixed(2)}) に到達するため停止しました（確定累計 約 \$${_spentUsd.toStringAsFixed(3)}）。';
+                  ? '最小構成の推定コスト (\$${minCost.toStringAsFixed(3)}) でもコスト上限 (\$${budget.toStringAsFixed(3)}) を超えているため開始できませんでした。'
+                  : 'コスト上限 (\$${budget.toStringAsFixed(3)}) に到達するため停止しました（確定累計 約 \$${_spentUsd.toStringAsFixed(3)} / 最小構成の推定 約 \$${minCost.toStringAsFixed(3)} / 残り \$${safeRemaining.toStringAsFixed(3)}）。';
               break;
             }
             roundTargets = fitted;
@@ -208,31 +256,44 @@ class ApiBatchController extends ChangeNotifier {
         }
 
         _round++;
-        _safeNotifyListeners();
         setGlobalNotice(
           'API 連続生成中 (ラウンド $_round: $_generatedCount / $_targetCount 枚)...',
-          notify: true,
+          notify: false,
         );
+        _safeNotifyListeners();
 
         final res = await runRound(roundTargets);
         if (_isDisposed) return;
 
-        _generatedCount += res.successCount;
-        _spentUsd += res.estimatedCostUsd;
+        final safeSuccess = res.successCount < 0 ? 0 : res.successCount;
+        final nextSpent = _spentUsd + res.estimatedCostUsd;
+        final invalidCost =
+            !res.estimatedCostUsd.isFinite ||
+            res.estimatedCostUsd < 0 ||
+            !nextSpent.isFinite ||
+            nextSpent < 0;
+        _generatedCount += safeSuccess;
+        if (!invalidCost) {
+          _spentUsd = nextSpent;
+        }
         _safeNotifyListeners();
 
         if (res.cancelled || _stopRequested) {
           stopReason = 'ユーザー操作により停止しました。';
           break;
         }
-        if (res.successCount == 0) {
+        if (invalidCost) {
+          stopReason = '確定コストの計算値が不正なため安全のため停止しました。';
+          break;
+        }
+        if (safeSuccess <= 0) {
           stopReason = 'このラウンドで画像を生成できなかったため自動停止しました。';
           break;
         }
       }
     } catch (e) {
       if (stopReason.isEmpty) {
-        stopReason = 'エラーが発生しました: $e';
+        stopReason = 'エラーが発生しました: ${_sanitizeErrorNotice(e)}';
       }
     } finally {
       _isRunning = false;
@@ -242,17 +303,17 @@ class ApiBatchController extends ChangeNotifier {
         if (stopReason.isNotEmpty) {
           setGlobalNotice(
             'API 連続生成を停止しました（$_generatedCount / $_targetCount 枚, $stopReason）。',
-            notify: true,
+            notify: false,
           );
         } else if (finalStopRequested) {
           setGlobalNotice(
             'API 連続生成を停止しました（$_generatedCount / $_targetCount 枚）。',
-            notify: true,
+            notify: false,
           );
         } else {
           setGlobalNotice(
             'API 連続生成が完了しました（合計 $_generatedCount 枚, 概算約 \$${_spentUsd.toStringAsFixed(3)}）。',
-            notify: true,
+            notify: false,
           );
         }
         _safeNotifyListeners();

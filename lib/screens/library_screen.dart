@@ -41,11 +41,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
   final Set<String> _selectedSessionIds = {};
   final Set<String> _deletingSessionIds = {};
   bool _isBulkExporting = false;
+  bool _isRestoring = false;
+  String? _restoringSessionId;
+  bool _isOpeningCompare = false;
+  bool _loadMoreFailed = false;
+  Object? _loadMoreError;
+  bool _isAutoLoadingMore = false;
+  late String _lastObservedSearchQuery;
 
   @override
   void initState() {
     super.initState();
-    _searchController.text = widget.controller.librarySearchQuery;
+    _lastObservedSearchQuery = widget.controller.librarySearchQuery;
+    _searchController.text = _lastObservedSearchQuery;
     _scrollController.addListener(_onScroll);
     widget.controller.library.addListener(_onLibraryChanged);
   }
@@ -60,8 +68,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _deletingSessionIds.clear();
       _isSelectionMode = false;
       _isBulkExporting = false;
-      if (_searchController.text != widget.controller.librarySearchQuery) {
-        _searchController.text = widget.controller.librarySearchQuery;
+      _isRestoring = false;
+      _restoringSessionId = null;
+      _isOpeningCompare = false;
+      _loadMoreFailed = false;
+      _loadMoreError = null;
+      _isAutoLoadingMore = false;
+      _lastObservedSearchQuery = widget.controller.librarySearchQuery;
+      if (_searchController.text != _lastObservedSearchQuery) {
+        _searchController.text = _lastObservedSearchQuery;
       }
       widget.controller.library.addListener(_onLibraryChanged);
     }
@@ -79,15 +94,69 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   void _onLibraryChanged() {
-    if (_selectedSessionIds.isEmpty) return;
+    var shouldRebuild = false;
     final lib = widget.controller.library;
-    final loadedIds = {for (final s in widget.controller.sessions) s.id};
-    final beforeCount = _selectedSessionIds.length;
-    _selectedSessionIds.removeWhere(
-      (id) => lib.isSessionDeleted(id) || !loadedIds.contains(id),
-    );
-    if (_selectedSessionIds.length != beforeCount && mounted) {
+    final nextQuery = widget.controller.librarySearchQuery;
+    if (nextQuery != _lastObservedSearchQuery) {
+      _lastObservedSearchQuery = nextQuery;
+      final isComposing = _searchController.value.isComposingRangeValid;
+      final debounceActive = _searchDebounce?.isActive ?? false;
+      if (!isComposing && !debounceActive && _searchController.text != nextQuery) {
+        _searchController.value = TextEditingValue(
+          text: nextQuery,
+          selection: TextSelection.collapsed(offset: nextQuery.length),
+        );
+      }
+    }
+    if (_selectedSessionIds.isNotEmpty) {
+      final loadedIds = {for (final s in widget.controller.sessions) s.id};
+      final beforeCount = _selectedSessionIds.length;
+      _selectedSessionIds.removeWhere(
+        (id) => lib.isSessionDeleted(id) || !loadedIds.contains(id),
+      );
+      if (_selectedSessionIds.length != beforeCount) {
+        shouldRebuild = true;
+      }
+    }
+    if (shouldRebuild && mounted) {
       setState(() {});
+    }
+  }
+
+  void _resetLoadMoreFailure() {
+    if (_loadMoreFailed || _loadMoreError != null) {
+      if (mounted) {
+        setState(() {
+          _loadMoreFailed = false;
+          _loadMoreError = null;
+        });
+      } else {
+        _loadMoreFailed = false;
+        _loadMoreError = null;
+      }
+    }
+  }
+
+  Future<void> _loadMoreSafely() async {
+    if (_isAutoLoadingMore) return;
+    final targetController = widget.controller;
+    _isAutoLoadingMore = true;
+    try {
+      await targetController.loadMoreLibrarySessions();
+      if (mounted && identical(widget.controller, targetController)) {
+        _resetLoadMoreFailure();
+      }
+    } catch (e) {
+      if (!mounted || !identical(widget.controller, targetController)) return;
+      setState(() {
+        _loadMoreFailed = true;
+        _loadMoreError = e;
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('追加読み込みに失敗しました: $e')),
+      );
+    } finally {
+      _isAutoLoadingMore = false;
     }
   }
 
@@ -95,28 +164,80 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
     if (pos.pixels >= pos.maxScrollExtent - 240 &&
+        !_loadMoreFailed &&
+        !_isAutoLoadingMore &&
         widget.controller.hasMoreLibrarySessions &&
         !widget.controller.isLoadingMoreLibrarySessions &&
         !widget.controller.isRefreshingLibrary) {
-      safeUnawaited(widget.controller.loadMoreLibrarySessions());
+      safeUnawaited(_loadMoreSafely());
+    }
+  }
+
+  Future<void> _applySearchQuery(
+    WorkspaceController targetController,
+    String value,
+  ) async {
+    _resetLoadMoreFailure();
+    _lastObservedSearchQuery = value;
+    await runGuardedUiAction(
+      context,
+      () => targetController.setLibraryFilters(searchQuery: value),
+      errorPrefix: '検索の実行に失敗しました',
+    );
+  }
+
+  Future<void> _flushPendingSearch(
+    WorkspaceController targetController,
+  ) async {
+    final hadPending = _searchDebounce?.isActive ?? false;
+    _searchDebounce?.cancel();
+    if (_searchController.value.isComposingRangeValid) return;
+    final text = _searchController.text;
+    if (hadPending || text != targetController.librarySearchQuery) {
+      _resetLoadMoreFailure();
+      _lastObservedSearchQuery = text;
+      await targetController.setLibraryFilters(searchQuery: text);
     }
   }
 
   void _onSearchChanged(String value) {
     _searchDebounce?.cancel();
+    if (_searchController.value.isComposingRangeValid) {
+      return;
+    }
+    final targetController = widget.controller;
     _searchDebounce = Timer(const Duration(milliseconds: 200), () {
-      if (!mounted) return;
-      runGuardedUiAction(
-        context,
-        () => widget.controller.setLibraryFilters(searchQuery: value),
-        errorPrefix: '検索の実行に失敗しました',
-      );
+      if (!mounted || !identical(widget.controller, targetController)) return;
+      if (_searchController.value.isComposingRangeValid) return;
+      safeUnawaited(_applySearchQuery(targetController, value));
     });
+  }
+
+  void _onSearchSubmitted(String value) {
+    _searchDebounce?.cancel();
+    if (_searchController.value.isComposingRangeValid) return;
+    safeUnawaited(_applySearchQuery(widget.controller, value));
+  }
+
+  Future<void> _refreshLibraryAction() async {
+    final targetController = widget.controller;
+    _resetLoadMoreFailure();
+    await runGuardedUiAction(
+      context,
+      () async {
+        await _flushPendingSearch(targetController);
+        if (!mounted || !identical(widget.controller, targetController)) return;
+        await targetController.refreshLibrary();
+      },
+      errorPrefix: '再読み込みに失敗しました',
+    );
   }
 
   void _clearAllFilters() {
     _searchDebounce?.cancel();
     _searchController.clear();
+    _lastObservedSearchQuery = '';
+    _resetLoadMoreFailure();
     runGuardedUiAction(
       context,
       () => widget.controller.setLibraryFilters(
@@ -127,6 +248,33 @@ class _LibraryScreenState extends State<LibraryScreen> {
       ),
       errorPrefix: 'フィルタ解除に失敗しました',
     );
+  }
+
+  void _toggleSessionSelection(String sessionId) {
+    setState(() {
+      if (!_selectedSessionIds.remove(sessionId)) {
+        _selectedSessionIds.add(sessionId);
+      }
+    });
+  }
+
+  Future<void> _openCompareView(String sessionId) async {
+    if (_isOpeningCompare) return;
+    _isOpeningCompare = true;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => SynchronizedCompareView(
+            sessionId: sessionId,
+            controller: widget.controller,
+            pickDirectoryOverride: widget.pickDirectoryOverride,
+            safWriterOverride: widget.safWriterOverride,
+          ),
+        ),
+      );
+    } finally {
+      _isOpeningCompare = false;
+    }
   }
 
   Future<void> _confirmDelete(GenerationSession session) async {
@@ -177,26 +325,50 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _restoreSession(GenerationSession session) async {
+    if (_isRestoring) return;
     final targetController = widget.controller;
-    await runGuardedUiAction(
-      context,
-      () async {
-        final result = await targetController.restoreSessionToWorkspace(
-          session,
-        );
-        if (!mounted || !identical(widget.controller, targetController)) {
-          return;
+    final prevNotice = targetController.lastGlobalNotice;
+    setState(() {
+      _isRestoring = true;
+      _restoringSessionId = session.id;
+    });
+    try {
+      await runGuardedUiAction(
+        context,
+        () async {
+          final result = await targetController.restoreSessionToWorkspace(
+            session,
+          );
+          if (!mounted || !identical(widget.controller, targetController)) {
+            return;
+          }
+          final notice = targetController.lastGlobalNotice;
+          final changedNotice =
+              notice != null && notice.isNotEmpty && notice != prevNotice
+              ? notice
+              : null;
+          final msg = result?.message ?? changedNotice;
+          if (msg != null && msg.isNotEmpty) {
+            ScaffoldMessenger.maybeOf(
+              context,
+            )?.showSnackBar(SnackBar(content: Text(msg)));
+          }
+        },
+        errorPrefix: 'ワークスペースへの復元に失敗しました',
+      );
+    } finally {
+      if (mounted) {
+        if (identical(widget.controller, targetController)) {
+          setState(() {
+            _isRestoring = false;
+            _restoringSessionId = null;
+          });
         }
-        final msg =
-            result?.message ?? targetController.lastGlobalNotice;
-        if (msg != null && msg.isNotEmpty) {
-          ScaffoldMessenger.maybeOf(
-            context,
-          )?.showSnackBar(SnackBar(content: Text(msg)));
-        }
-      },
-      errorPrefix: 'ワークスペースへの復元に失敗しました',
-    );
+      } else {
+        _isRestoring = false;
+        _restoringSessionId = null;
+      }
+    }
   }
 
   void _openStorageDialog() {
@@ -336,6 +508,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
     try {
       final List<GenerationSession> allFiltered;
       try {
+        await _flushPendingSearch(targetController);
+        if (!mounted || !identical(widget.controller, targetController)) {
+          return;
+        }
         allFiltered =
             await targetController.listAllFilteredLibrarySessions();
       } catch (e) {
@@ -388,6 +564,113 @@ class _LibraryScreenState extends State<LibraryScreen> {
         final selectedInLoaded = sessions
             .where((s) => _selectedSessionIds.contains(s.id))
             .length;
+        final refreshError = ctrl.library.lastRefreshError;
+        final isRefreshing = ctrl.isRefreshingLibrary;
+
+        final searchField = ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _searchController,
+          builder: (context, value, _) => TextField(
+            controller: _searchController,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: 'プロンプトで履歴を検索...',
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              suffixIcon: value.text.isNotEmpty
+                  ? IconButton(
+                      tooltip: '検索をクリア',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchDebounce?.cancel();
+                        _searchController.clear();
+                        _lastObservedSearchQuery = '';
+                        _resetLoadMoreFailure();
+                        runGuardedUiAction(
+                          context,
+                          () => ctrl.setLibraryFilters(searchQuery: ''),
+                          errorPrefix: '検索解除に失敗しました',
+                        );
+                      },
+                    )
+                  : null,
+            ),
+            onChanged: _onSearchChanged,
+            onSubmitted: _onSearchSubmitted,
+          ),
+        );
+
+        final multiSelectButton = IconButton.filledTonal(
+          tooltip: _isSelectionMode ? '複数選択を終了' : '複数選択モード',
+          isSelected: _isSelectionMode,
+          icon: Icon(
+            _isSelectionMode ? Icons.checklist_rtl : Icons.checklist,
+          ),
+          onPressed: sessions.isEmpty && !_isSelectionMode
+              ? null
+              : () => setState(() {
+                  _isSelectionMode = !_isSelectionMode;
+                  if (!_isSelectionMode) {
+                    _selectedSessionIds.clear();
+                  }
+                }),
+        );
+
+        final bulkExportButton = PopupMenuButton<String>(
+          tooltip: '一括書き出し',
+          enabled: !_isBulkExporting && sessions.isNotEmpty,
+          icon: _isBulkExporting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.file_download_outlined),
+          onSelected: (value) {
+            if (value == 'filter_picked') {
+              safeUnawaited(_exportFilteredResults(pickedOnly: true));
+            } else if (value == 'filter_all') {
+              safeUnawaited(_exportFilteredResults(pickedOnly: false));
+            }
+          },
+          itemBuilder: (_) => const [
+            PopupMenuItem(
+              value: 'filter_picked',
+              child: Text('現在のフィルタ結果の採用画像を一括書き出し'),
+            ),
+            PopupMenuItem(
+              value: 'filter_all',
+              child: Text('現在のフィルタ結果の全画像を一括書き出し'),
+            ),
+          ],
+        );
+
+        final apiCostButton = IconButton(
+          key: const ValueKey('library_api_cost_button'),
+          tooltip: 'API コスト集計',
+          icon: const Icon(Icons.payments_outlined),
+          onPressed: _openApiCostDialog,
+        );
+
+        final storageButton = IconButton(
+          tooltip: 'ストレージ使用量と整理',
+          icon: const Icon(Icons.storage_outlined),
+          onPressed: _openStorageDialog,
+        );
+
+        final refreshButton = IconButton.filledTonal(
+          tooltip: '再読み込み',
+          icon: isRefreshing
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.refresh),
+          onPressed: isRefreshing ? null : _refreshLibraryAction,
+        );
 
         return Column(
           children: [
@@ -396,115 +679,48 @@ class _LibraryScreenState extends State<LibraryScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ValueListenableBuilder<TextEditingValue>(
-                          valueListenable: _searchController,
-                          builder: (context, value, _) => TextField(
-                            controller: _searchController,
-                            decoration: InputDecoration(
-                              prefixIcon: const Icon(Icons.search),
-                              hintText: 'プロンプトで履歴を検索...',
-                              isDense: true,
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              suffixIcon: value.text.isNotEmpty
-                                  ? IconButton(
-                                      icon: const Icon(Icons.clear),
-                                      onPressed: () {
-                                        _searchDebounce?.cancel();
-                                        _searchController.clear();
-                                        runGuardedUiAction(
-                                          context,
-                                          () => ctrl.setLibraryFilters(
-                                            searchQuery: '',
-                                          ),
-                                          errorPrefix: '検索解除に失敗しました',
-                                        );
-                                      },
-                                    )
-                                  : null,
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (constraints.maxWidth < 480) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(child: searchField),
+                                const SizedBox(width: 6),
+                                refreshButton,
+                              ],
                             ),
-                            onChanged: _onSearchChanged,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      IconButton.filledTonal(
-                        tooltip: _isSelectionMode ? '複数選択を終了' : '複数選択モード',
-                        isSelected: _isSelectionMode,
-                        icon: Icon(
-                          _isSelectionMode
-                              ? Icons.checklist_rtl
-                              : Icons.checklist,
-                        ),
-                        onPressed: sessions.isEmpty && !_isSelectionMode
-                            ? null
-                            : () => setState(() {
-                                _isSelectionMode = !_isSelectionMode;
-                                if (!_isSelectionMode) {
-                                  _selectedSessionIds.clear();
-                                }
-                              }),
-                      ),
-                      const SizedBox(width: 4),
-                      PopupMenuButton<String>(
-                        tooltip: '一括書き出し',
-                        enabled: !_isBulkExporting && sessions.isNotEmpty,
-                        icon: _isBulkExporting
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.file_download_outlined),
-                        onSelected: (value) {
-                          if (value == 'filter_picked') {
-                            safeUnawaited(
-                              _exportFilteredResults(pickedOnly: true),
-                            );
-                          } else if (value == 'filter_all') {
-                            safeUnawaited(
-                              _exportFilteredResults(pickedOnly: false),
-                            );
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'filter_picked',
-                            child: Text('現在のフィルタ結果の採用画像を一括書き出し'),
-                          ),
-                          PopupMenuItem(
-                            value: 'filter_all',
-                            child: Text('現在のフィルタ結果の全画像を一括書き出し'),
-                          ),
+                            const SizedBox(height: 6),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  multiSelectButton,
+                                  const SizedBox(width: 4),
+                                  bulkExportButton,
+                                  apiCostButton,
+                                  storageButton,
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: searchField),
+                          const SizedBox(width: 6),
+                          multiSelectButton,
+                          const SizedBox(width: 4),
+                          bulkExportButton,
+                          apiCostButton,
+                          storageButton,
+                          refreshButton,
                         ],
-                      ),
-                      IconButton(
-                        key: const ValueKey('library_api_cost_button'),
-                        tooltip: 'API コスト集計',
-                        icon: const Icon(Icons.payments_outlined),
-                        onPressed: _openApiCostDialog,
-                      ),
-                      IconButton(
-                        tooltip: 'ストレージ使用量と整理',
-                        icon: const Icon(Icons.storage_outlined),
-                        onPressed: _openStorageDialog,
-                      ),
-                      IconButton.filledTonal(
-                        tooltip: '再読み込み',
-                        icon: const Icon(Icons.refresh),
-                        onPressed: () => runGuardedUiAction(
-                          context,
-                          ctrl.refreshLibrary,
-                          errorPrefix: '再読み込みに失敗しました',
-                        ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
                   if (_isSelectionMode) ...[
                     const SizedBox(height: 8),
@@ -537,7 +753,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       _selectedSessionIds.add(s.id);
                                     }
                                   }),
-                            child: const Text('すべて選択'),
+                            child: const Text('表示中をすべて選択'),
                           ),
                           TextButton(
                             onPressed:
@@ -585,6 +801,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           selected: ctrl.libraryModeFilter == null,
                           onSelected: (_) {
                             if (ctrl.libraryModeFilter == null) return;
+                            _resetLoadMoreFailure();
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
@@ -604,6 +821,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                 WorkspaceMode.webview) {
                               return;
                             }
+                            _resetLoadMoreFailure();
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
@@ -621,6 +839,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             if (ctrl.libraryModeFilter == WorkspaceMode.api) {
                               return;
                             }
+                            _resetLoadMoreFailure();
                             runGuardedUiAction(
                               context,
                               () => ctrl.setLibraryFilters(
@@ -635,28 +854,35 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           label: const Text('採用あり'),
                           selected:
                               ctrl.libraryStatusFilter == ReviewStatus.picked,
-                          onSelected: (selected) => runGuardedUiAction(
-                            context,
-                            () => ctrl.setLibraryFilters(
-                              statusFilter: selected
-                                  ? ReviewStatus.picked
-                                  : null,
-                              clearStatusFilter: !selected,
-                            ),
-                            errorPrefix: 'フィルタ更新に失敗しました',
-                          ),
+                          onSelected: (selected) {
+                            _resetLoadMoreFailure();
+                            runGuardedUiAction(
+                              context,
+                              () => ctrl.setLibraryFilters(
+                                statusFilter: selected
+                                    ? ReviewStatus.picked
+                                    : null,
+                                clearStatusFilter: !selected,
+                              ),
+                              errorPrefix: 'フィルタ更新に失敗しました',
+                            );
+                          },
                         ),
                         const SizedBox(width: 6),
                         FilterChip(
                           label: const Text('お気に入り'),
                           avatar: const Icon(Icons.star, size: 16),
                           selected: ctrl.libraryFavoritesOnly,
-                          onSelected: (selected) => runGuardedUiAction(
-                            context,
-                            () =>
-                                ctrl.setLibraryFilters(favoritesOnly: selected),
-                            errorPrefix: 'フィルタ更新に失敗しました',
-                          ),
+                          onSelected: (selected) {
+                            _resetLoadMoreFailure();
+                            runGuardedUiAction(
+                              context,
+                              () => ctrl.setLibraryFilters(
+                                favoritesOnly: selected,
+                              ),
+                              errorPrefix: 'フィルタ更新に失敗しました',
+                            );
+                          },
                         ),
                       ],
                     ),
@@ -664,8 +890,65 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 ],
               ),
             ),
+            if (isRefreshing && sessions.isNotEmpty)
+              const LinearProgressIndicator(minHeight: 2),
+            if (refreshError != null)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.error_outline,
+                      size: 18,
+                      color: theme.colorScheme.onErrorContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'ライブラリの更新に失敗しました: $refreshError',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: isRefreshing ? null : _refreshLibraryAction,
+                      child: Text(
+                        '再試行',
+                        style: TextStyle(
+                          color: theme.colorScheme.onErrorContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Expanded(
-              child: sessions.isEmpty
+              child: isRefreshing && sessions.isEmpty
+                  ? const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(),
+                          SizedBox(height: 12),
+                          Text('ライブラリを読み込み中...'),
+                        ],
+                      ),
+                    )
+                  : sessions.isEmpty
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
@@ -723,12 +1006,36 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             child: Center(
                               child: ctrl.isLoadingMoreLibrarySessions
                                   ? const CircularProgressIndicator()
+                                  : _loadMoreFailed
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          '追加読み込みに失敗しました${_loadMoreError != null ? ': $_loadMoreError' : ''}',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.center,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: theme.colorScheme.error,
+                                              ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        OutlinedButton.icon(
+                                          onPressed: () {
+                                            _resetLoadMoreFailure();
+                                            safeUnawaited(_loadMoreSafely());
+                                          },
+                                          icon: const Icon(Icons.refresh),
+                                          label: const Text('再試行'),
+                                        ),
+                                      ],
+                                    )
                                   : OutlinedButton.icon(
-                                      onPressed: () => runGuardedUiAction(
-                                        context,
-                                        ctrl.loadMoreLibrarySessions,
-                                        errorPrefix: '追加読み込みに失敗しました',
-                                      ),
+                                      onPressed: () {
+                                        _resetLoadMoreFailure();
+                                        safeUnawaited(_loadMoreSafely());
+                                      },
                                       icon: const Icon(Icons.expand_more),
                                       label: const Text('さらに読み込む'),
                                     ),
@@ -739,42 +1046,29 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         final isSelected = _selectedSessionIds.contains(
                           session.id,
                         );
+                        final isDeleting = _deletingSessionIds.contains(
+                          session.id,
+                        );
+                        final isRestoringThis =
+                            _isRestoring && _restoringSessionId == session.id;
                         return _SessionCard(
+                          key: ValueKey(session.id),
                           session: session,
                           dateFormat: _dateFormat,
                           selectionMode: _isSelectionMode,
                           isSelected: isSelected,
-                          onToggleSelected: () => setState(() {
-                            if (isSelected) {
-                              _selectedSessionIds.remove(session.id);
-                            } else {
-                              _selectedSessionIds.add(session.id);
-                            }
-                          }),
+                          onToggleSelected: () =>
+                              _toggleSessionSelection(session.id),
                           onInspect: () {
                             if (_isSelectionMode) {
-                              setState(() {
-                                if (isSelected) {
-                                  _selectedSessionIds.remove(session.id);
-                                } else {
-                                  _selectedSessionIds.add(session.id);
-                                }
-                              });
+                              _toggleSessionSelection(session.id);
                               return;
                             }
-                            Navigator.of(context).push<void>(
-                              MaterialPageRoute<void>(
-                                builder: (_) => SynchronizedCompareView(
-                                  sessionId: session.id,
-                                  controller: ctrl,
-                                  pickDirectoryOverride:
-                                      widget.pickDirectoryOverride,
-                                  safWriterOverride: widget.safWriterOverride,
-                                ),
-                              ),
-                            );
+                            safeUnawaited(_openCompareView(session.id));
                           },
                           onRestore: () => _restoreSession(session),
+                          restoreEnabled: !_isRestoring,
+                          isRestoring: isRestoringThis,
                           onDownloadSingle: () =>
                               _downloadSingleFromSession(session),
                           onExportPicked: () => _exportSingleSession(
@@ -787,6 +1081,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           ),
                           downloadEnabled:
                               !_isBulkExporting && session.images.isNotEmpty,
+                          isDeleting: isDeleting,
                           onDelete: () => _confirmDelete(session),
                         );
                       },
@@ -801,6 +1096,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
 class _SessionCard extends StatelessWidget {
   const _SessionCard({
+    super.key,
     required this.session,
     required this.dateFormat,
     required this.selectionMode,
@@ -808,10 +1104,13 @@ class _SessionCard extends StatelessWidget {
     required this.onToggleSelected,
     required this.onInspect,
     required this.onRestore,
+    required this.restoreEnabled,
+    required this.isRestoring,
     required this.onDownloadSingle,
     required this.onExportPicked,
     required this.onExportAll,
     required this.downloadEnabled,
+    required this.isDeleting,
     required this.onDelete,
   });
 
@@ -822,16 +1121,23 @@ class _SessionCard extends StatelessWidget {
   final VoidCallback onToggleSelected;
   final VoidCallback onInspect;
   final VoidCallback onRestore;
+  final bool restoreEnabled;
+  final bool isRestoring;
   final VoidCallback onDownloadSingle;
   final VoidCallback onExportPicked;
   final VoidCallback onExportAll;
   final bool downloadEnabled;
+  final bool isDeleting;
   final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final previews = session.images.take(4).toList();
+    final extraImageCount = session.images.length - previews.length;
+    final pickedColor = theme.brightness == Brightness.dark
+        ? Colors.lightGreenAccent.shade400
+        : Colors.green.shade800;
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -854,10 +1160,14 @@ class _SessionCard extends StatelessWidget {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   if (selectionMode)
-                    Checkbox(
-                      value: isSelected,
-                      visualDensity: VisualDensity.compact,
-                      onChanged: (_) => onToggleSelected(),
+                    Semantics(
+                      label: 'セッションを選択',
+                      checked: isSelected,
+                      child: Checkbox(
+                        value: isSelected,
+                        visualDensity: VisualDensity.compact,
+                        onChanged: (_) => onToggleSelected(),
+                      ),
                     ),
                   Chip(
                     label: Text(session.sourceMode.label),
@@ -874,10 +1184,10 @@ class _SessionCard extends StatelessWidget {
                   ),
                   if (session.pickedCount > 0)
                     Chip(
-                      avatar: const Icon(
+                      avatar: Icon(
                         Icons.check_circle,
                         size: 16,
-                        color: Colors.green,
+                        color: pickedColor,
                       ),
                       label: Text('採用 ${session.pickedCount}'),
                       visualDensity: VisualDensity.compact,
@@ -891,8 +1201,14 @@ class _SessionCard extends StatelessWidget {
                     ),
                   ),
                   OutlinedButton.icon(
-                    onPressed: onRestore,
-                    icon: const Icon(Icons.settings_backup_restore, size: 16),
+                    onPressed: restoreEnabled ? onRestore : null,
+                    icon: isRestoring
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.settings_backup_restore, size: 16),
                     label: const Text('復元'),
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -950,8 +1266,14 @@ class _SessionCard extends StatelessWidget {
                   ),
                   IconButton(
                     tooltip: '削除',
-                    icon: const Icon(Icons.delete_outline, size: 20),
-                    onPressed: onDelete,
+                    icon: isDeleting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.delete_outline, size: 20),
+                    onPressed: isDeleting ? null : onDelete,
                   ),
                 ],
               ),
@@ -971,6 +1293,8 @@ class _SessionCard extends StatelessWidget {
                   child: Row(
                     children: List.generate(previews.length, (i) {
                       final img = previews[i];
+                      final showMoreOverlay =
+                          i == previews.length - 1 && extraImageCount > 0;
                       return Expanded(
                         child: Padding(
                           padding: EdgeInsets.only(
@@ -1017,13 +1341,37 @@ class _SessionCard extends StatelessWidget {
                                 ),
                               ),
                               if (img.status == ReviewStatus.picked)
-                                const Positioned(
+                                Positioned(
                                   top: 4,
                                   right: 4,
-                                  child: Icon(
-                                    Icons.check_circle,
-                                    color: Colors.lightGreenAccent,
-                                    size: 20,
+                                  child: Container(
+                                    padding: const EdgeInsets.all(2),
+                                    decoration: const BoxDecoration(
+                                      color: Colors.black54,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.check_circle,
+                                      color: Colors.lightGreenAccent,
+                                      size: 18,
+                                    ),
+                                  ),
+                                ),
+                              if (showMoreOverlay)
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: ColoredBox(
+                                    color: Colors.black54,
+                                    child: Center(
+                                      child: Text(
+                                        '+$extraImageCount',
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                             ],

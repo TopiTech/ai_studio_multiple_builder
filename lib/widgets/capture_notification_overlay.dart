@@ -62,6 +62,7 @@ class _CaptureNotificationOverlayState
   @override
   void didUpdateWidget(covariant CaptureNotificationOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_onControllerChanged);
       _dismissTimer?.cancel();
@@ -71,6 +72,10 @@ class _CaptureNotificationOverlayState
       _isExporting = false;
       _lastHandledSeq = widget.controller.latestCapturedImage?.seq ?? 0;
       widget.controller.addListener(_onControllerChanged);
+    } else if (oldWidget.autoDismissDuration != widget.autoDismissDuration &&
+        _visible &&
+        !_isExporting) {
+      _scheduleDismissTimer();
     }
   }
 
@@ -227,10 +232,16 @@ class _CaptureNotificationOverlayState
 
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final horizontalPadding = MediaQuery.paddingOf(context);
     final latest = _activeEvents.last;
     final count = _activeEvents.length;
 
-    return TweenAnimationBuilder<double>(
+    return Padding(
+      padding: EdgeInsets.only(
+        left: horizontalPadding.left,
+        right: horizontalPadding.right,
+      ),
+      child: TweenAnimationBuilder<double>(
       key: ValueKey('capture_popup_anim_$_appearKey'),
       tween: Tween(begin: 0.0, end: 1.0),
       duration: const Duration(milliseconds: 220),
@@ -431,6 +442,7 @@ class _CaptureNotificationOverlayState
             ),
           ),
         ),
+      ),
       ),
     );
   }

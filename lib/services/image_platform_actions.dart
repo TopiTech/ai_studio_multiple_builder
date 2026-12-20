@@ -6,6 +6,8 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../models/generation_models.dart';
+
 enum ImagePlatformActionKind {
   copyToClipboard,
   shareSheet,
@@ -76,15 +78,32 @@ class ImagePlatformActions {
   bool get usesShareSheet =>
       primaryActionKind == ImagePlatformActionKind.shareSheet;
 
-  Future<void> copyImageFileToClipboard(String filePath) async {
+  static const int maxImageFileBytes = 50 * 1024 * 1024;
+
+  Future<Uint8List> _readValidatedImageBytes(String filePath) async {
     final file = File(filePath);
     if (!await file.exists()) {
       throw FileSystemException('画像ファイルが見つかりません', filePath);
+    }
+    final fileSize = await file.length();
+    if (fileSize <= 0) {
+      throw StateError('画像ファイルが空です');
+    }
+    if (fileSize > maxImageFileBytes) {
+      throw StateError('画像サイズが上限 (50MB) を超えています');
     }
     final bytes = await file.readAsBytes();
     if (bytes.isEmpty) {
       throw StateError('画像ファイルが空です');
     }
+    if (bytes.length > maxImageFileBytes) {
+      throw StateError('画像サイズが上限 (50MB) を超えています');
+    }
+    return bytes;
+  }
+
+  Future<void> copyImageFileToClipboard(String filePath) async {
+    final bytes = await _readValidatedImageBytes(filePath);
     final writer = _clipboardImageWriter;
     if (writer != null) {
       await writer(bytes);
@@ -156,12 +175,12 @@ class ImagePlatformActions {
   }
 
   static final RegExp _invalidFileNameChars = RegExp(
-    r'[\x00-\x1F\x7F<>:"/\\|?*]',
+    r'[\x00-\x1F\x7F-\x9F\u202A-\u202E\u2066-\u2069<>:"/\\|?*]',
   );
   static final RegExp _trailingDotsOrSpaces = RegExp(r'[. ]+$');
   static final RegExp _safeExtensionPattern = RegExp(r'^\.[A-Za-z0-9]{1,8}$');
   static final RegExp _windowsReservedDeviceName = RegExp(
-    r'^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$',
+    r'^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9\u00B9\u00B2\u00B3]|LPT[0-9\u00B9\u00B2\u00B3])$',
   );
 
   static String sanitizeFileName(
@@ -185,6 +204,12 @@ class ImagePlatformActions {
     final stem = sanitized.split('.').first.trim().toUpperCase();
     if (_windowsReservedDeviceName.hasMatch(stem)) {
       sanitized = '_$sanitized';
+      if (sanitized.length > 200) {
+        sanitized = _truncateFileName(sanitized, 200);
+      }
+      if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+        return fallback;
+      }
     }
     return sanitized;
   }
@@ -233,22 +258,16 @@ class ImagePlatformActions {
     required String mimeType,
     String? dialogTitle,
   }) async {
-    final file = File(filePath);
-    if (!await file.exists()) {
-      throw FileSystemException('画像ファイルが見つかりません', filePath);
-    }
-    final bytes = await file.readAsBytes();
-    if (bytes.isEmpty) {
-      throw StateError('画像ファイルが空です');
-    }
+    final bytes = await _readValidatedImageBytes(filePath);
     final safeFileName = sanitizeFileName(fileName);
+    final safeMimeType = ImageMediaUtils.sanitizeMimeType(mimeType);
     final initialDirectory = await _resolveDefaultDownloadsDirectory();
     final launcher = _saveFileLauncher;
     if (launcher != null) {
       return launcher(
         fileName: safeFileName,
         bytes: bytes,
-        mimeType: mimeType,
+        mimeType: safeMimeType,
         dialogTitle: dialogTitle,
         initialDirectory: initialDirectory,
       );
@@ -256,7 +275,7 @@ class ImagePlatformActions {
     return FilePicker.saveFile(
       fileName: safeFileName,
       bytes: bytes,
-      mimeType: mimeType,
+      mimeType: safeMimeType,
       dialogTitle: dialogTitle ?? '画像を保存',
       initialDirectory: initialDirectory,
       windowsOptions: const WindowsOptions(lockParentWindow: true),

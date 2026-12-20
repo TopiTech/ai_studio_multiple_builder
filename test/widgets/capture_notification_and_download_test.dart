@@ -31,7 +31,9 @@ void main() {
     late Uint8List paddedPng;
 
     setUp(() async {
+      final previousPlatform = InAppWebViewPlatform.instance;
       InAppWebViewPlatform.instance = FakeInAppWebViewPlatform();
+      addTearDown(() => restoreInAppWebViewPlatform(previousPlatform));
       SharedPreferences.setMockInitialValues({});
       LibraryRepository.ensureInitialized();
       tempDir = await Directory.systemTemp.createTemp('capture_notif_test_');

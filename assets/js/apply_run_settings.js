@@ -1,6 +1,20 @@
 async function aiStudioApplyRunSettings(payload) {
-  const sel = payload.selectors || {};
+  const safePayload = payload && typeof payload === 'object' ? payload : {};
+  const sel = (safePayload.selectors && typeof safePayload.selectors === 'object')
+    ? safePayload.selectors
+    : {};
+  const readyTimeoutMs = Math.min(Math.max(Number(safePayload.readyTimeoutMs) || 4000, 500), 10000);
+  const totalBudgetMs = Number(safePayload.totalTimeoutMs) > 0
+    ? Number(safePayload.totalTimeoutMs)
+    : (readyTimeoutMs + 8500);
+  const callDeadline = Date.now() + totalBudgetMs;
+  const isExpired = () => Date.now() >= callDeadline;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const boundedSleep = (ms) => {
+    const remaining = callDeadline - Date.now();
+    if (remaining <= 0) return Promise.resolve();
+    return sleep(Math.min(ms, remaining));
+  };
 
   function norm(text) {
     return String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -59,22 +73,61 @@ async function aiStudioApplyRunSettings(payload) {
     }
   }
 
+  function isPanelCandidate(el) {
+    if (!el || !isVisible(el)) return false;
+    const tag = (el.tagName || '').toUpperCase();
+    const role = norm(el.getAttribute && el.getAttribute('role'));
+    if (tag === 'BUTTON' || tag === 'A' || role === 'button') return false;
+    if (el.closest && el.closest('button, [role="button"], a')) return false;
+    const toggleSelectors = Array.isArray(sel.runSettingsToggleSelectors)
+      ? sel.runSettingsToggleSelectors
+      : [];
+    for (const ts of toggleSelectors) {
+      try {
+        if (el.matches && el.matches(ts)) return false;
+      } catch (_) {}
+    }
+    if (countSettingsControls(el) > 0) return true;
+    return tag === 'MS-RUN-SETTINGS' || role === 'dialog' || role === 'complementary';
+  }
+
+  function findFirstVisiblePanel(list) {
+    if (!Array.isArray(list)) return null;
+    for (const s of list) {
+      try {
+        const matches = document.querySelectorAll(s);
+        for (const el of matches) {
+          if (isPanelCandidate(el)) return el;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   async function ensurePanelOpen() {
-    let panel = findFirstVisible(sel.runSettingsPanelSelectors || ['ms-run-settings']);
-    if (panel && isVisible(panel)) {
+    const panelSelectors = sel.runSettingsPanelSelectors || ['ms-run-settings'];
+    let panel = findFirstVisiblePanel(panelSelectors);
+    if (panel) {
       if (countSettingsControls(panel) > 0) {
         return { panel, openedByScript: false };
       }
       // パネル自体は表示されているが Angular がまだ中身を描画中の場合、トグルせず描画完了を待つ
-      const renderWaitDeadline = Date.now() + Math.min(payload.readyTimeoutMs || 4000, 2000);
-      while (Date.now() < renderWaitDeadline) {
-        await sleep(120);
-        panel = findFirstVisible(sel.runSettingsPanelSelectors || ['ms-run-settings']);
-        if (panel && isVisible(panel) && countSettingsControls(panel) > 0) {
+      const renderWaitDeadline = Math.min(
+        callDeadline,
+        Date.now() + Math.min(readyTimeoutMs, 2000),
+      );
+      while (Date.now() < renderWaitDeadline && !isExpired()) {
+        await boundedSleep(120);
+        panel = findFirstVisiblePanel(panelSelectors);
+        if (panel && countSettingsControls(panel) > 0) {
           return { panel, openedByScript: false };
         }
       }
-      return { panel: isVisible(panel) ? panel : null, openedByScript: false };
+      return { panel: panel && isVisible(panel) ? panel : null, openedByScript: false };
+    }
+
+    if (isExpired()) {
+      return { panel: null, openedByScript: false };
     }
 
     const toggleBtn = findFirstVisible(sel.runSettingsToggleSelectors || []);
@@ -93,20 +146,20 @@ async function aiStudioApplyRunSettings(payload) {
       }
     }
 
-    const deadline = Date.now() + (payload.readyTimeoutMs || 4000);
-    while (Date.now() < deadline) {
-      await sleep(120);
-      panel = findFirstVisible(sel.runSettingsPanelSelectors || ['ms-run-settings']);
-      if (panel && isVisible(panel) && countSettingsControls(panel) > 0) {
+    const deadline = Math.min(callDeadline, Date.now() + readyTimeoutMs);
+    while (Date.now() < deadline && !isExpired()) {
+      await boundedSleep(120);
+      panel = findFirstVisiblePanel(panelSelectors);
+      if (panel && countSettingsControls(panel) > 0) {
         return { panel, openedByScript: !alreadyExpanded };
       }
     }
-    return { panel: isVisible(panel) ? panel : null, openedByScript: !alreadyExpanded };
+    return { panel: panel && isVisible(panel) ? panel : null, openedByScript: !alreadyExpanded };
   }
 
   async function restorePanelClosed(openedByScript) {
     if (!openedByScript) return;
-    const visiblePanel = findFirstVisible(
+    const visiblePanel = findFirstVisiblePanel(
       sel.runSettingsPanelSelectors || ['ms-run-settings'],
     );
     if (!visiblePanel) return;
@@ -128,7 +181,7 @@ async function aiStudioApplyRunSettings(payload) {
       return [v];
     }
     if (kind === 'thinking') {
-      if (v === 'minimal') return ['minimal', '最小', 'min', 'lowest', 'low', '低'];
+      if (v === 'minimal') return ['minimal', '最小', 'min', 'lowest'];
       if (v === 'medium') return ['medium', '標準', '中', 'balanced', 'moderate'];
       if (v === 'high') return ['high', '高', '最高精度', '最高'];
       return [v];
@@ -152,9 +205,32 @@ async function aiStudioApplyRunSettings(payload) {
       const isAsciiWord = /^[a-z0-9:._-]+$/i.test(a);
       const isNumericAlias = /^\d+$/.test(a);
       const escaped = a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const boundaryRe = isNumericAlias
-        ? new RegExp('(?:^|[^a-z0-9:]|\\b\\d+[x×])' + escaped + '(?:$|[x×](?=\\d)|[^a-z0-9:])', 'i')
-        : isAsciiWord
+      if (isNumericAlias) {
+        const targetNum = parseInt(a, 10);
+        const dimMatches = [];
+        const dimRe = /(\d{2,5})\s*[x×]\s*(\d{2,5})/gi;
+        let dimMatch;
+        while ((dimMatch = dimRe.exec(t)) !== null) {
+          const w = parseInt(dimMatch[1], 10);
+          const h = parseInt(dimMatch[2], 10);
+          if (Number.isFinite(w) && Number.isFinite(h)) {
+            dimMatches.push(Math.max(w, h));
+          }
+        }
+        if (dimMatches.length > 0) {
+          if (dimMatches.some((maxDim) => maxDim === targetNum)) {
+            return 500 + priority;
+          }
+          const withoutDims = t.replace(/\d{2,5}\s*[x×]\s*\d{2,5}/gi, ' ');
+          const standaloneRe = new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:$|[^a-z0-9:])', 'i');
+          if (standaloneRe.test(withoutDims)) return 500 + priority;
+          continue;
+        }
+        const numericRe = new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:$|[^a-z0-9:])', 'i');
+        if (numericRe.test(t)) return 500 + priority;
+        continue;
+      }
+      const boundaryRe = isAsciiWord
         ? new RegExp('(?:^|[^a-z0-9:])' + escaped + '(?:$|[^a-z0-9:])', 'i')
         : new RegExp('(?:^|[\\s()\\[\\]/:：,、。・_-])' + escaped + '(?:$|[\\s()\\[\\]/:：,、。・_-])', 'i');
       if (boundaryRe.test(t)) return 500 + priority;
@@ -176,20 +252,38 @@ async function aiStudioApplyRunSettings(payload) {
     );
   }
 
+  function unwrapSettingControl(el) {
+    if (!el) return null;
+    if (isSettingControlElement(el)) return el;
+    const inner = extractControlsFromContainer(el);
+    if (inner.length > 0) return inner[0];
+    if (el.closest) {
+      const outer = el.closest(
+        'mat-select, [role="combobox"], mat-button-toggle-group, [role="radiogroup"], select'
+      );
+      if (outer && isVisible(outer)) return outer;
+    }
+    return null;
+  }
+
   function findControlBySelectors(panel, selectors) {
     if (!Array.isArray(selectors) || selectors.length === 0) return null;
+    let lastResort = null;
     for (const s of selectors) {
       try {
         const scopes = panel ? [panel, document] : [document];
         for (const scope of scopes) {
           const matches = scope.querySelectorAll(s);
           for (const el of matches) {
-            if (isVisible(el)) return el;
+            if (!isVisible(el)) continue;
+            const unwrapped = unwrapSettingControl(el);
+            if (unwrapped) return unwrapped;
+            if (!lastResort) lastResort = el;
           }
         }
       } catch (_) {}
     }
-    return null;
+    return lastResort;
   }
 
   function extractControlsFromContainer(container) {
@@ -339,22 +433,65 @@ async function aiStudioApplyRunSettings(payload) {
     return false;
   }
 
+  function isToggleItemChecked(item, host, btn) {
+    return Boolean(
+      (item && (
+        item.classList.contains('mat-button-toggle-checked') ||
+        item.getAttribute('aria-checked') === 'true' ||
+        item.getAttribute('aria-pressed') === 'true'
+      )) ||
+      (host && (
+        host.classList.contains('mat-button-toggle-checked') ||
+        host.getAttribute('aria-checked') === 'true' ||
+        host.getAttribute('aria-pressed') === 'true'
+      )) ||
+      (btn && (
+        btn.getAttribute('aria-checked') === 'true' ||
+        btn.getAttribute('aria-pressed') === 'true'
+      ))
+    );
+  }
+
+  function findBestToggleItem(ctrl, aliases) {
+    const rawItems = Array.from(
+      ctrl.querySelectorAll('mat-button-toggle, [role="radio"], button')
+    ).filter((el) => isVisible(el));
+    const items = rawItems.filter(
+      (el) => !(el.tagName.toUpperCase() === 'BUTTON' && el.closest('mat-button-toggle'))
+    );
+    let bestItem = null;
+    let bestScore = 0;
+    for (const item of items) {
+      const label = getCleanText(item) + ' ' + (item.getAttribute('aria-label') || '');
+      const score = matchScore(label, aliases);
+      if (score > bestScore) {
+        bestScore = score;
+        bestItem = item;
+      }
+    }
+    return bestItem;
+  }
+
   async function applyToControl(ctrl, aliases) {
     if (!ctrl) return { status: 'not_found' };
+    if (isExpired()) return { status: 'timeout' };
 
-    const tag = (ctrl.tagName || '').toUpperCase();
-    const role = norm(ctrl.getAttribute('role'));
+    const resolvedCtrl = unwrapSettingControl(ctrl) || ctrl;
+    const tag = (resolvedCtrl.tagName || '').toUpperCase();
+    const role = norm(resolvedCtrl.getAttribute('role'));
 
     // 1. ネイティブ <select>
     if (tag === 'SELECT') {
-      if (isControlDisabled(ctrl)) return { status: 'disabled' };
-      const curOpt = ctrl.options && ctrl.selectedIndex >= 0 ? ctrl.options[ctrl.selectedIndex] : null;
+      if (isControlDisabled(resolvedCtrl)) return { status: 'disabled' };
+      const curOpt = resolvedCtrl.options && resolvedCtrl.selectedIndex >= 0
+        ? resolvedCtrl.options[resolvedCtrl.selectedIndex]
+        : null;
       if (curOpt && matchScore(curOpt.textContent + ' ' + curOpt.value, aliases) >= 500) {
         return { status: 'already_set', current: (curOpt.textContent || '').trim() };
       }
       let bestOpt = null;
       let bestScore = 0;
-      for (const opt of Array.from(ctrl.options || [])) {
+      for (const opt of Array.from(resolvedCtrl.options || [])) {
         const score = matchScore(opt.textContent + ' ' + opt.value, aliases);
         if (score > bestScore) {
           bestScore = score;
@@ -363,78 +500,86 @@ async function aiStudioApplyRunSettings(payload) {
       }
       if (!bestOpt) return { status: 'option_not_found' };
       if (bestOpt.disabled) return { status: 'disabled' };
-      ctrl.value = bestOpt.value;
-      ctrl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      ctrl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-      return { status: 'applied', selected: (bestOpt.textContent || '').trim() };
+      resolvedCtrl.value = bestOpt.value;
+      resolvedCtrl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      resolvedCtrl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      const selectedLabel = (bestOpt.textContent || '').trim();
+      if (resolvedCtrl.value !== bestOpt.value) {
+        return {
+          status: 'apply_unverified',
+          selected: selectedLabel,
+          actual: resolvedCtrl.value,
+        };
+      }
+      return { status: 'applied', selected: selectedLabel };
     }
 
     // 2. トグルグループ / ラジオグループ
     if (tag === 'MAT-BUTTON-TOGGLE-GROUP' || role === 'radiogroup') {
-      if (isControlDisabled(ctrl)) return { status: 'disabled' };
-      const rawItems = Array.from(
-        ctrl.querySelectorAll('mat-button-toggle, [role="radio"], button')
-      ).filter((el) => isVisible(el));
-      const items = rawItems.filter(
-        (el) => !(el.tagName.toUpperCase() === 'BUTTON' && el.closest('mat-button-toggle'))
-      );
-      let bestItem = null;
-      let bestScore = 0;
-      for (const item of items) {
-        const label = getCleanText(item) + ' ' + (item.getAttribute('aria-label') || '');
-        const score = matchScore(label, aliases);
-        if (score > bestScore) {
-          bestScore = score;
-          bestItem = item;
-        }
-      }
+      if (isControlDisabled(resolvedCtrl)) return { status: 'disabled' };
+      const bestItem = findBestToggleItem(resolvedCtrl, aliases);
       if (!bestItem) return { status: 'option_not_found' };
       const toggleHost = bestItem.closest ? bestItem.closest('mat-button-toggle') : null;
       const innerBtn = bestItem.querySelector('button');
       if (isControlDisabled(bestItem) || (innerBtn && isControlDisabled(innerBtn))) {
         return { status: 'disabled' };
       }
-      const isChecked =
-        bestItem.classList.contains('mat-button-toggle-checked') ||
-        (toggleHost && toggleHost.classList.contains('mat-button-toggle-checked')) ||
-        bestItem.getAttribute('aria-checked') === 'true' ||
-        bestItem.getAttribute('aria-pressed') === 'true' ||
-        (innerBtn && innerBtn.getAttribute('aria-pressed') === 'true');
-      if (isChecked) {
-        return { status: 'already_set', current: getCleanText(bestItem) };
+      const selectedLabel = getCleanText(bestItem);
+      if (isToggleItemChecked(bestItem, toggleHost, innerBtn)) {
+        return { status: 'already_set', current: selectedLabel };
       }
       const clickTarget = innerBtn || bestItem;
       clickTarget.click();
-      await sleep(120);
-      return { status: 'applied', selected: getCleanText(bestItem) };
+      const verifyDeadline = Math.min(callDeadline, Date.now() + 400);
+      while (Date.now() < verifyDeadline) {
+        await boundedSleep(60);
+        const liveItem = bestItem.isConnected ? bestItem : findBestToggleItem(resolvedCtrl, aliases);
+        if (!liveItem) continue;
+        const liveHost = liveItem.closest ? liveItem.closest('mat-button-toggle') : null;
+        const liveBtn = liveItem.querySelector('button');
+        if (isToggleItemChecked(liveItem, liveHost, liveBtn)) {
+          return { status: 'applied', selected: getCleanText(liveItem) || selectedLabel };
+        }
+        if (isExpired()) break;
+      }
+      const finalItem = bestItem.isConnected ? bestItem : findBestToggleItem(resolvedCtrl, aliases);
+      if (finalItem) {
+        const finalHost = finalItem.closest ? finalItem.closest('mat-button-toggle') : null;
+        const finalBtn = finalItem.querySelector('button');
+        if (isToggleItemChecked(finalItem, finalHost, finalBtn)) {
+          return { status: 'applied', selected: getCleanText(finalItem) || selectedLabel };
+        }
+      }
+      return { status: 'apply_unverified', selected: selectedLabel };
     }
 
     // 3. mat-select / [role="combobox"]
-    if (tag === 'MAT-SELECT' || role === 'combobox' || isSettingControlElement(ctrl)) {
-      if (isControlDisabled(ctrl)) return { status: 'disabled' };
-      const curText = readComboValueText(ctrl);
+    if (tag === 'MAT-SELECT' || role === 'combobox' || isSettingControlElement(resolvedCtrl)) {
+      if (isControlDisabled(resolvedCtrl)) return { status: 'disabled' };
+      const curText = readComboValueText(resolvedCtrl);
       if (matchScore(curText, aliases) >= 500) {
         return { status: 'already_set', current: curText };
       }
 
       try {
-        ctrl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        resolvedCtrl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       } catch (_) {}
       if (collectOverlayOptions().length > 0 || hasVisibleBackdrop()) {
         await dismissOverlay();
       }
-      ctrl.click();
+      if (isExpired()) return { status: 'timeout' };
+      resolvedCtrl.click();
 
       let options = [];
-      const waitStart = Date.now();
-      while (Date.now() - waitStart < 1500) {
-        await sleep(80);
+      const openDeadline = Math.min(callDeadline, Date.now() + 1500);
+      while (Date.now() < openDeadline && !isExpired()) {
+        await boundedSleep(80);
         options = collectOverlayOptions();
         if (options.length > 0) break;
       }
       if (options.length === 0) {
         await dismissOverlay();
-        return { status: 'overlay_not_opened' };
+        return { status: isExpired() ? 'timeout' : 'overlay_not_opened' };
       }
 
       let bestOpt = null;
@@ -461,13 +606,31 @@ async function aiStudioApplyRunSettings(payload) {
 
       const selectedText = getCleanText(bestOpt);
       bestOpt.click();
-      const closeStart = Date.now();
-      while (Date.now() - closeStart < 700) {
-        await sleep(60);
+      const closeDeadline = Math.min(callDeadline, Date.now() + 700);
+      while (Date.now() < closeDeadline && !isExpired()) {
+        await boundedSleep(60);
         if (collectOverlayOptions().length === 0 && !hasVisibleBackdrop()) break;
       }
       if (collectOverlayOptions().length > 0 || hasVisibleBackdrop()) {
         await dismissOverlay();
+      }
+      if (resolvedCtrl.isConnected) {
+        let afterText = readComboValueText(resolvedCtrl);
+        if (matchScore(afterText, aliases) < 500) {
+          const verifyDeadline = Math.min(callDeadline, Date.now() + 300);
+          while (Date.now() < verifyDeadline && !isExpired()) {
+            await boundedSleep(60);
+            afterText = readComboValueText(resolvedCtrl);
+            if (matchScore(afterText, aliases) >= 500) break;
+          }
+        }
+        if (matchScore(afterText, aliases) < 500) {
+          return {
+            status: 'apply_unverified',
+            selected: selectedText,
+            actual: afterText,
+          };
+        }
       }
       return { status: 'applied', selected: selectedText };
     }
@@ -484,8 +647,14 @@ async function aiStudioApplyRunSettings(payload) {
     };
 
     try {
-      const hasAnyTarget = Boolean(payload.resolution || payload.thinkingLevel || payload.aspectRatio);
+      const hasAnyTarget = Boolean(
+        safePayload.resolution || safePayload.thinkingLevel || safePayload.aspectRatio,
+      );
       if (!hasAnyTarget) {
+        return JSON.stringify(report);
+      }
+      if (isExpired()) {
+        report.error = 'timeout';
         return JSON.stringify(report);
       }
 
@@ -497,28 +666,30 @@ async function aiStudioApplyRunSettings(payload) {
         report.openedByScript = Boolean(panelState.openedByScript);
 
         if (!panel) {
-          report.error = 'Run Settings パネルが見つかりませんでした';
+          report.error = isExpired()
+            ? 'timeout'
+            : 'Run Settings パネルが見つかりませんでした';
           return JSON.stringify(report);
         }
 
         const tasks = [
           {
             key: 'resolution',
-            value: payload.resolution,
+            value: safePayload.resolution,
             selectors: sel.resolutionControlSelectors,
             labels: ['resolution', 'output resolution', 'image size', 'media resolution', '解像度', '出力解像度', 'メディア解像度', '画像サイズ'],
             kind: 'resolution',
           },
           {
             key: 'thinkingLevel',
-            value: payload.thinkingLevel,
+            value: safePayload.thinkingLevel,
             selectors: sel.thinkingControlSelectors,
             labels: ['thinking level', 'thinking', '思考レベル', '思考強度', '思考'],
             kind: 'thinking',
           },
           {
             key: 'aspectRatio',
-            value: payload.aspectRatio,
+            value: safePayload.aspectRatio,
             selectors: sel.aspectRatioControlSelectors,
             labels: ['aspect ratio', 'アスペクト比', '縦横比', '比率'],
             kind: 'aspectRatio',
@@ -528,6 +699,11 @@ async function aiStudioApplyRunSettings(payload) {
         for (const task of tasks) {
           if (!task.value) {
             report.results[task.key] = { status: 'skipped' };
+            continue;
+          }
+          if (isExpired()) {
+            report.results[task.key] = { status: 'timeout' };
+            report.error = report.error || 'timeout';
             continue;
           }
           const ctrl =
@@ -541,6 +717,7 @@ async function aiStudioApplyRunSettings(payload) {
           report.results[task.key] = await applyToControl(ctrl, aliases);
         }
       } finally {
+        await dismissOverlay();
         if (panelState) {
           await restorePanelClosed(panelState.openedByScript);
         }

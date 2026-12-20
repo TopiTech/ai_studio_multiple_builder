@@ -399,8 +399,21 @@ void main() {
 
       // Tap 復元 button on the session card in LibraryScreen UI
       await tester.tap(find.text('復元'));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 60)),
+      await tester.pump();
+      for (var i = 0; i < 60 && ctrl.workspaceNavigationSeq == 0; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
+      expect(
+        ctrl.workspaceNavigationSeq,
+        1,
+        reason: 'notice=${ctrl.lastGlobalNotice} refLen=${ctrl.referenceImages.length} mode=${ctrl.mode}',
+      );
+      expect(
+        find.byType(CircularProgressIndicator, skipOffstage: false),
+        findsNothing,
       );
       await tester.pumpAndSettle();
 
@@ -569,7 +582,7 @@ void main() {
       // Enter selection mode, select all, and export picked images.
       await tester.tap(find.byTooltip('複数選択モード'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('すべて選択'));
+      await tester.tap(find.text('表示中をすべて選択'));
       await tester.pumpAndSettle();
       expect(find.text('選択中: 2件'), findsOneWidget);
 

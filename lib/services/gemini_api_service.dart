@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +10,32 @@ import 'package:http/http.dart' as http;
 import '../models/app_settings.dart';
 import '../models/generation_models.dart';
 import '../utils/reference_image_compressor.dart';
+
+String _encodeJsonPayload(Object? value) => jsonEncode(value);
+
+Uint8List _encodeUtf8Payload(String value) => utf8.encode(value);
+
+Map<String, dynamic>? _decodeJsonUtf8Object(Uint8List bytes) {
+  try {
+    final text = utf8.decode(bytes, allowMalformed: true);
+    final decoded = jsonDecode(text);
+    return decoded is Map<String, dynamic> ? decoded : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+({Uint8List bytes, String? mimeType})? _validateStripAndDecodeBase64(
+  ({String raw, String? declaredMime}) args,
+) {
+  final validated = ImageMediaUtils.tryStripDataUriAndValidate(
+    args.raw,
+    declaredMime: args.declaredMime,
+  );
+  if (validated == null) return null;
+  final decodedBytes = base64Decode(validated.base64Data);
+  return (bytes: decodedBytes, mimeType: validated.mimeType);
+}
 
 class GeminiCancelToken {
   bool _isCancelled = false;
@@ -65,6 +92,109 @@ class _CancelledException implements Exception {
   const _CancelledException();
 }
 
+class _ResumableSessionRestartException implements Exception {
+  const _ResumableSessionRestartException(this.reason);
+  final String reason;
+}
+
+class _BoundedHttpResponse {
+  const _BoundedHttpResponse({
+    required this.statusCode,
+    required this.headers,
+    required this.bodyBytes,
+  });
+
+  final int statusCode;
+  final Map<String, String> headers;
+  final Uint8List bodyBytes;
+}
+
+class _PreparedReference {
+  _PreparedReference({
+    required this.fileName,
+    required this.bytes,
+    required this.mimeType,
+  }) : length = bytes!.length;
+
+  final String fileName;
+  Uint8List? bytes;
+  final String mimeType;
+  final int length;
+}
+
+class _BraceFrame {
+  _BraceFrame(this.start);
+
+  final int start;
+  bool hasPipe = false;
+}
+
+/// Defensively parsed token usage metadata from Gemini API responses.
+class GeminiUsageMetadata {
+  const GeminiUsageMetadata({
+    this.promptTokenCount,
+    this.candidatesTokenCount,
+    this.thoughtsTokenCount,
+    this.totalTokenCount,
+  });
+
+  final int? promptTokenCount;
+  final int? candidatesTokenCount;
+  final int? thoughtsTokenCount;
+  final int? totalTokenCount;
+
+  static const double _maxSafeDoubleInt = 9007199254740991.0;
+
+  static int? _parseNonNegativeInt(Object? raw) {
+    if (raw == null || raw is bool) return null;
+    if (raw is int) return raw >= 0 ? raw : null;
+    if (raw is double) {
+      if (!raw.isFinite ||
+          raw < 0 ||
+          raw != raw.truncateToDouble() ||
+          raw > _maxSafeDoubleInt) {
+        return null;
+      }
+      return raw.toInt();
+    }
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return null;
+      final parsedInt = int.tryParse(trimmed);
+      if (parsedInt != null) return parsedInt >= 0 ? parsedInt : null;
+      final parsedDouble = double.tryParse(trimmed);
+      if (parsedDouble != null &&
+          parsedDouble.isFinite &&
+          parsedDouble >= 0 &&
+          parsedDouble == parsedDouble.truncateToDouble() &&
+          parsedDouble <= _maxSafeDoubleInt) {
+        return parsedDouble.toInt();
+      }
+    }
+    return null;
+  }
+
+  static GeminiUsageMetadata? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final prompt = _parseNonNegativeInt(raw['promptTokenCount']);
+    final candidates = _parseNonNegativeInt(raw['candidatesTokenCount']);
+    final thoughts = _parseNonNegativeInt(raw['thoughtsTokenCount']);
+    final total = _parseNonNegativeInt(raw['totalTokenCount']);
+    if (prompt == null &&
+        candidates == null &&
+        thoughts == null &&
+        total == null) {
+      return null;
+    }
+    return GeminiUsageMetadata(
+      promptTokenCount: prompt,
+      candidatesTokenCount: candidates,
+      thoughtsTokenCount: thoughts,
+      totalTokenCount: total,
+    );
+  }
+}
+
 class GeminiImageGenerationResult {
   const GeminiImageGenerationResult({
     required this.paneIndex,
@@ -75,6 +205,7 @@ class GeminiImageGenerationResult {
     this.captionText,
     this.errorMessage,
     this.isCancelled = false,
+    this.usageMetadata,
   });
 
   final int paneIndex;
@@ -85,6 +216,7 @@ class GeminiImageGenerationResult {
   final String? captionText;
   final String? errorMessage;
   final bool isCancelled;
+  final GeminiUsageMetadata? usageMetadata;
 
   List<({Uint8List bytes, String mimeType})> get allImages {
     final primary = imageBytes;
@@ -95,7 +227,11 @@ class GeminiImageGenerationResult {
     return [(bytes: primary, mimeType: mimeType), ...extraImages];
   }
 
-  bool get isSuccess => imageBytes != null && errorMessage == null && !isCancelled;
+  bool get isSuccess =>
+      imageBytes != null &&
+      imageBytes!.isNotEmpty &&
+      errorMessage == null &&
+      !isCancelled;
 }
 
 class GeminiPromptOptimizationResult {
@@ -104,15 +240,20 @@ class GeminiPromptOptimizationResult {
     this.errorMessage,
     this.isCancelled = false,
     this.durationMs = 0,
+    this.usageMetadata,
   });
 
   final String? optimizedPrompt;
   final String? errorMessage;
   final bool isCancelled;
   final int durationMs;
+  final GeminiUsageMetadata? usageMetadata;
 
   bool get isSuccess =>
-      optimizedPrompt != null && errorMessage == null && !isCancelled;
+      optimizedPrompt != null &&
+      optimizedPrompt!.trim().isNotEmpty &&
+      errorMessage == null &&
+      !isCancelled;
 }
 
 class GeminiApiService {
@@ -133,7 +274,7 @@ class GeminiApiService {
   final int _baseRetryDelayMs;
   final Random _random;
   bool _isDisposed = false;
-  DateTime? _rateLimitCooldownUntil;
+  final Map<String, DateTime> _rateLimitCooldownUntilByScope = {};
   final Set<Timer> _activeTimers = {};
   final Set<void Function()> _cancelWaiters = {};
 
@@ -149,17 +290,18 @@ class GeminiApiService {
     return (client: http.Client(), isTransient: true);
   }
 
-  /// Test visibility for the shared 429 cooldown state.
+  /// Test visibility for whether any scoped 429 cooldown is currently active.
   @visibleForTesting
   bool get hasActiveRateLimitCooldown {
-    final until = _rateLimitCooldownUntil;
-    return until != null && until.isAfter(DateTime.now());
+    final now = DateTime.now();
+    _rateLimitCooldownUntilByScope.removeWhere((_, until) => !until.isAfter(now));
+    return _rateLimitCooldownUntilByScope.isNotEmpty;
   }
 
-  // Gemini inline image requests are limited to a 20MB total request body
-  // (prompt + base64 data). Base64 expands raw bytes by ~4/3, so keep the
-  // inline reference budget near 14MB; larger inputs can fall back to the
-  // Gemini Files API upload flow when useFilesApiFallback is enabled.
+  // Gemini inline image requests have traditionally been limited to a 20MB total
+  // request body (prompt + base64 data). Keep the inline reference budget near
+  // 14MB to protect mobile memory; larger inputs can fall back to the Gemini
+  // Files API upload flow when useFilesApiFallback is enabled.
   static const int maxSingleReferenceBytes = 14 * 1024 * 1024;
   static const int maxTotalReferenceBytes = 14 * 1024 * 1024;
   static const int maxFilesApiSingleBytes = 100 * 1024 * 1024;
@@ -172,24 +314,61 @@ class GeminiApiService {
     'image/heic',
     'image/heif',
   };
-  static const int _computeBase64ThresholdLength = 1024 * 1024;
+  static const int _computeThresholdBytes = 512 * 1024;
+  static const int _maxMetadataResponseBytes = 1 * 1024 * 1024;
+  static const int _maxGenerateImageResponseBytes = 96 * 1024 * 1024;
+  static const int _maxPromptInputLength = 16000;
+  static const int _maxPromptOutputLength = 16000;
+  static const int _maxOptimizeOutputTokens = 2048;
+  static const int _maxSanitizedErrorLength = 500;
   static const int _maxRetryDelayMs = 60000;
-  static const Set<int> _retryableStatusCodes = {429, 500, 502, 503, 504};
+  static const int _maxFileStatePollAttempts = 5;
+  static const int _fileStatePollDelayMs = 1000;
+  static const Set<int> _idempotentRetryableStatusCodes = {
+    429,
+    500,
+    502,
+    503,
+    504,
+  };
+  static const Set<int> _nonIdempotentRetryableStatusCodes = {429, 503};
   static const String _baseUrl =
       'https://generativelanguage.googleapis.com/v1beta/models';
   static const String _filesUploadUrl =
       'https://generativelanguage.googleapis.com/upload/v1beta/files';
   static const String _filesBaseUrl =
       'https://generativelanguage.googleapis.com/v1beta';
+  static const String _filesUploadHost = 'generativelanguage.googleapis.com';
+  static const String _filesUploadCooldownScope = 'files_upload';
   static final RegExp _validFileNamePattern = RegExp(r'^files/[a-zA-Z0-9._-]+$');
   static const Set<String> _supportedImageSizes = {'512', '1K', '2K', '4K', '8K'};
-  static final RegExp _aspectRatioPattern = RegExp(r'^[1-9][0-9]?:[1-9][0-9]?$');
+  static final Set<String> _supportedExplicitAspectRatios = {
+    for (final ratio in AppSettings.supportedAspectRatios)
+      if (ratio != 'auto') ratio,
+  };
   static const Set<String> _supportedThinkingLevels = {
     'minimal',
     'low',
     'medium',
     'high',
   };
+  static final RegExp _controlOrWhitespacePattern = RegExp(
+    r'[\x00-\x20\x7F\u0080-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]',
+  );
+  static final RegExp _controlCharsPattern = RegExp(
+    r'[\x00-\x1F\x7F\u0080-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]',
+  );
+  static final RegExp _retryAfterSecondsPattern = RegExp(
+    r'^([+-]?)(\d+)(?:\.(\d+))?$',
+  );
+  static final RegExp _querySecretPattern = RegExp(
+    r'''([?&](?:key|api_key|upload_id|access_token)=)[^&\s"'<>]+''',
+    caseSensitive: false,
+  );
+  static final RegExp _fencedBlockOpenPattern = RegExp(
+    r'^```[a-zA-Z0-9_-]*\r?\n',
+  );
+  static final RegExp _fencedBlockClosePattern = RegExp(r'\r?\n```$');
 
   /// generateContent uses protobuf enum names (uppercase) for thinkingLevel,
   /// while the app and the WebView bridge keep the lower-case UI value.
@@ -199,6 +378,9 @@ class GeminiApiService {
     'medium': 'MEDIUM',
     'high': 'HIGH',
   };
+
+  static String _modelCooldownScope(String normalizedModelId) =>
+      'model:$normalizedModelId';
 
   static String? _sanitizeImageSize(String? raw) {
     final normalized = raw?.trim().toUpperCase() ?? '';
@@ -210,13 +392,153 @@ class GeminiApiService {
     return _supportedThinkingLevels.contains(normalized) ? normalized : null;
   }
 
-  /// Accepts only well-formed `W:H` ratios (1-2 digits per side, no zeros).
-  /// `auto` and malformed values return null so the request omits
-  /// `imageConfig.aspectRatio` instead of failing with HTTP 400.
+  /// Accepts only aspect ratios declared in [AppSettings.supportedAspectRatios]
+  /// (excluding `auto`). Malformed or unsupported values return null so the
+  /// request omits `imageConfig.aspectRatio` instead of failing with HTTP 400.
   static String? _sanitizeAspectRatio(String? raw) {
     final normalized = raw?.trim() ?? '';
-    if (normalized.isEmpty) return null;
-    return _aspectRatioPattern.hasMatch(normalized) ? normalized : null;
+    if (normalized.isEmpty || normalized.toLowerCase() == 'auto') {
+      return null;
+    }
+    return _supportedExplicitAspectRatios.contains(normalized)
+        ? normalized
+        : null;
+  }
+
+  static String _classifyHttpErrorPrefix(int statusCode) {
+    if (statusCode >= 300 && statusCode < 400) {
+      return 'リダイレクト拒否 ($statusCode)';
+    }
+    return switch (statusCode) {
+      400 => 'リクエスト不正 (400)',
+      401 => '認証エラー (401)',
+      403 => 'アクセス制限/権限エラー (403)',
+      404 => 'モデル/リソース未検出 (404)',
+      429 => 'レート制限 (429)',
+      499 => 'リクエスト中断 (499)',
+      500 || 502 || 503 || 504 => 'サーバーエラー ($statusCode)',
+      _ => 'API エラー ($statusCode)',
+    };
+  }
+
+  static bool _isRedirectStatus(int statusCode) =>
+      statusCode >= 300 && statusCode < 400;
+
+  static String _sanitizeErrorMessage(
+    String raw, {
+    String? apiKey,
+    int maxLength = _maxSanitizedErrorLength,
+  }) {
+    var text = raw;
+    final trimmedKey = apiKey?.trim() ?? '';
+    if (trimmedKey.isNotEmpty) {
+      text = text.replaceAll(trimmedKey, '[REDACTED]');
+      final queryEncoded = Uri.encodeQueryComponent(trimmedKey);
+      if (queryEncoded.isNotEmpty && queryEncoded != trimmedKey) {
+        text = text.replaceAll(queryEncoded, '[REDACTED]');
+      }
+      final componentEncoded = Uri.encodeComponent(trimmedKey);
+      if (componentEncoded.isNotEmpty &&
+          componentEncoded != trimmedKey &&
+          componentEncoded != queryEncoded) {
+        text = text.replaceAll(componentEncoded, '[REDACTED]');
+      }
+    }
+    text = text.replaceAll(_querySecretPattern, r'$1[REDACTED]');
+    text = text.replaceAll(_controlCharsPattern, ' ').trim();
+    if (maxLength > 0 && text.length > maxLength) {
+      return '${text.substring(0, maxLength)}...';
+    }
+    return text;
+  }
+
+  static Uri _stripUriSecrets(Uri uri) => Uri(
+    scheme: uri.scheme.isEmpty ? null : uri.scheme,
+    host: uri.host.isEmpty ? null : uri.host,
+    port: uri.hasPort ? uri.port : null,
+    path: uri.path,
+  );
+
+  static String _formatTransportError(Object error, {String? apiKey}) {
+    String raw;
+    if (error is http.ClientException) {
+      final uri = error.uri;
+      if (uri != null &&
+          (uri.hasQuery || uri.fragment.isNotEmpty || uri.userInfo.isNotEmpty)) {
+        raw = 'ClientException: ${error.message}, uri=${_stripUriSecrets(uri)}';
+      } else {
+        raw = error.toString();
+      }
+    } else if (error is HttpException) {
+      final uri = error.uri;
+      if (uri != null &&
+          (uri.hasQuery || uri.fragment.isNotEmpty || uri.userInfo.isNotEmpty)) {
+        raw = 'HttpException: ${error.message}, uri=${_stripUriSecrets(uri)}';
+      } else {
+        raw = error.toString();
+      }
+    } else {
+      raw = error.toString();
+    }
+    return _sanitizeErrorMessage(raw, apiKey: apiKey);
+  }
+
+  static bool _isPreSendConnectionError(Object error) {
+    if (error is! SocketException) return false;
+    final msg = error.message.toLowerCase();
+    // Exclude post-send / ambiguous disconnection messages to prevent duplicate
+    // billed generations on non-idempotent POST requests.
+    if (msg.contains('reset') ||
+        msg.contains('broken pipe') ||
+        msg.contains('aborted')) {
+      return false;
+    }
+    final osCode = error.osError?.errorCode;
+    // Common errno / Winsock codes for pre-connection failures:
+    // ECONNREFUSED (61/111/10061), ENETUNREACH (51/101/10051),
+    // EHOSTUNREACH (65/113/10065).
+    if (osCode == 61 ||
+        osCode == 111 ||
+        osCode == 10061 ||
+        osCode == 51 ||
+        osCode == 101 ||
+        osCode == 10051 ||
+        osCode == 65 ||
+        osCode == 113 ||
+        osCode == 10065) {
+      return true;
+    }
+    return msg.contains('failed host lookup') ||
+        msg.contains('connection refused') ||
+        msg.contains('network is unreachable') ||
+        msg.contains('host is unreachable') ||
+        msg.contains('no route to host') ||
+        msg.contains('cannot assign requested address') ||
+        msg.contains('remote computer refused') ||
+        msg.contains('socket is not connected');
+  }
+
+  static bool _isValidResumableUploadUrl(String rawHeaderValue) {
+    if (rawHeaderValue.isEmpty || _controlCharsPattern.hasMatch(rawHeaderValue)) {
+      return false;
+    }
+    final trimmed = rawHeaderValue.trim();
+    if (trimmed.isEmpty ||
+        trimmed.length > AppSettings.maxAiStudioUrlLength ||
+        trimmed.contains('\\') ||
+        _controlOrWhitespacePattern.hasMatch(trimmed)) {
+      return false;
+    }
+    final uploadUri = Uri.tryParse(trimmed);
+    if (uploadUri == null) return false;
+    if (uploadUri.scheme.toLowerCase() != 'https') return false;
+    if (uploadUri.userInfo.isNotEmpty || uploadUri.authority.contains('@')) {
+      return false;
+    }
+    if (uploadUri.host.contains('%')) return false;
+    if (uploadUri.hasPort && uploadUri.port != 443) return false;
+    final uploadHost = AppSettings.canonicalHost(uploadUri.host);
+    return uploadHost == _filesUploadHost;
   }
 
   void dispose() {
@@ -278,126 +600,208 @@ class GeminiApiService {
     return done.future;
   }
 
-  Future<http.Response> _sendGetCancellable({
-    required Uri uri,
-    required Map<String, String> headers,
-    Duration timeout = const Duration(seconds: 20),
-  }) async {
-    if (_isDisposed) {
-      throw const _CancelledException();
-    }
-    final acquired = _acquireClient();
-    final bool useTransient = acquired.isTransient;
-    final http.Client client = acquired.client;
-
-    final completer = Completer<http.Response>();
-    final timeoutTimer = Timer(timeout, () {
-      if (!completer.isCompleted) {
-        completer.completeError(
-          TimeoutException('Request timed out after ${timeout.inSeconds}s'),
-        );
-      }
-    });
-    _activeTimers.add(timeoutTimer);
-
-    void onAbort() {
-      if (useTransient) {
-        try {
-          client.close();
-        } catch (_) {}
-      }
-      if (!completer.isCompleted) {
-        completer.completeError(const _CancelledException());
-      }
-    }
-
-    _cancelWaiters.add(onAbort);
-
-    try {
-      final getFuture = client.get(uri, headers: headers);
-      unawaited(
-        getFuture.then<void>(
-          (resp) {
-            if (!completer.isCompleted) {
-              completer.complete(resp);
-            }
-          },
-          onError: (Object err, StackTrace st) {
-            if (!completer.isCompleted) {
-              completer.completeError(err, st);
-            }
-          },
-        ),
-      );
-      final response = await completer.future;
-      if (_isDisposed) {
-        throw const _CancelledException();
-      }
-      return response;
-    } finally {
-      _activeTimers.remove(timeoutTimer);
-      timeoutTimer.cancel();
-      _cancelWaiters.remove(onAbort);
-      if (useTransient) {
-        try {
-          client.close();
-        } catch (_) {}
-      }
-    }
+  static void _discardStream(Stream<List<int>> stream) {
+    final sub = stream.listen(
+      (_) {},
+      onError: (Object _) {},
+      cancelOnError: true,
+    );
+    unawaited(sub.cancel().catchError((Object _) {}));
   }
 
-  Future<http.Response> _sendPostCancellable({
+  static int? _parseContentLengthHeader(Map<String, String> headers) {
+    final raw = _headerValueIgnoreCaseStatic(headers, 'content-length')?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final parsed = BigInt.tryParse(raw);
+    if (parsed == null || parsed.isNegative) return null;
+    return parsed > BigInt.from(0x7FFFFFFFFFFFFFFF)
+        ? 0x7FFFFFFFFFFFFFFF
+        : parsed.toInt();
+  }
+
+  Future<_BoundedHttpResponse> _sendRequestCancellable({
+    required String method,
     required Uri uri,
     required Map<String, String> headers,
-    required Object body,
-    Duration timeout = const Duration(seconds: 120),
+    Object? body,
+    required Duration timeout,
+    required int maxResponseBytes,
     GeminiCancelToken? cancelToken,
     GeminiCancelToken? secondaryToken,
+    bool ignoreDisposed = false,
+    http.Client? detachedClient,
   }) async {
-    if (_isCancelled(cancelToken, secondaryToken)) {
+    bool isAborted() => ignoreDisposed
+        ? ((cancelToken?.isCancelled ?? false) ||
+            (secondaryToken?.isCancelled ?? false))
+        : _isCancelled(cancelToken, secondaryToken);
+
+    if (isAborted()) {
       throw const _CancelledException();
     }
-    final acquired = _acquireClient();
-    final bool useTransient = acquired.isTransient;
-    final http.Client client = acquired.client;
-    if (useTransient) {
+
+    final Uint8List? encodedBodyBytes;
+    if (body == null) {
+      encodedBodyBytes = null;
+    } else if (body is Uint8List) {
+      encodedBodyBytes = body;
+    } else if (body is List<int>) {
+      encodedBodyBytes = Uint8List.fromList(body);
+    } else if (body is String) {
+      encodedBodyBytes = body.length >= _computeThresholdBytes
+          ? await compute(_encodeUtf8Payload, body)
+          : utf8.encode(body);
+    } else {
+      throw ArgumentError.value(body, 'body', 'Unsupported request body type');
+    }
+
+    if (isAborted()) {
+      throw const _CancelledException();
+    }
+
+    final bool useTransient;
+    final http.Client client;
+    if (detachedClient != null) {
+      useTransient = false;
+      client = detachedClient;
+    } else {
+      final acquired = _acquireClient();
+      useTransient = acquired.isTransient;
+      client = acquired.client;
+    }
+
+    if (useTransient && !ignoreDisposed) {
       cancelToken?.attachClient(client);
       secondaryToken?.attachClient(client);
     }
 
-    final completer = Completer<http.Response>();
+    final completer = Completer<_BoundedHttpResponse>();
+    StreamSubscription<List<int>>? subscription;
+
+    void cancelStream() {
+      final sub = subscription;
+      subscription = null;
+      if (sub != null) {
+        unawaited(sub.cancel().catchError((Object _) {}));
+      }
+    }
+
+    void closeTransientClient() {
+      if (useTransient) {
+        try {
+          client.close();
+        } catch (_) {}
+      }
+    }
+
     final timeoutTimer = Timer(timeout, () {
+      cancelStream();
+      closeTransientClient();
       if (!completer.isCompleted) {
         completer.completeError(
           TimeoutException('Request timed out after ${timeout.inSeconds}s'),
         );
       }
     });
-    _activeTimers.add(timeoutTimer);
+    if (!ignoreDisposed) {
+      _activeTimers.add(timeoutTimer);
+    }
 
     void onAbort() {
-      if (useTransient) {
-        try {
-          client.close();
-        } catch (_) {}
-      }
+      cancelStream();
+      closeTransientClient();
       if (!completer.isCompleted) {
         completer.completeError(const _CancelledException());
       }
     }
 
-    _cancelWaiters.add(onAbort);
+    if (!ignoreDisposed) {
+      _cancelWaiters.add(onAbort);
+    }
     cancelToken?.addListener(onAbort);
     secondaryToken?.addListener(onAbort);
 
     try {
-      final postFuture = client.post(uri, headers: headers, body: body);
+      final request = http.Request(method, uri);
+      request.headers.addAll(headers);
+      if (encodedBodyBytes != null) {
+        request.bodyBytes = encodedBodyBytes;
+      }
+      request.followRedirects = false;
+
+      final sendFuture = client.send(request);
       unawaited(
-        postFuture.then<void>(
-          (resp) {
-            if (!completer.isCompleted) {
-              completer.complete(resp);
+        sendFuture.then<void>(
+          (streamed) {
+            if (completer.isCompleted) {
+              _discardStream(streamed.stream);
+              return;
             }
+            if (isAborted()) {
+              _discardStream(streamed.stream);
+              completer.completeError(const _CancelledException());
+              return;
+            }
+            if (_isRedirectStatus(streamed.statusCode)) {
+              _discardStream(streamed.stream);
+              completer.complete(
+                _BoundedHttpResponse(
+                  statusCode: streamed.statusCode,
+                  headers: streamed.headers,
+                  bodyBytes: Uint8List(0),
+                ),
+              );
+              return;
+            }
+            final declaredLength =
+                _parseContentLengthHeader(streamed.headers) ??
+                streamed.contentLength;
+            if (declaredLength != null && declaredLength > maxResponseBytes) {
+              _discardStream(streamed.stream);
+              final limitMb = (maxResponseBytes / (1024 * 1024)).toStringAsFixed(0);
+              completer.completeError(
+                FormatException('API レスポンスサイズが上限 (${limitMb}MB) を超えています。'),
+              );
+              return;
+            }
+
+            final builder = BytesBuilder(copy: false);
+            var totalBytes = 0;
+            subscription = streamed.stream.listen(
+              (chunk) {
+                if (completer.isCompleted) return;
+                if (chunk.length > maxResponseBytes - totalBytes) {
+                  cancelStream();
+                  final limitMb =
+                      (maxResponseBytes / (1024 * 1024)).toStringAsFixed(0);
+                  completer.completeError(
+                    FormatException('API レスポンスサイズが上限 (${limitMb}MB) を超えています。'),
+                  );
+                  return;
+                }
+                totalBytes += chunk.length;
+                builder.add(chunk);
+              },
+              onError: (Object err, StackTrace st) {
+                cancelStream();
+                if (!completer.isCompleted) {
+                  completer.completeError(err, st);
+                }
+              },
+              onDone: () {
+                subscription = null;
+                if (!completer.isCompleted) {
+                  completer.complete(
+                    _BoundedHttpResponse(
+                      statusCode: streamed.statusCode,
+                      headers: streamed.headers,
+                      bodyBytes: builder.takeBytes(),
+                    ),
+                  );
+                }
+              },
+              cancelOnError: true,
+            );
           },
           onError: (Object err, StackTrace st) {
             if (!completer.isCompleted) {
@@ -406,25 +810,40 @@ class GeminiApiService {
           },
         ),
       );
+
       final response = await completer.future;
-      if (_isCancelled(cancelToken, secondaryToken)) {
+      if (isAborted()) {
         throw const _CancelledException();
       }
       return response;
     } finally {
-      _activeTimers.remove(timeoutTimer);
       timeoutTimer.cancel();
-      _cancelWaiters.remove(onAbort);
+      if (!ignoreDisposed) {
+        _activeTimers.remove(timeoutTimer);
+        _cancelWaiters.remove(onAbort);
+      }
       cancelToken?.removeListener(onAbort);
       secondaryToken?.removeListener(onAbort);
-      if (useTransient) {
+      if (subscription != null) {
+        unawaited(subscription!.cancel().catchError((Object _) {}));
+        subscription = null;
+      }
+      if (useTransient && !ignoreDisposed) {
         cancelToken?.detachClient(client);
         secondaryToken?.detachClient(client);
-        try {
-          client.close();
-        } catch (_) {}
       }
+      closeTransientClient();
     }
+  }
+
+  Future<Map<String, dynamic>?> _decodeResponseJson(
+    Uint8List bodyBytes,
+  ) async {
+    if (bodyBytes.isEmpty) return null;
+    if (bodyBytes.length >= _computeThresholdBytes) {
+      return compute(_decodeJsonUtf8Object, bodyBytes);
+    }
+    return _decodeJsonUtf8Object(bodyBytes);
   }
 
   Future<({List<Map<String, dynamic>> parts, List<String> uploadedFileNames})>
@@ -496,9 +915,7 @@ class GeminiApiService {
       throw const _CancelledException();
     }
 
-    // Read and compress one image at a time so raw uncompressed byte buffers
-    // can be garbage-collected before processing the next reference image.
-    final prepared = <({String fileName, Uint8List bytes, String mimeType})>[];
+    final prepared = <_PreparedReference>[];
     var runningRawTotal = 0;
     for (final ref in referenceImages) {
       if (_isCancelled(cancelToken, secondaryToken)) {
@@ -535,6 +952,14 @@ class GeminiApiService {
           '参照画像「${ref.fileName}」が$singleLimitLabelを超えています。',
         );
       }
+      final detectedMime = ImageMediaUtils.detectImageMimeFromBytes(rawBytes);
+      if (detectedMime == null ||
+          !supportedReferenceMimeTypes.contains(detectedMime) ||
+          !ImageMediaUtils.isMatchingRasterMime(effectiveMime, rawBytes)) {
+        throw FormatException(
+          '参照画像「${ref.fileName}」の内容が宣言された画像形式と一致しないか、未対応の形式です。',
+        );
+      }
       runningRawTotal += rawBytes.length;
       if (runningRawTotal > preReadMaxTotal) {
         throw FormatException('参照画像の合計サイズが$totalLimitLabelを超えています。');
@@ -550,19 +975,29 @@ class GeminiApiService {
         );
         finalBytes = compressed.bytes;
         finalMime = compressed.mimeType;
+        final postDetected = ImageMediaUtils.detectImageMimeFromBytes(finalBytes);
+        if (postDetected == null ||
+            !supportedReferenceMimeTypes.contains(postDetected) ||
+            !ImageMediaUtils.isMatchingRasterMime(finalMime, finalBytes)) {
+          throw FormatException(
+            '参照画像「${ref.fileName}」の変換結果が有効な画像形式ではありません。',
+          );
+        }
       }
-      prepared.add((
-        fileName: ref.fileName,
-        bytes: finalBytes,
-        mimeType: finalMime,
-      ));
+      prepared.add(
+        _PreparedReference(
+          fileName: ref.fileName,
+          bytes: finalBytes,
+          mimeType: finalMime,
+        ),
+      );
     }
 
     var totalBytes = 0;
     var exceedsSingle = false;
     for (final entry in prepared) {
-      totalBytes += entry.bytes.length;
-      if (entry.bytes.length > maxSingleReferenceBytes) {
+      totalBytes += entry.length;
+      if (entry.length > maxSingleReferenceBytes) {
         exceedsSingle = true;
       }
     }
@@ -570,21 +1005,35 @@ class GeminiApiService {
 
     if (!exceedsSingle && !exceedsTotal) {
       final parts = <Map<String, dynamic>>[];
-      for (final entry in prepared) {
-        if (_isCancelled(cancelToken, secondaryToken)) {
-          throw const _CancelledException();
+      try {
+        for (final entry in prepared) {
+          if (_isCancelled(cancelToken, secondaryToken)) {
+            throw const _CancelledException();
+          }
+          final bytes = entry.bytes!;
+          final data = bytes.length >= _computeThresholdBytes
+              ? await compute(base64Encode, bytes)
+              : base64Encode(bytes);
+          // Release raw byte buffer immediately after base64 encoding.
+          entry.bytes = null;
+          parts.add({
+            'inlineData': {'mimeType': entry.mimeType, 'data': data},
+          });
         }
-        final data = entry.bytes.length >= _computeBase64ThresholdLength
-            ? await compute(base64Encode, entry.bytes)
-            : base64Encode(entry.bytes);
-        parts.add({
-          'inlineData': {'mimeType': entry.mimeType, 'data': data},
-        });
+      } finally {
+        for (final entry in prepared) {
+          entry.bytes = null;
+        }
+        prepared.clear();
       }
       return (parts: parts, uploadedFileNames: const <String>[]);
     }
 
     if (!useFilesApiFallback) {
+      for (final entry in prepared) {
+        entry.bytes = null;
+      }
+      prepared.clear();
       throw FormatException(
         '参照画像のサイズ（約 ${(totalBytes / (1024 * 1024)).toStringAsFixed(1)}MB）がインライン送信上限 (14MB) を超えています。',
       );
@@ -593,21 +1042,21 @@ class GeminiApiService {
     final uploadIndices = <int>{};
     var inlineSum = 0;
     for (var i = 0; i < prepared.length; i++) {
-      if (prepared[i].bytes.length > maxSingleReferenceBytes) {
+      if (prepared[i].length > maxSingleReferenceBytes) {
         uploadIndices.add(i);
       } else {
-        inlineSum += prepared[i].bytes.length;
+        inlineSum += prepared[i].length;
       }
     }
     if (inlineSum > maxTotalReferenceBytes) {
       final candidates = [
         for (var i = 0; i < prepared.length; i++)
           if (!uploadIndices.contains(i)) i,
-      ]..sort((a, b) => prepared[b].bytes.length.compareTo(prepared[a].bytes.length));
+      ]..sort((a, b) => prepared[b].length.compareTo(prepared[a].length));
       for (final idx in candidates) {
         if (inlineSum <= maxTotalReferenceBytes) break;
         uploadIndices.add(idx);
-        inlineSum -= prepared[idx].bytes.length;
+        inlineSum -= prepared[idx].length;
       }
     }
 
@@ -623,15 +1072,18 @@ class GeminiApiService {
           throw const _CancelledException();
         }
         final entry = prepared[i];
+        final bytes = entry.bytes!;
         if (uploadIndices.contains(i)) {
           final uploaded = await _uploadToGeminiFilesApi(
             apiKey: apiKey,
             fileName: entry.fileName,
             mimeType: entry.mimeType,
-            bytes: entry.bytes,
+            bytes: bytes,
             cancelToken: cancelToken,
             secondaryToken: secondaryToken,
+            onStatusUpdate: onStatusUpdate,
           );
+          entry.bytes = null;
           uploadedNames.add(uploaded.name);
           parts[i] = {
             'fileData': {
@@ -640,9 +1092,10 @@ class GeminiApiService {
             },
           };
         } else {
-          final data = entry.bytes.length >= _computeBase64ThresholdLength
-              ? await compute(base64Encode, entry.bytes)
-              : base64Encode(entry.bytes);
+          final data = bytes.length >= _computeThresholdBytes
+              ? await compute(base64Encode, bytes)
+              : base64Encode(bytes);
+          entry.bytes = null;
           parts[i] = {
             'inlineData': {'mimeType': entry.mimeType, 'data': data},
           };
@@ -655,91 +1108,145 @@ class GeminiApiService {
     } catch (_) {
       await _cleanupUploadedFiles(uploadedNames, apiKey: apiKey);
       rethrow;
+    } finally {
+      for (final entry in prepared) {
+        entry.bytes = null;
+      }
+      prepared.clear();
     }
   }
 
-  Future<http.Response> _sendUploadPostWithRetry({
+  Future<({
+    _BoundedHttpResponse? response,
+    Object? lastTransportError,
+    bool cancelled,
+  })> _executePostWithRetry({
     required Uri uri,
     required Map<String, String> headers,
     required Object body,
     required Duration timeout,
-    required String errorPrefix,
+    required int maxResponseBytes,
+    required String cooldownScope,
+    required bool isIdempotent,
+    bool retryOnTimeout = false,
+    String? retryAttemptLabel,
+    String? apiKey,
     GeminiCancelToken? cancelToken,
     GeminiCancelToken? secondaryToken,
+    void Function(String status)? onStatusUpdate,
   }) async {
-    http.Response? response;
+    final retryableStatuses = isIdempotent
+        ? _idempotentRetryableStatusCodes
+        : _nonIdempotentRetryableStatusCodes;
+    _BoundedHttpResponse? response;
     Object? lastTransportError;
+
     for (var attempt = 0; attempt <= _maxRetries; attempt++) {
       if (_isCancelled(cancelToken, secondaryToken)) {
-        throw const _CancelledException();
+        return (response: null, lastTransportError: null, cancelled: true);
       }
       final cooldownOk = await _waitForSharedCooldownIfNeeded(
+        cooldownScope: cooldownScope,
+        onStatusUpdate: onStatusUpdate,
         cancelToken: cancelToken,
         secondaryToken: secondaryToken,
       );
       if (!cooldownOk || _isCancelled(cancelToken, secondaryToken)) {
-        throw const _CancelledException();
+        return (response: null, lastTransportError: null, cancelled: true);
       }
+      if (attempt > 0 && retryAttemptLabel != null) {
+        onStatusUpdate?.call('$retryAttemptLabel ($attempt/$_maxRetries)...');
+      }
+
+      response = null;
       try {
-        response = await _sendPostCancellable(
+        response = await _sendRequestCancellable(
+          method: 'POST',
           uri: uri,
           headers: headers,
           body: body,
           timeout: timeout,
+          maxResponseBytes: maxResponseBytes,
           cancelToken: cancelToken,
           secondaryToken: secondaryToken,
         );
         lastTransportError = null;
       } on _CancelledException {
-        rethrow;
+        return (response: null, lastTransportError: null, cancelled: true);
       } on TimeoutException catch (e) {
         lastTransportError = e;
-        if (attempt < _maxRetries &&
-            !_isCancelled(cancelToken, secondaryToken)) {
+        final canRetry =
+            (isIdempotent || retryOnTimeout) &&
+            attempt < _maxRetries &&
+            !_isCancelled(cancelToken, secondaryToken);
+        if (canRetry) {
           final delayMs = _computeRetryDelayMs(attempt: attempt);
+          onStatusUpdate?.call(
+            'タイムアウト: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+          );
           final ok = await _delayCancellable(
             delayMs,
             cancelToken: cancelToken,
             secondaryToken: secondaryToken,
           );
-          if (!ok) throw const _CancelledException();
+          if (!ok) {
+            return (response: null, lastTransportError: null, cancelled: true);
+          }
           continue;
         }
-        rethrow;
+        break;
       } on http.ClientException catch (e) {
         lastTransportError = e;
-        if (attempt < _maxRetries &&
-            !_isCancelled(cancelToken, secondaryToken)) {
+        final canRetry =
+            isIdempotent &&
+            attempt < _maxRetries &&
+            !_isCancelled(cancelToken, secondaryToken);
+        if (canRetry) {
           final delayMs = _computeRetryDelayMs(attempt: attempt);
+          onStatusUpdate?.call(
+            '通信エラー: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+          );
           final ok = await _delayCancellable(
             delayMs,
             cancelToken: cancelToken,
             secondaryToken: secondaryToken,
           );
-          if (!ok) throw const _CancelledException();
+          if (!ok) {
+            return (response: null, lastTransportError: null, cancelled: true);
+          }
           continue;
         }
-        rethrow;
+        break;
       } on IOException catch (e) {
         lastTransportError = e;
-        if (attempt < _maxRetries &&
-            !_isCancelled(cancelToken, secondaryToken)) {
+        final canRetry =
+            (isIdempotent || _isPreSendConnectionError(e)) &&
+            attempt < _maxRetries &&
+            !_isCancelled(cancelToken, secondaryToken);
+        if (canRetry) {
           final delayMs = _computeRetryDelayMs(attempt: attempt);
+          onStatusUpdate?.call(
+            '通信エラー: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+          );
           final ok = await _delayCancellable(
             delayMs,
             cancelToken: cancelToken,
             secondaryToken: secondaryToken,
           );
-          if (!ok) throw const _CancelledException();
+          if (!ok) {
+            return (response: null, lastTransportError: null, cancelled: true);
+          }
           continue;
         }
-        rethrow;
+        break;
       }
 
       if (_isCancelled(cancelToken, secondaryToken)) {
-        throw const _CancelledException();
+        return (response: null, lastTransportError: null, cancelled: true);
       }
-      if (_retryableStatusCodes.contains(response.statusCode)) {
+
+      final status = response.statusCode;
+      if (retryableStatuses.contains(status)) {
         final delayMs = _computeRetryDelayMs(
           attempt: attempt,
           retryAfterHeader: _headerValueIgnoreCase(
@@ -747,10 +1254,374 @@ class GeminiApiService {
             'retry-after',
           ),
         );
-        if (response.statusCode == 429 && attempt < _maxRetries) {
-          _recordRateLimitCooldown(delayMs);
+        if (status == 429 && attempt < _maxRetries) {
+          _recordRateLimitCooldown(cooldownScope, delayMs);
         }
         if (attempt < _maxRetries) {
+          final reason = status == 429
+              ? 'レート制限(429)'
+              : 'サーバー混雑($status)';
+          onStatusUpdate?.call(
+            '$reason: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
+          );
+          final ok = await _delayCancellable(
+            delayMs,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          if (!ok) {
+            return (response: null, lastTransportError: null, cancelled: true);
+          }
+          continue;
+        }
+      }
+      break;
+    }
+
+    return (
+      response: response,
+      lastTransportError: lastTransportError,
+      cancelled: false,
+    );
+  }
+
+  Future<String> _formatApiErrorBody(
+    _BoundedHttpResponse response, {
+    required String prefix,
+    required String apiKey,
+  }) async {
+    if (_isRedirectStatus(response.statusCode)) {
+      return '$prefix: リダイレクト応答 (${response.statusCode}) はセキュリティ保護のため拒否されました。';
+    }
+    final decoded = await _decodeResponseJson(response.bodyBytes);
+    final errorObj = decoded?['error'];
+    final rawMsg = (errorObj is Map ? errorObj['message'] : null)?.toString();
+    final safeMsg = rawMsg != null && rawMsg.trim().isNotEmpty
+        ? _sanitizeErrorMessage(rawMsg, apiKey: apiKey)
+        : 'HTTP ${response.statusCode}';
+    return '$prefix (${_classifyHttpErrorPrefix(response.statusCode)}): $safeMsg';
+  }
+
+  Future<_BoundedHttpResponse> _sendUploadStartWithRetry({
+    required Uri uri,
+    required Map<String, String> headers,
+    required Object body,
+    required String apiKey,
+    GeminiCancelToken? cancelToken,
+    GeminiCancelToken? secondaryToken,
+    void Function(String status)? onStatusUpdate,
+  }) async {
+    final outcome = await _executePostWithRetry(
+      uri: uri,
+      headers: headers,
+      body: body,
+      timeout: const Duration(seconds: 30),
+      maxResponseBytes: _maxMetadataResponseBytes,
+      cooldownScope: _filesUploadCooldownScope,
+      isIdempotent: true,
+      retryAttemptLabel: 'Files API アップロード開始を再試行中',
+      apiKey: apiKey,
+      cancelToken: cancelToken,
+      secondaryToken: secondaryToken,
+      onStatusUpdate: onStatusUpdate,
+    );
+    if (outcome.cancelled) throw const _CancelledException();
+    final response = outcome.response;
+    if (response == null) {
+      throw FormatException(
+        'Files API アップロード開始エラー (${_formatTransportError(outcome.lastTransportError ?? '不明なエラー', apiKey: apiKey)})',
+      );
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw FormatException(
+        await _formatApiErrorBody(
+          response,
+          prefix: 'Files API アップロード開始エラー',
+          apiKey: apiKey,
+        ),
+      );
+    }
+    _clearExpiredCooldown(_filesUploadCooldownScope);
+    return response;
+  }
+
+  Future<_BoundedHttpResponse> _sendUploadFinalizeWithResume({
+    required Uri uploadUri,
+    required Uint8List bytes,
+    required String apiKey,
+    required Duration timeout,
+    required String errorPrefix,
+    GeminiCancelToken? cancelToken,
+    GeminiCancelToken? secondaryToken,
+    void Function(String status)? onStatusUpdate,
+  }) async {
+    var currentOffset = 0;
+    var needsQuery = false;
+    _BoundedHttpResponse? lastResponse;
+    Object? lastTransportError;
+
+    for (var attempt = 0; attempt <= _maxRetries; attempt++) {
+      if (_isCancelled(cancelToken, secondaryToken)) {
+        throw const _CancelledException();
+      }
+      final cooldownOk = await _waitForSharedCooldownIfNeeded(
+        cooldownScope: _filesUploadCooldownScope,
+        onStatusUpdate: onStatusUpdate,
+        cancelToken: cancelToken,
+        secondaryToken: secondaryToken,
+      );
+      if (!cooldownOk || _isCancelled(cancelToken, secondaryToken)) {
+        throw const _CancelledException();
+      }
+
+      if (needsQuery) {
+        onStatusUpdate?.call(
+          'Files API アップロード状態を確認中 ($attempt/$_maxRetries)...',
+        );
+        _BoundedHttpResponse queryResp;
+        try {
+          queryResp = await _sendRequestCancellable(
+            method: 'POST',
+            uri: uploadUri,
+            headers: const {
+              'X-Goog-Upload-Command': 'query',
+              'Content-Length': '0',
+            },
+            timeout: const Duration(seconds: 15),
+            maxResponseBytes: _maxMetadataResponseBytes,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          lastTransportError = null;
+        } on _CancelledException {
+          rethrow;
+        } on TimeoutException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+              secondaryToken: secondaryToken,
+            );
+            if (!ok) throw const _CancelledException();
+            continue;
+          }
+          break;
+        } on http.ClientException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+              secondaryToken: secondaryToken,
+            );
+            if (!ok) throw const _CancelledException();
+            continue;
+          }
+          break;
+        } on IOException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+              secondaryToken: secondaryToken,
+            );
+            if (!ok) throw const _CancelledException();
+            continue;
+          }
+          break;
+        }
+
+        lastResponse = queryResp;
+        if (_isRedirectStatus(queryResp.statusCode)) {
+          throw FormatException(
+            '$errorPrefix: リダイレクト応答 (${queryResp.statusCode}) はセキュリティ保護のため拒否されました。',
+          );
+        }
+        if (queryResp.statusCode == 404 || queryResp.statusCode == 410) {
+          throw const _ResumableSessionRestartException(
+            'Upload session expired',
+          );
+        }
+        if (_idempotentRetryableStatusCodes.contains(queryResp.statusCode)) {
+          final delayMs = _computeRetryDelayMs(
+            attempt: attempt,
+            retryAfterHeader: _headerValueIgnoreCase(
+              queryResp.headers,
+              'retry-after',
+            ),
+          );
+          if (queryResp.statusCode == 429 && attempt < _maxRetries) {
+            _recordRateLimitCooldown(_filesUploadCooldownScope, delayMs);
+          }
+          if (attempt < _maxRetries) {
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+              secondaryToken: secondaryToken,
+            );
+            if (!ok) throw const _CancelledException();
+            continue;
+          }
+          break;
+        }
+        if (queryResp.statusCode < 200 || queryResp.statusCode >= 300) {
+          throw FormatException(
+            await _formatApiErrorBody(
+              queryResp,
+              prefix: errorPrefix,
+              apiKey: apiKey,
+            ),
+          );
+        }
+
+        final uploadStatus =
+            _headerValueIgnoreCase(queryResp.headers, 'x-goog-upload-status')
+                ?.trim()
+                .toLowerCase() ??
+            '';
+        if (uploadStatus == 'final') {
+          final decoded = await _decodeResponseJson(queryResp.bodyBytes);
+          final rawFile = decoded?['file'];
+          final fileMap = rawFile is Map<String, dynamic> ? rawFile : decoded;
+          final uri = fileMap?['uri']?.toString().trim() ?? '';
+          if (uri.isNotEmpty) {
+            _clearExpiredCooldown(_filesUploadCooldownScope);
+            return queryResp;
+          }
+          throw FormatException(
+            '$errorPrefix: アップロードは完了しましたがファイル情報を取得できませんでした。',
+          );
+        }
+        if (uploadStatus == 'cancelled') {
+          throw const _ResumableSessionRestartException(
+            'Upload session cancelled',
+          );
+        }
+        if (uploadStatus != 'active') {
+          throw FormatException(
+            '$errorPrefix: サーバーから有効な再開状態を取得できませんでした。',
+          );
+        }
+        final receivedRaw = _headerValueIgnoreCase(
+          queryResp.headers,
+          'x-goog-upload-size-received',
+        )?.trim();
+        final receivedOffset = int.tryParse(receivedRaw ?? '');
+        if (receivedOffset == null ||
+            receivedOffset < 0 ||
+            receivedOffset > bytes.length) {
+          throw FormatException(
+            '$errorPrefix: サーバーから有効な受信オフセットを取得できませんでした。',
+          );
+        }
+        currentOffset = receivedOffset;
+        needsQuery = false;
+      }
+
+      if (attempt > 0) {
+        onStatusUpdate?.call(
+          'Files API アップロードを再開中 (offset=$currentOffset, $attempt/$_maxRetries)...',
+        );
+      }
+
+      final remainingBytes = currentOffset == 0
+          ? bytes
+          : Uint8List.sublistView(bytes, currentOffset);
+      final command = currentOffset == bytes.length
+          ? 'finalize'
+          : 'upload, finalize';
+      lastResponse = null;
+
+      try {
+        final response = await _sendRequestCancellable(
+          method: 'POST',
+          uri: uploadUri,
+          headers: {
+            'Content-Length': '${remainingBytes.length}',
+            'X-Goog-Upload-Offset': '$currentOffset',
+            'X-Goog-Upload-Command': command,
+          },
+          body: remainingBytes,
+          timeout: timeout,
+          maxResponseBytes: _maxMetadataResponseBytes,
+          cancelToken: cancelToken,
+          secondaryToken: secondaryToken,
+        );
+        lastResponse = response;
+        lastTransportError = null;
+      } on _CancelledException {
+        rethrow;
+      } on TimeoutException catch (e) {
+        lastTransportError = e;
+        if (attempt < _maxRetries &&
+            !_isCancelled(cancelToken, secondaryToken)) {
+          needsQuery = true;
+          final delayMs = _computeRetryDelayMs(attempt: attempt);
+          final ok = await _delayCancellable(
+            delayMs,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          if (!ok) throw const _CancelledException();
+          continue;
+        }
+        break;
+      } on http.ClientException catch (e) {
+        lastTransportError = e;
+        if (attempt < _maxRetries &&
+            !_isCancelled(cancelToken, secondaryToken)) {
+          needsQuery = true;
+          final delayMs = _computeRetryDelayMs(attempt: attempt);
+          final ok = await _delayCancellable(
+            delayMs,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          if (!ok) throw const _CancelledException();
+          continue;
+        }
+        break;
+      } on IOException catch (e) {
+        lastTransportError = e;
+        if (attempt < _maxRetries &&
+            !_isCancelled(cancelToken, secondaryToken)) {
+          needsQuery = true;
+          final delayMs = _computeRetryDelayMs(attempt: attempt);
+          final ok = await _delayCancellable(
+            delayMs,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+          );
+          if (!ok) throw const _CancelledException();
+          continue;
+        }
+        break;
+      }
+
+      if (_isCancelled(cancelToken, secondaryToken)) {
+        throw const _CancelledException();
+      }
+      final resp = lastResponse;
+      if (resp.statusCode == 404 || resp.statusCode == 410) {
+        throw const _ResumableSessionRestartException(
+          'Upload session expired',
+        );
+      }
+      if (_idempotentRetryableStatusCodes.contains(resp.statusCode)) {
+        final delayMs = _computeRetryDelayMs(
+          attempt: attempt,
+          retryAfterHeader: _headerValueIgnoreCase(resp.headers, 'retry-after'),
+        );
+        if (resp.statusCode == 429 && attempt < _maxRetries) {
+          _recordRateLimitCooldown(_filesUploadCooldownScope, delayMs);
+        }
+        if (attempt < _maxRetries) {
+          needsQuery = true;
           final ok = await _delayCancellable(
             delayMs,
             cancelToken: cancelToken,
@@ -762,15 +1633,90 @@ class GeminiApiService {
       }
       break;
     }
-    if (response == null) {
+
+    final finalResp = lastResponse;
+    if (finalResp == null) {
       throw FormatException(
-        '$errorPrefix (${_formatTransportError(lastTransportError ?? '不明なエラー')})',
+        '$errorPrefix (${_formatTransportError(lastTransportError ?? '不明なエラー', apiKey: apiKey)})',
       );
     }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw FormatException('$errorPrefix (${response.statusCode})');
+    if (finalResp.statusCode < 200 || finalResp.statusCode >= 300) {
+      throw FormatException(
+        await _formatApiErrorBody(
+          finalResp,
+          prefix: errorPrefix,
+          apiKey: apiKey,
+        ),
+      );
     }
-    return response;
+    _clearExpiredCooldown(_filesUploadCooldownScope);
+    return finalResp;
+  }
+
+  Future<({String name, String uri, String mimeType})>
+  _waitForUploadedFileActive({
+    required String name,
+    required String uri,
+    required String mimeType,
+    required String apiKey,
+    GeminiCancelToken? cancelToken,
+    GeminiCancelToken? secondaryToken,
+    void Function(String status)? onStatusUpdate,
+  }) async {
+    if (!_validFileNamePattern.hasMatch(name)) {
+      throw const FormatException('Files API レスポンスのファイル名が不正です。');
+    }
+    var currentUri = uri;
+    var currentMime = mimeType;
+    for (var attempt = 1; attempt <= _maxFileStatePollAttempts; attempt++) {
+      onStatusUpdate?.call(
+        'Files API ファイル処理を待機中 ($attempt/$_maxFileStatePollAttempts)...',
+      );
+      final ok = await _delayCancellable(
+        _fileStatePollDelayMs,
+        cancelToken: cancelToken,
+        secondaryToken: secondaryToken,
+      );
+      if (!ok) throw const _CancelledException();
+      final pollResp = await _sendRequestCancellable(
+        method: 'GET',
+        uri: Uri.parse('$_filesBaseUrl/$name'),
+        headers: {'x-goog-api-key': apiKey},
+        timeout: const Duration(seconds: 15),
+        maxResponseBytes: _maxMetadataResponseBytes,
+        cancelToken: cancelToken,
+        secondaryToken: secondaryToken,
+      );
+      if (pollResp.statusCode < 200 || pollResp.statusCode >= 300) {
+        throw FormatException(
+          await _formatApiErrorBody(
+            pollResp,
+            prefix: 'Files API 状態確認エラー',
+            apiKey: apiKey,
+          ),
+        );
+      }
+      final decoded = await _decodeResponseJson(pollResp.bodyBytes);
+      final rawFile = decoded?['file'];
+      final fileMap = rawFile is Map<String, dynamic> ? rawFile : decoded;
+      final state = fileMap?['state']?.toString().trim().toUpperCase() ?? '';
+      final updatedUri = fileMap?['uri']?.toString().trim() ?? '';
+      final updatedMime = fileMap?['mimeType']?.toString().trim() ?? '';
+      if (updatedUri.isNotEmpty) currentUri = updatedUri;
+      if (updatedMime.isNotEmpty) currentMime = updatedMime;
+      if (state == 'ACTIVE') {
+        if (currentUri.isEmpty) {
+          throw const FormatException('Files API レスポンスに file URI が含まれていませんでした。');
+        }
+        return (name: name, uri: currentUri, mimeType: currentMime);
+      }
+      if (state != 'PROCESSING') {
+        throw FormatException(
+          'Files API ファイルの準備に失敗しました (state: ${_sanitizeErrorMessage(state.isEmpty ? 'UNKNOWN' : state, apiKey: apiKey)})。',
+        );
+      }
+    }
+    throw const FormatException('Files API ファイルの処理がタイムアウトしました (PROCESSING)。');
   }
 
   Future<({String name, String uri, String mimeType})>
@@ -781,84 +1727,123 @@ class GeminiApiService {
     required Uint8List bytes,
     GeminiCancelToken? cancelToken,
     GeminiCancelToken? secondaryToken,
+    void Function(String status)? onStatusUpdate,
   }) async {
     final trimmedKey = apiKey.trim();
-    final startResp = await _sendUploadPostWithRetry(
-      uri: Uri.parse(_filesUploadUrl),
-      headers: {
-        'x-goog-api-key': trimmedKey,
-        'X-Goog-Upload-Protocol': 'resumable',
-        'X-Goog-Upload-Command': 'start',
-        'X-Goog-Upload-Header-Content-Length': '${bytes.length}',
-        'X-Goog-Upload-Header-Content-Type': mimeType,
-        'Content-Type': 'application/json',
-      },
-      body: jsonEncode({
-        'file': {'display_name': fileName},
-      }),
-      timeout: const Duration(seconds: 30),
-      errorPrefix: 'Files API アップロード開始エラー',
-      cancelToken: cancelToken,
-      secondaryToken: secondaryToken,
-    );
-    final rawUploadUrl =
-        _headerValueIgnoreCase(startResp.headers, 'x-goog-upload-url')
-            ?.trim() ??
-        '';
-    final uploadUri = Uri.tryParse(rawUploadUrl);
-    final uploadHost = uploadUri == null
-        ? ''
-        : AppSettings.canonicalHost(uploadUri.host);
-    final isAllowedUploadHost =
-        uploadHost == 'generativelanguage.googleapis.com' ||
-        uploadHost.endsWith('.googleapis.com');
-    if (uploadUri == null ||
-        uploadUri.scheme.toLowerCase() != 'https' ||
-        uploadUri.userInfo.isNotEmpty ||
-        (uploadUri.hasPort && uploadUri.port != 443) ||
-        !isAllowedUploadHost) {
-      throw const FormatException('Files API から有効なアップロード URI を取得できませんでした。');
-    }
-
-    final uploadResp = await _sendUploadPostWithRetry(
-      uri: uploadUri,
-      headers: {
-        'Content-Length': '${bytes.length}',
-        'X-Goog-Upload-Offset': '0',
-        'X-Goog-Upload-Command': 'upload, finalize',
-      },
-      body: bytes,
-      timeout: const Duration(seconds: 120),
-      errorPrefix: 'Files API ファイル送信エラー',
-      cancelToken: cancelToken,
-      secondaryToken: secondaryToken,
-    );
-    final respText = utf8.decode(uploadResp.bodyBytes, allowMalformed: true);
-    final decoded = _tryDecodeJson(respText);
-    final rawFile = decoded?['file'];
-    final fileMap = rawFile is Map<String, dynamic> ? rawFile : decoded;
-    final name = fileMap?['name']?.toString().trim() ?? '';
-    final uri = fileMap?['uri']?.toString().trim() ?? '';
-    final serverMime =
-        fileMap?['mimeType']?.toString().trim() ?? mimeType;
-    if (uri.isEmpty) {
-      if (name.isNotEmpty) {
-        await _cleanupUploadedFiles([name], apiKey: trimmedKey);
+    const maxSessionRestarts = 1;
+    for (var sessionAttempt = 0;
+        sessionAttempt <= maxSessionRestarts;
+        sessionAttempt++) {
+      final startResp = await _sendUploadStartWithRetry(
+        uri: Uri.parse(_filesUploadUrl),
+        headers: {
+          'x-goog-api-key': trimmedKey,
+          'X-Goog-Upload-Protocol': 'resumable',
+          'X-Goog-Upload-Command': 'start',
+          'X-Goog-Upload-Header-Content-Length': '${bytes.length}',
+          'X-Goog-Upload-Header-Content-Type': mimeType,
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'file': {'display_name': fileName},
+        }),
+        apiKey: trimmedKey,
+        cancelToken: cancelToken,
+        secondaryToken: secondaryToken,
+        onStatusUpdate: onStatusUpdate,
+      );
+      final rawUploadUrl =
+          _headerValueIgnoreCase(startResp.headers, 'x-goog-upload-url') ?? '';
+      if (!_isValidResumableUploadUrl(rawUploadUrl)) {
+        throw const FormatException('Files API から有効なアップロード URI を取得できませんでした。');
       }
-      throw const FormatException('Files API レスポンスに file URI が含まれていませんでした。');
+      final uploadUri = Uri.parse(rawUploadUrl.trim());
+
+      final _BoundedHttpResponse uploadResp;
+      try {
+        uploadResp = await _sendUploadFinalizeWithResume(
+          uploadUri: uploadUri,
+          bytes: bytes,
+          apiKey: trimmedKey,
+          timeout: const Duration(seconds: 120),
+          errorPrefix: 'Files API ファイル送信エラー',
+          cancelToken: cancelToken,
+          secondaryToken: secondaryToken,
+          onStatusUpdate: onStatusUpdate,
+        );
+      } on _ResumableSessionRestartException {
+        if (sessionAttempt < maxSessionRestarts &&
+            !_isCancelled(cancelToken, secondaryToken)) {
+          onStatusUpdate?.call(
+            'Files API アップロードセッションをやり直しています...',
+          );
+          continue;
+        }
+        throw const FormatException('Files API アップロードセッションが失効しました。');
+      }
+
+      final uploadStatus =
+          _headerValueIgnoreCase(uploadResp.headers, 'x-goog-upload-status')
+              ?.trim()
+              .toLowerCase() ??
+          '';
+      if (uploadStatus.isNotEmpty && uploadStatus != 'final') {
+        throw FormatException(
+          'Files API アップロードが完了状態ではありません (status: ${_sanitizeErrorMessage(uploadStatus, apiKey: trimmedKey)})。',
+        );
+      }
+
+      final decoded = await _decodeResponseJson(uploadResp.bodyBytes);
+      final rawFile = decoded?['file'];
+      final fileMap = rawFile is Map<String, dynamic> ? rawFile : decoded;
+      final name = fileMap?['name']?.toString().trim() ?? '';
+      final uri = fileMap?['uri']?.toString().trim() ?? '';
+      final state = fileMap?['state']?.toString().trim().toUpperCase() ?? '';
+      final serverMime =
+          fileMap?['mimeType']?.toString().trim() ?? mimeType;
+      final effectiveMime = serverMime.isEmpty ? mimeType : serverMime;
+      if (uri.isEmpty) {
+        if (name.isNotEmpty) {
+          await _cleanupUploadedFiles([name], apiKey: trimmedKey);
+        }
+        throw const FormatException('Files API レスポンスに file URI が含まれていませんでした。');
+      }
+      if (state == 'PROCESSING') {
+        try {
+          return await _waitForUploadedFileActive(
+            name: name,
+            uri: uri,
+            mimeType: effectiveMime,
+            apiKey: trimmedKey,
+            cancelToken: cancelToken,
+            secondaryToken: secondaryToken,
+            onStatusUpdate: onStatusUpdate,
+          );
+        } catch (_) {
+          if (name.isNotEmpty) {
+            await _cleanupUploadedFiles([name], apiKey: trimmedKey);
+          }
+          rethrow;
+        }
+      }
+      if (state.isNotEmpty && state != 'ACTIVE') {
+        if (name.isNotEmpty) {
+          await _cleanupUploadedFiles([name], apiKey: trimmedKey);
+        }
+        throw FormatException(
+          'Files API ファイルが使用可能状態ではありません (state: ${_sanitizeErrorMessage(state, apiKey: trimmedKey)})。',
+        );
+      }
+      return (name: name, uri: uri, mimeType: effectiveMime);
     }
-    return (
-      name: name,
-      uri: uri,
-      mimeType: serverMime.isEmpty ? mimeType : serverMime,
-    );
+    throw const FormatException('Files API アップロードセッションが失効しました。');
   }
 
   Future<void> _cleanupUploadedFiles(
     List<String> fileNames, {
     required String apiKey,
   }) async {
-    if (_isDisposed || fileNames.isEmpty) return;
+    if (fileNames.isEmpty) return;
     final trimmedKey = apiKey.trim();
     if (trimmedKey.isEmpty) return;
     final validNames = [
@@ -867,6 +1852,8 @@ class GeminiApiService {
     ];
     if (validNames.isEmpty) return;
 
+    // Deliberately detached from _isDisposed / _cancelWaiters so remote Files API
+    // objects are still cleaned up when the service is disposed mid-flight.
     final acquired = _acquireClient();
     final useTransient = acquired.isTransient;
     final client = acquired.client;
@@ -880,23 +1867,24 @@ class GeminiApiService {
       }
     }
 
-    void onAbort() {
+    final totalTimeoutTimer = Timer(const Duration(seconds: 15), () {
       closeClient();
       if (!done.isCompleted) done.complete();
-    }
+    });
 
-    final timeoutTimer = Timer(const Duration(seconds: 15), onAbort);
-    _activeTimers.add(timeoutTimer);
-    _cancelWaiters.add(onAbort);
     try {
       unawaited(
         Future.wait(
           validNames.map((name) async {
-            if (_isDisposed) return;
             try {
-              await client.delete(
-                Uri.parse('$_filesBaseUrl/$name'),
+              await _sendRequestCancellable(
+                method: 'DELETE',
+                uri: Uri.parse('$_filesBaseUrl/$name'),
                 headers: {'x-goog-api-key': trimmedKey},
+                timeout: const Duration(seconds: 6),
+                maxResponseBytes: _maxMetadataResponseBytes,
+                ignoreDisposed: true,
+                detachedClient: client,
               );
             } catch (_) {}
           }),
@@ -906,9 +1894,7 @@ class GeminiApiService {
       );
       await done.future;
     } finally {
-      _activeTimers.remove(timeoutTimer);
-      timeoutTimer.cancel();
-      _cancelWaiters.remove(onAbort);
+      totalTimeoutTimer.cancel();
       closeClient();
     }
   }
@@ -917,11 +1903,33 @@ class GeminiApiService {
     if (headerValue == null) return null;
     final trimmed = headerValue.trim();
     if (trimmed.isEmpty) return null;
-    final seconds = int.tryParse(trimmed);
-    if (seconds != null) {
-      if (seconds <= 0) return 0;
-      if (seconds >= _maxRetryDelayMs ~/ 1000) return _maxRetryDelayMs;
-      return seconds * 1000;
+    final match = _retryAfterSecondsPattern.firstMatch(trimmed);
+    if (match != null) {
+      final sign = match.group(1) ?? '';
+      if (sign == '-') return null;
+      final intPart = match.group(2)!;
+      final fracPart = match.group(3);
+      final wholeSeconds = BigInt.tryParse(intPart);
+      if (wholeSeconds == null) return null;
+      final maxSeconds = BigInt.from(_maxRetryDelayMs ~/ 1000);
+      if (wholeSeconds >= maxSeconds) return _maxRetryDelayMs;
+      var totalMs = wholeSeconds.toInt() * 1000;
+      if (fracPart != null && fracPart.isNotEmpty) {
+        final padded = fracPart.length >= 3
+            ? fracPart.substring(0, 3)
+            : fracPart.padRight(3, '0');
+        var extraMs = int.parse(padded);
+        if (fracPart.length > 3) {
+          for (var i = 3; i < fracPart.length; i++) {
+            if (fracPart.codeUnitAt(i) != 0x30) {
+              extraMs += 1;
+              break;
+            }
+          }
+        }
+        totalMs += extraMs;
+      }
+      return totalMs.clamp(0, _maxRetryDelayMs);
     }
     try {
       final retryAt = HttpDate.parse(trimmed);
@@ -947,37 +1955,55 @@ class GeminiApiService {
       0,
       _maxRetryDelayMs,
     );
-    if (retryAfterMs != null && retryAfterMs > backoffWithJitter) {
-      return retryAfterMs;
+    if (retryAfterMs != null && retryAfterMs > 0) {
+      final raJitterRange = max(1, min(1000, (retryAfterMs * 0.1).round()));
+      final retryAfterWithJitter = (retryAfterMs + _random.nextInt(raJitterRange))
+          .clamp(0, _maxRetryDelayMs);
+      if (retryAfterWithJitter > backoffWithJitter) {
+        return retryAfterWithJitter;
+      }
     }
     return backoffWithJitter;
   }
 
-  void _recordRateLimitCooldown(int delayMs) {
+  void _recordRateLimitCooldown(String scope, int delayMs) {
     if (delayMs <= 0) return;
     final candidate = DateTime.now().add(Duration(milliseconds: delayMs));
-    final current = _rateLimitCooldownUntil;
+    final current = _rateLimitCooldownUntilByScope[scope];
     if (current == null || candidate.isAfter(current)) {
-      _rateLimitCooldownUntil = candidate;
+      _rateLimitCooldownUntilByScope[scope] = candidate;
+    }
+  }
+
+  void _clearExpiredCooldown(String scope) {
+    final cooldownUntil = _rateLimitCooldownUntilByScope[scope];
+    if (cooldownUntil == null || !cooldownUntil.isAfter(DateTime.now())) {
+      _rateLimitCooldownUntilByScope.remove(scope);
     }
   }
 
   Future<bool> _waitForSharedCooldownIfNeeded({
+    required String cooldownScope,
     void Function(String status)? onStatusUpdate,
     GeminiCancelToken? cancelToken,
     GeminiCancelToken? secondaryToken,
   }) async {
     while (!_isCancelled(cancelToken, secondaryToken)) {
-      final until = _rateLimitCooldownUntil;
+      final until = _rateLimitCooldownUntilByScope[cooldownScope];
       if (until == null) return true;
       final remainingMs = until.difference(DateTime.now()).inMilliseconds;
       if (remainingMs <= 0) return true;
-      final clampedMs = remainingMs.clamp(0, _maxRetryDelayMs);
+      final baseWaitMs = remainingMs.clamp(0, _maxRetryDelayMs);
+      final wakeupJitterRange = max(1, min(250, baseWaitMs ~/ 10));
+      final waitMs = (baseWaitMs + _random.nextInt(wakeupJitterRange)).clamp(
+        0,
+        _maxRetryDelayMs,
+      );
       onStatusUpdate?.call(
-        'レート制限クールダウン中 (${(clampedMs / 1000).toStringAsFixed(1)}s)...',
+        'レート制限クールダウン中 (${(waitMs / 1000).toStringAsFixed(1)}s)...',
       );
       final ok = await _delayCancellable(
-        clampedMs,
+        waitMs,
         cancelToken: cancelToken,
         secondaryToken: secondaryToken,
       );
@@ -999,6 +2025,7 @@ class GeminiApiService {
     double? temperature,
     bool autoResizeReferenceImages = false,
     bool useFilesApiFallback = false,
+    bool retryOnTimeout = false,
     GeminiCancelToken? cancelToken,
     void Function(String status)? onStatusUpdate,
   }) async {
@@ -1015,6 +2042,7 @@ class GeminiApiService {
       temperature: temperature,
       autoResizeReferenceImages: autoResizeReferenceImages,
       useFilesApiFallback: useFilesApiFallback,
+      retryOnTimeout: retryOnTimeout,
       cancelToken: cancelToken,
       onStatusUpdate: onStatusUpdate,
     );
@@ -1049,7 +2077,23 @@ class GeminiApiService {
     return null;
   }
 
-  String _buildRequestBodyJson({
+  static int _estimateRequestBodySize({
+    required String prompt,
+    required List<Map<String, dynamic>> referenceParts,
+    String? systemInstruction,
+  }) {
+    var estimate = prompt.length + (systemInstruction?.length ?? 0);
+    for (final part in referenceParts) {
+      final inline = part['inlineData'];
+      if (inline is Map) {
+        final data = inline['data'];
+        if (data is String) estimate += data.length;
+      }
+    }
+    return estimate;
+  }
+
+  Future<String> _buildRequestBodyJsonAsync({
     required String prompt,
     required List<Map<String, dynamic>> referenceParts,
     required String aspectRatio,
@@ -1057,7 +2101,7 @@ class GeminiApiService {
     String? thinkingLevel,
     String? systemInstruction,
     double? temperature,
-  }) {
+  }) async {
     final parts = <Map<String, dynamic>>[];
     if (prompt.trim().isNotEmpty) {
       parts.add({'text': prompt.trim()});
@@ -1099,6 +2143,14 @@ class GeminiApiService {
           'thinkingConfig': {'thinkingLevel': thinkingLevelWireValue},
       },
     };
+    final estimatedSize = _estimateRequestBodySize(
+      prompt: prompt,
+      referenceParts: referenceParts,
+      systemInstruction: systemInstruction,
+    );
+    if (estimatedSize >= _computeThresholdBytes) {
+      return compute(_encodeJsonPayload, body);
+    }
     return jsonEncode(body);
   }
 
@@ -1115,13 +2167,16 @@ class GeminiApiService {
     double? temperature,
     bool autoResizeReferenceImages = false,
     bool useFilesApiFallback = false,
+    bool retryOnTimeout = false,
     List<Map<String, dynamic>>? preEncodedReferenceParts,
     String? preEncodedBody,
+    bool ownsUploads = true,
     GeminiCancelToken? cancelToken,
     GeminiCancelToken? secondaryToken,
     void Function(String status)? onStatusUpdate,
   }) async {
     final stopwatch = Stopwatch()..start();
+    final trimmedKey = apiKey.trim();
     if (_isCancelled(cancelToken, secondaryToken)) {
       stopwatch.stop();
       return GeminiImageGenerationResult(
@@ -1148,10 +2203,9 @@ class GeminiApiService {
     }
 
     final normalizedModelId = AppSettings.normalizeModelId(modelId);
+    final cooldownScope = _modelCooldownScope(normalizedModelId);
     final uploadedFilesOwnedHere = <String>[];
-    // In parallel mode the caller uploads once, so this pane must not delete
-    // files that later panes still reference.
-    final canCleanupUploadsHere = preEncodedReferenceParts == null;
+    final canCleanupUploadsHere = ownsUploads && preEncodedReferenceParts == null;
 
     try {
       final String encodedBody;
@@ -1164,7 +2218,7 @@ class GeminiApiService {
         } else {
           final prepared = await _prepareReferenceParts(
             referenceImages: referenceImages,
-            apiKey: apiKey,
+            apiKey: trimmedKey,
             autoResizeReferenceImages: autoResizeReferenceImages,
             useFilesApiFallback: useFilesApiFallback,
             cancelToken: cancelToken,
@@ -1183,7 +2237,7 @@ class GeminiApiService {
             errorMessage: '処理がキャンセルされました。',
           );
         }
-        encodedBody = _buildRequestBodyJson(
+        encodedBody = await _buildRequestBodyJsonAsync(
           prompt: prompt,
           referenceParts: referenceParts,
           aspectRatio: aspectRatio,
@@ -1199,190 +2253,27 @@ class GeminiApiService {
       );
       final headers = {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey.trim(),
+        'x-goog-api-key': trimmedKey,
       };
 
-      http.Response? response;
-      Object? lastTransportError;
-      for (var attempt = 0; attempt <= _maxRetries; attempt++) {
-        if (_isCancelled(cancelToken, secondaryToken)) {
-          stopwatch.stop();
-          return GeminiImageGenerationResult(
-            paneIndex: paneIndex,
-            durationMs: stopwatch.elapsedMilliseconds,
-            isCancelled: true,
-            errorMessage: '処理がキャンセルされました。',
-          );
-        }
-
-        final cooldownOk = await _waitForSharedCooldownIfNeeded(
-          onStatusUpdate: onStatusUpdate,
-          cancelToken: cancelToken,
-          secondaryToken: secondaryToken,
-        );
-        if (!cooldownOk || _isCancelled(cancelToken, secondaryToken)) {
-          stopwatch.stop();
-          return GeminiImageGenerationResult(
-            paneIndex: paneIndex,
-            durationMs: stopwatch.elapsedMilliseconds,
-            isCancelled: true,
-            errorMessage: '処理がキャンセルされました。',
-          );
-        }
-
-        if (attempt > 0) {
-          onStatusUpdate?.call('リトライ送信中 ($attempt/$_maxRetries)...');
-        }
-
-        try {
-          response = await _sendPostCancellable(
-            uri: uri,
-            headers: headers,
-            body: encodedBody,
-            timeout: const Duration(seconds: 120),
-            cancelToken: cancelToken,
-            secondaryToken: secondaryToken,
-          );
-          lastTransportError = null;
-        } on _CancelledException {
-          rethrow;
-        } on TimeoutException catch (e) {
-          lastTransportError = e;
-          if (attempt < _maxRetries &&
-              !_isCancelled(cancelToken, secondaryToken)) {
-            final delayMs = _computeRetryDelayMs(attempt: attempt);
-            onStatusUpdate?.call(
-              'タイムアウト: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
-            );
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-              secondaryToken: secondaryToken,
-            );
-            if (!ok) {
-              stopwatch.stop();
-              return GeminiImageGenerationResult(
-                paneIndex: paneIndex,
-                durationMs: stopwatch.elapsedMilliseconds,
-                isCancelled: true,
-                errorMessage: '処理がキャンセルされました。',
-              );
-            }
-            continue;
-          }
-          rethrow;
-        } on http.ClientException catch (e) {
-          lastTransportError = e;
-          if (attempt < _maxRetries &&
-              !_isCancelled(cancelToken, secondaryToken)) {
-            final delayMs = _computeRetryDelayMs(attempt: attempt);
-            onStatusUpdate?.call(
-              '通信エラー: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
-            );
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-              secondaryToken: secondaryToken,
-            );
-            if (!ok) {
-              stopwatch.stop();
-              return GeminiImageGenerationResult(
-                paneIndex: paneIndex,
-                durationMs: stopwatch.elapsedMilliseconds,
-                isCancelled: true,
-                errorMessage: '処理がキャンセルされました。',
-              );
-            }
-            continue;
-          }
-          rethrow;
-        } on IOException catch (e) {
-          lastTransportError = e;
-          if (attempt < _maxRetries &&
-              !_isCancelled(cancelToken, secondaryToken)) {
-            final delayMs = _computeRetryDelayMs(attempt: attempt);
-            onStatusUpdate?.call(
-              '通信エラー: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
-            );
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-              secondaryToken: secondaryToken,
-            );
-            if (!ok) {
-              stopwatch.stop();
-              return GeminiImageGenerationResult(
-                paneIndex: paneIndex,
-                durationMs: stopwatch.elapsedMilliseconds,
-                isCancelled: true,
-                errorMessage: '処理がキャンセルされました。',
-              );
-            }
-            continue;
-          }
-          rethrow;
-        }
-
-        if (_isCancelled(cancelToken, secondaryToken)) {
-          stopwatch.stop();
-          return GeminiImageGenerationResult(
-            paneIndex: paneIndex,
-            durationMs: stopwatch.elapsedMilliseconds,
-            isCancelled: true,
-            errorMessage: '処理がキャンセルされました。',
-          );
-        }
-
-        if (_retryableStatusCodes.contains(response.statusCode)) {
-          final delayMs = _computeRetryDelayMs(
-            attempt: attempt,
-            retryAfterHeader: _headerValueIgnoreCase(
-              response.headers,
-              'retry-after',
-            ),
-          );
-          if (response.statusCode == 429 && attempt < _maxRetries) {
-            _recordRateLimitCooldown(delayMs);
-          }
-          if (attempt < _maxRetries) {
-            final reason = response.statusCode == 429
-                ? 'レート制限(429)'
-                : 'サーバー混雑(${response.statusCode})';
-            onStatusUpdate?.call(
-              '$reason: ${(delayMs / 1000).toStringAsFixed(1)}s後に再試行 (${attempt + 1}/$_maxRetries)',
-            );
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-              secondaryToken: secondaryToken,
-            );
-            if (!ok) {
-              stopwatch.stop();
-              return GeminiImageGenerationResult(
-                paneIndex: paneIndex,
-                durationMs: stopwatch.elapsedMilliseconds,
-                isCancelled: true,
-                errorMessage: '処理がキャンセルされました。',
-              );
-            }
-            continue;
-          }
-        }
-        break;
-      }
-
-      if (response == null) {
-        stopwatch.stop();
-        return GeminiImageGenerationResult(
-          paneIndex: paneIndex,
-          durationMs: stopwatch.elapsedMilliseconds,
-          errorMessage:
-              '通信エラー: ${lastTransportError != null ? _formatTransportError(lastTransportError) : '不明なエラー'}',
-        );
-      }
+      final outcome = await _executePostWithRetry(
+        uri: uri,
+        headers: headers,
+        body: encodedBody,
+        timeout: const Duration(seconds: 120),
+        maxResponseBytes: _maxGenerateImageResponseBytes,
+        cooldownScope: cooldownScope,
+        isIdempotent: false,
+        retryOnTimeout: retryOnTimeout,
+        retryAttemptLabel: 'リトライ送信中',
+        apiKey: trimmedKey,
+        cancelToken: cancelToken,
+        secondaryToken: secondaryToken,
+        onStatusUpdate: onStatusUpdate,
+      );
 
       stopwatch.stop();
-      if (_isCancelled(cancelToken, secondaryToken)) {
+      if (outcome.cancelled || _isCancelled(cancelToken, secondaryToken)) {
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
@@ -1390,35 +2281,44 @@ class GeminiApiService {
           errorMessage: '処理がキャンセルされました。',
         );
       }
+      final response = outcome.response;
+      if (response == null) {
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage:
+              '通信エラー: ${outcome.lastTransportError != null ? _formatTransportError(outcome.lastTransportError!, apiKey: trimmedKey) : '不明なエラー'}',
+        );
+      }
 
-      final responseText = utf8.decode(
-        response.bodyBytes,
-        allowMalformed: true,
-      );
-      final decoded = _tryDecodeJson(responseText);
+      if (_isRedirectStatus(response.statusCode)) {
+        return GeminiImageGenerationResult(
+          paneIndex: paneIndex,
+          durationMs: stopwatch.elapsedMilliseconds,
+          errorMessage:
+              'リダイレクト応答 (${response.statusCode}) はセキュリティ保護のため拒否されました。',
+        );
+      }
+
+      final decoded = await _decodeResponseJson(response.bodyBytes);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final errorObj = decoded?['error'];
-        final apiMsg = (errorObj is Map ? errorObj['message'] : null)
-                ?.toString() ??
-            'HTTP ${response.statusCode}';
-        final prefix = switch (response.statusCode) {
-          429 => 'レート制限 (429)',
-          401 || 403 => 'アクセス制限/権限エラー (${response.statusCode})',
-          _ => 'API エラー (${response.statusCode})',
-        };
+        final rawApiMsg =
+            (errorObj is Map ? errorObj['message'] : null)?.toString();
+        final apiMsg = rawApiMsg != null && rawApiMsg.trim().isNotEmpty
+            ? _sanitizeErrorMessage(rawApiMsg, apiKey: trimmedKey)
+            : 'HTTP ${response.statusCode}';
+        final prefix = _classifyHttpErrorPrefix(response.statusCode);
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
           errorMessage: '$prefix: $apiMsg',
         );
       }
-      // A successful request only proves the cooldown is over for this pane.
-      // Do not clear a fresher 429 cooldown recorded by another parallel pane,
-      // otherwise the remaining panes retry immediately and amplify the limit.
-      final cooldownUntil = _rateLimitCooldownUntil;
-      if (cooldownUntil == null || !cooldownUntil.isAfter(DateTime.now())) {
-        _rateLimitCooldownUntil = null;
-      }
+
+      // A successful request only proves the cooldown is over for this scope.
+      // Do not clear a fresher 429 cooldown recorded by another parallel pane.
+      _clearExpiredCooldown(cooldownScope);
 
       if (decoded == null) {
         return GeminiImageGenerationResult(
@@ -1428,17 +2328,37 @@ class GeminiApiService {
         );
       }
 
+      final usageMetadata = GeminiUsageMetadata.tryParse(decoded['usageMetadata']);
       final candidates = decoded['candidates'];
       if (candidates is! List || candidates.isEmpty) {
         final feedback = decoded['promptFeedback'];
-        final blockReason = (feedback is Map ? feedback['blockReason'] : null)
-            ?.toString();
+        final blockReason = feedback is Map
+            ? feedback['blockReason']?.toString().trim()
+            : null;
+        final blockReasonMessage = feedback is Map
+            ? feedback['blockReasonMessage']?.toString().trim()
+            : null;
+        if ((blockReason != null && blockReason.isNotEmpty) ||
+            (blockReasonMessage != null && blockReasonMessage.isNotEmpty)) {
+          final safeReason = blockReason != null && blockReason.isNotEmpty
+              ? _sanitizeErrorMessage(blockReason, apiKey: trimmedKey)
+              : 'UNKNOWN';
+          final safeDetail =
+              blockReasonMessage != null && blockReasonMessage.isNotEmpty
+                  ? ' - ${_sanitizeErrorMessage(blockReasonMessage, apiKey: trimmedKey)}'
+                  : '';
+          return GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: stopwatch.elapsedMilliseconds,
+            errorMessage: '安全フィルタによりブロックされました ($safeReason)$safeDetail',
+            usageMetadata: usageMetadata,
+          );
+        }
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
-          errorMessage: blockReason != null
-              ? '安全フィルタによりブロックされました ($blockReason)'
-              : 'レスポンスに候補が含まれていませんでした。',
+          errorMessage: 'レスポンスに候補が含まれていませんでした。',
+          usageMetadata: usageMetadata,
         );
       }
 
@@ -1453,6 +2373,7 @@ class GeminiApiService {
       final textBuffer = StringBuffer();
       var sawEmptyImageData = false;
       var sawCorruptBase64 = false;
+      var sawInvalidImageData = false;
 
       for (final part in responseParts) {
         if (part is! Map) continue;
@@ -1464,20 +2385,28 @@ class GeminiApiService {
         if (inlineData is Map && inlineData['data'] is String) {
           final rawMime =
               (inlineData['mimeType'] ?? inlineData['mime_type'])?.toString();
-          final trimmedMime = rawMime?.trim().toLowerCase() ?? '';
-          final isSupportedImageMime =
-              trimmedMime.isEmpty ||
-              (trimmedMime.startsWith('image/') &&
-                  !trimmedMime.contains('svg'));
-          if (isSupportedImageMime) {
+          final rawDataString = inlineData['data'] as String;
+          final hasDeclaredMime =
+              rawMime != null && rawMime.trim().isNotEmpty;
+          final normalizedDeclaredMime = hasDeclaredMime
+              ? ImageMediaUtils.tryStripDataUriAndValidate(
+                  'AA==',
+                  declaredMime: rawMime,
+                )?.mimeType
+              : null;
+          if (hasDeclaredMime && normalizedDeclaredMime == null) {
+            sawInvalidImageData = true;
+          } else if (rawDataString.trim().isEmpty) {
+            sawEmptyImageData = true;
+          } else {
             try {
-              final rawData = ImageMediaUtils.normalizeBase64Data(
-                inlineData['data'] as String,
+              final args = (
+                raw: rawDataString,
+                declaredMime: normalizedDeclaredMime,
               );
-              final decodedBytes =
-                  rawData.length >= _computeBase64ThresholdLength
-                  ? await compute(base64Decode, rawData)
-                  : base64Decode(rawData);
+              final validated = rawDataString.length >= _computeThresholdBytes
+                  ? await compute(_validateStripAndDecodeBase64, args)
+                  : _validateStripAndDecodeBase64(args);
               if (_isCancelled(cancelToken, secondaryToken)) {
                 return GeminiImageGenerationResult(
                   paneIndex: paneIndex,
@@ -1486,16 +2415,35 @@ class GeminiApiService {
                   errorMessage: '処理がキャンセルされました。',
                 );
               }
-              if (decodedBytes.isEmpty) {
+              if (validated == null) {
+                if (rawDataString.trim().toLowerCase().startsWith('data:') &&
+                    rawDataString.trim().endsWith(',')) {
+                  sawEmptyImageData = true;
+                } else {
+                  sawInvalidImageData = true;
+                }
+              } else if (validated.bytes.isEmpty) {
                 sawEmptyImageData = true;
-                continue;
-              }
-              final safeMime = ImageMediaUtils.sanitizeMimeType(rawMime);
-              if (imageBytes == null) {
-                imageBytes = decodedBytes;
-                mimeType = safeMime;
               } else {
-                extraImages.add((bytes: decodedBytes, mimeType: safeMime));
+                final detectedMime =
+                    ImageMediaUtils.detectImageMimeFromBytes(validated.bytes);
+                final effectiveMime = validated.mimeType;
+                if (detectedMime == null ||
+                    (effectiveMime != null &&
+                        !ImageMediaUtils.isMatchingRasterMime(
+                          effectiveMime,
+                          validated.bytes,
+                        ))) {
+                  sawInvalidImageData = true;
+                } else {
+                  final safeMime = effectiveMime ?? detectedMime;
+                  if (imageBytes == null) {
+                    imageBytes = validated.bytes;
+                    mimeType = safeMime;
+                  } else {
+                    extraImages.add((bytes: validated.bytes, mimeType: safeMime));
+                  }
+                }
               }
             } on FormatException {
               sawCorruptBase64 = true;
@@ -1503,40 +2451,61 @@ class GeminiApiService {
           }
         }
         if (part['text'] is String) {
-          if (textBuffer.isNotEmpty) textBuffer.writeln();
-          textBuffer.write(part['text']);
+          textBuffer.write(part['text'] as String);
         }
       }
 
       if (imageBytes == null) {
+        final finishReason = firstCandidate is Map
+            ? firstCandidate['finishReason']?.toString().trim()
+            : null;
+        final safeCaption = textBuffer.isEmpty ? null : textBuffer.toString();
+        final finishSuffix =
+            finishReason != null &&
+                    finishReason.isNotEmpty &&
+                    finishReason != 'STOP'
+                ? ' (finishReason: ${_sanitizeErrorMessage(finishReason, apiKey: trimmedKey)})'
+                : '';
         if (sawCorruptBase64) {
           return GeminiImageGenerationResult(
             paneIndex: paneIndex,
             durationMs: stopwatch.elapsedMilliseconds,
-            captionText: textBuffer.isEmpty ? null : textBuffer.toString(),
-            errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。',
+            captionText: safeCaption,
+            errorMessage: 'API レスポンスの画像データ（Base64）が破損しています。$finishSuffix',
+            usageMetadata: usageMetadata,
+          );
+        }
+        if (sawInvalidImageData) {
+          return GeminiImageGenerationResult(
+            paneIndex: paneIndex,
+            durationMs: stopwatch.elapsedMilliseconds,
+            captionText: safeCaption,
+            errorMessage: 'API レスポンスの画像データ形式が不正または未対応です。$finishSuffix',
+            usageMetadata: usageMetadata,
           );
         }
         if (sawEmptyImageData) {
           return GeminiImageGenerationResult(
             paneIndex: paneIndex,
             durationMs: stopwatch.elapsedMilliseconds,
-            captionText: textBuffer.isEmpty ? null : textBuffer.toString(),
-            errorMessage: 'API レスポンスの画像データが空でした。',
+            captionText: safeCaption,
+            errorMessage: 'API レスポンスの画像データが空でした。$finishSuffix',
+            usageMetadata: usageMetadata,
           );
         }
-        final finishReason = firstCandidate is Map
-            ? firstCandidate['finishReason']?.toString()
-            : null;
+        final sanitizedText = textBuffer.isNotEmpty
+            ? _sanitizeErrorMessage(textBuffer.toString(), apiKey: trimmedKey)
+            : '';
         return GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: stopwatch.elapsedMilliseconds,
-          captionText: textBuffer.isEmpty ? null : textBuffer.toString(),
-          errorMessage: textBuffer.isNotEmpty
-              ? '画像が返されませんでした（テキスト応答: ${textBuffer.toString()}）'
-              : (finishReason != null && finishReason != 'STOP'
-                    ? '画像が返されませんでした (finishReason: $finishReason)'
+          captionText: safeCaption,
+          errorMessage: sanitizedText.isNotEmpty
+              ? '画像が返されませんでした（テキスト応答: $sanitizedText）$finishSuffix'
+              : (finishSuffix.isNotEmpty
+                    ? '画像が返されませんでした$finishSuffix'
                     : 'レスポンスに画像データが含まれていませんでした。'),
+          usageMetadata: usageMetadata,
         );
       }
 
@@ -1549,6 +2518,7 @@ class GeminiApiService {
           extraImages,
         ),
         captionText: textBuffer.isEmpty ? null : textBuffer.toString(),
+        usageMetadata: usageMetadata,
       );
     } on _CancelledException {
       stopwatch.stop();
@@ -1568,12 +2538,10 @@ class GeminiApiService {
           errorMessage: '処理がキャンセルされました。',
         );
       }
-      // Reference/size/format validation errors are user-facing, not
-      // transport failures.
       return GeminiImageGenerationResult(
         paneIndex: paneIndex,
         durationMs: stopwatch.elapsedMilliseconds,
-        errorMessage: e.message,
+        errorMessage: _sanitizeErrorMessage(e.message, apiKey: trimmedKey),
       );
     } catch (e) {
       stopwatch.stop();
@@ -1588,11 +2556,11 @@ class GeminiApiService {
       return GeminiImageGenerationResult(
         paneIndex: paneIndex,
         durationMs: stopwatch.elapsedMilliseconds,
-        errorMessage: '通信エラー: ${_formatTransportError(e)}',
+        errorMessage: '通信エラー: ${_formatTransportError(e, apiKey: trimmedKey)}',
       );
     } finally {
       if (canCleanupUploadsHere && uploadedFilesOwnedHere.isNotEmpty) {
-        await _cleanupUploadedFiles(uploadedFilesOwnedHere, apiKey: apiKey);
+        await _cleanupUploadedFiles(uploadedFilesOwnedHere, apiKey: trimmedKey);
       }
     }
   }
@@ -1610,6 +2578,7 @@ class GeminiApiService {
     double? temperature,
     bool autoResizeReferenceImages = false,
     bool useFilesApiFallback = false,
+    bool retryOnTimeout = false,
     Map<int, String>? perPanePrompts,
     Map<int, String>? perPaneModelIds,
     Map<int, String?>? perPaneImageSizes,
@@ -1624,9 +2593,17 @@ class GeminiApiService {
     if (paneIndices.isEmpty) {
       return const [];
     }
+    final uniquePaneIndices = <int>[];
+    final seenPaneIndices = <int>{};
+    for (final idx in paneIndices) {
+      if (seenPaneIndices.add(idx)) {
+        uniquePaneIndices.add(idx);
+      }
+    }
+
     if (_isCancelled(cancelToken)) {
       final results = <GeminiImageGenerationResult>[];
-      for (final paneIndex in paneIndices) {
+      for (final paneIndex in uniquePaneIndices) {
         final cancelled = GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: 0,
@@ -1639,6 +2616,7 @@ class GeminiApiService {
       return results;
     }
 
+    final trimmedKey = apiKey.trim();
     String resolvePanePrompt(int paneIndex) =>
         (perPanePrompts?[paneIndex] ?? prompt).trim();
     String resolvePaneModelId(int paneIndex) =>
@@ -1660,7 +2638,7 @@ class GeminiApiService {
     }
 
     final paneValidationErrors = <int, String>{};
-    for (final paneIndex in paneIndices) {
+    for (final paneIndex in uniquePaneIndices) {
       final err = _validateInputs(
         apiKey: apiKey,
         modelId: resolvePaneModelId(paneIndex),
@@ -1671,9 +2649,9 @@ class GeminiApiService {
         paneValidationErrors[paneIndex] = err;
       }
     }
-    if (paneValidationErrors.length == paneIndices.length) {
+    if (paneValidationErrors.length == uniquePaneIndices.length) {
       final results = <GeminiImageGenerationResult>[];
-      for (final paneIndex in paneIndices) {
+      for (final paneIndex in uniquePaneIndices) {
         final result = GeminiImageGenerationResult(
           paneIndex: paneIndex,
           durationMs: 0,
@@ -1685,11 +2663,11 @@ class GeminiApiService {
       return results;
     }
 
-    List<Map<String, dynamic>> preEncodedReferenceParts = const [];
+    List<Map<String, dynamic>>? preEncodedReferenceParts;
     final uploadedFileNames = <String>[];
     if (referenceImages.isNotEmpty) {
       final activePrepPanes = [
-        for (final p in paneIndices)
+        for (final p in uniquePaneIndices)
           if (!paneValidationErrors.containsKey(p)) p,
       ];
       final prepCancelToken = GeminiCancelToken();
@@ -1720,7 +2698,7 @@ class GeminiApiService {
       try {
         final prepared = await _prepareReferenceParts(
           referenceImages: referenceImages,
-          apiKey: apiKey,
+          apiKey: trimmedKey,
           autoResizeReferenceImages: autoResizeReferenceImages,
           useFilesApiFallback: useFilesApiFallback,
           cancelToken: prepCancelToken,
@@ -1728,53 +2706,82 @@ class GeminiApiService {
               ? null
               : (status) {
                   for (final pane in activePrepPanes) {
+                    if (_isCancelled(cancelToken, perPaneCancelTokens?[pane])) {
+                      continue;
+                    }
                     onPaneStatusUpdate(pane, status);
                   }
                 },
         );
-        preEncodedReferenceParts = prepared.parts;
+        preEncodedReferenceParts = List<Map<String, dynamic>>.of(prepared.parts);
         uploadedFileNames.addAll(prepared.uploadedFileNames);
       } on _CancelledException {
         final results = <GeminiImageGenerationResult>[];
-        for (final paneIndex in paneIndices) {
-          final cancelled = GeminiImageGenerationResult(
-            paneIndex: paneIndex,
-            durationMs: 0,
-            isCancelled: true,
-            errorMessage: '処理がキャンセルされました。',
-          );
-          await onPaneCompleted?.call(cancelled);
-          results.add(cancelled);
+        for (final paneIndex in uniquePaneIndices) {
+          final existingErr = paneValidationErrors[paneIndex];
+          final result = existingErr != null
+              ? GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  errorMessage: existingErr,
+                )
+              : GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  isCancelled: true,
+                  errorMessage: '処理がキャンセルされました。',
+                );
+          await onPaneCompleted?.call(result);
+          results.add(result);
         }
         return results;
       } on FormatException catch (e) {
-        final cancelled = _isCancelled(cancelToken, prepCancelToken);
-        final msg = cancelled ? '処理がキャンセルされました。' : e.message;
+        final globalCancelled = _isCancelled(cancelToken, prepCancelToken);
+        final safeMsg = _sanitizeErrorMessage(e.message, apiKey: trimmedKey);
         final results = <GeminiImageGenerationResult>[];
-        for (final paneIndex in paneIndices) {
-          final result = GeminiImageGenerationResult(
-            paneIndex: paneIndex,
-            durationMs: 0,
-            isCancelled: cancelled,
-            errorMessage: msg,
-          );
+        for (final paneIndex in uniquePaneIndices) {
+          final existingErr = paneValidationErrors[paneIndex];
+          final paneCancelled =
+              globalCancelled ||
+              (perPaneCancelTokens?[paneIndex]?.isCancelled ?? false);
+          final result = existingErr != null
+              ? GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  errorMessage: existingErr,
+                )
+              : GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  isCancelled: paneCancelled,
+                  errorMessage: paneCancelled ? '処理がキャンセルされました。' : safeMsg,
+                );
           await onPaneCompleted?.call(result);
           results.add(result);
         }
         return results;
       } catch (e) {
-        final cancelled = _isCancelled(cancelToken, prepCancelToken);
-        final msg = cancelled
-            ? '処理がキャンセルされました。'
-            : '参照画像の読み込みに失敗しました: ${_formatTransportError(e)}';
+        final globalCancelled = _isCancelled(cancelToken, prepCancelToken);
+        final safeMsg =
+            '参照画像の読み込みに失敗しました: ${_formatTransportError(e, apiKey: trimmedKey)}';
         final results = <GeminiImageGenerationResult>[];
-        for (final paneIndex in paneIndices) {
-          final result = GeminiImageGenerationResult(
-            paneIndex: paneIndex,
-            durationMs: 0,
-            isCancelled: cancelled,
-            errorMessage: msg,
-          );
+        for (final paneIndex in uniquePaneIndices) {
+          final existingErr = paneValidationErrors[paneIndex];
+          final paneCancelled =
+              globalCancelled ||
+              (perPaneCancelTokens?[paneIndex]?.isCancelled ?? false);
+          final result = existingErr != null
+              ? GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  errorMessage: existingErr,
+                )
+              : GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  isCancelled: paneCancelled,
+                  errorMessage: paneCancelled ? '処理がキャンセルされました。' : safeMsg,
+                );
           await onPaneCompleted?.call(result);
           results.add(result);
         }
@@ -1789,130 +2796,193 @@ class GeminiApiService {
       }
     }
 
+    Object? firstError;
+    StackTrace? firstStack;
+    final resultsBySlot = List<GeminiImageGenerationResult?>.filled(
+      uniquePaneIndices.length,
+      null,
+    );
+
     try {
       if (_isCancelled(cancelToken)) {
         final results = <GeminiImageGenerationResult>[];
-        for (final paneIndex in paneIndices) {
-          final cancelled = GeminiImageGenerationResult(
-            paneIndex: paneIndex,
-            durationMs: 0,
-            isCancelled: true,
-            errorMessage: '処理がキャンセルされました。',
-          );
-          await onPaneCompleted?.call(cancelled);
-          results.add(cancelled);
+        for (final paneIndex in uniquePaneIndices) {
+          final existingErr = paneValidationErrors[paneIndex];
+          final result = existingErr != null
+              ? GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  errorMessage: existingErr,
+                )
+              : GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  isCancelled: true,
+                  errorMessage: '処理がキャンセルされました。',
+                );
+          await onPaneCompleted?.call(result);
+          results.add(result);
         }
         return results;
       }
 
       final basePrompt = prompt.trim();
       final baseModelId = AppSettings.normalizeModelId(modelId);
-      String? sharedEncodedBody;
+      Future<String>? sharedEncodedBodyFuture;
+      final activePaneCount = uniquePaneIndices
+          .where((p) => !paneValidationErrors.containsKey(p))
+          .length;
+      var remainingBodyBuilders = activePaneCount;
+
+      void releaseSharedRefPartsIfDone() {
+        remainingBodyBuilders--;
+        if (remainingBodyBuilders <= 0) {
+          preEncodedReferenceParts?.clear();
+          preEncodedReferenceParts = null;
+          sharedEncodedBodyFuture = null;
+        }
+      }
 
       final safeStaggerMs = staggerIntervalMs < 0 ? 0 : staggerIntervalMs;
-      final futures = <Future<GeminiImageGenerationResult>>[];
-      for (var order = 0; order < paneIndices.length; order++) {
-        final paneIndex = paneIndices[order];
+      var activeOrder = 0;
+      final futures = <Future<void>>[];
+
+      for (var slot = 0; slot < uniquePaneIndices.length; slot++) {
+        final paneIndex = uniquePaneIndices[slot];
         final paneCancelToken = perPaneCancelTokens?[paneIndex];
-        final delayMs = order * safeStaggerMs;
+        final hasValidationErr = paneValidationErrors.containsKey(paneIndex);
+        final delayMs = hasValidationErr ? 0 : (activeOrder++) * safeStaggerMs;
+
         futures.add(() async {
-          final paneValidationErr = paneValidationErrors[paneIndex];
-          if (paneValidationErr != null) {
-            final errResult = GeminiImageGenerationResult(
-              paneIndex: paneIndex,
-              durationMs: 0,
-              errorMessage: paneValidationErr,
-            );
-            await onPaneCompleted?.call(errResult);
-            return errResult;
-          }
-          if (delayMs > 0) {
-            final shouldProceed = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-              secondaryToken: paneCancelToken,
-            );
-            if (!shouldProceed) {
+          try {
+            final paneValidationErr = paneValidationErrors[paneIndex];
+            if (paneValidationErr != null) {
+              final errResult = GeminiImageGenerationResult(
+                paneIndex: paneIndex,
+                durationMs: 0,
+                errorMessage: paneValidationErr,
+              );
+              resultsBySlot[slot] = errResult;
+              await onPaneCompleted?.call(errResult);
+              return;
+            }
+            if (delayMs > 0) {
+              final shouldProceed = await _delayCancellable(
+                delayMs,
+                cancelToken: cancelToken,
+                secondaryToken: paneCancelToken,
+              );
+              if (!shouldProceed) {
+                releaseSharedRefPartsIfDone();
+                final cancelled = GeminiImageGenerationResult(
+                  paneIndex: paneIndex,
+                  durationMs: 0,
+                  isCancelled: true,
+                  errorMessage: '処理がキャンセルされました。',
+                );
+                resultsBySlot[slot] = cancelled;
+                await onPaneCompleted?.call(cancelled);
+                return;
+              }
+            }
+            if (_isCancelled(cancelToken, paneCancelToken)) {
+              releaseSharedRefPartsIfDone();
               final cancelled = GeminiImageGenerationResult(
                 paneIndex: paneIndex,
                 durationMs: 0,
                 isCancelled: true,
                 errorMessage: '処理がキャンセルされました。',
               );
+              resultsBySlot[slot] = cancelled;
               await onPaneCompleted?.call(cancelled);
-              return cancelled;
+              return;
+            }
+
+            final panePrompt = resolvePanePrompt(paneIndex);
+            final paneModelId = resolvePaneModelId(paneIndex);
+            final paneImageSize = resolvePaneImageSize(paneIndex);
+            final paneThinkingLevel = resolvePaneThinkingLevel(paneIndex);
+            final matchesSharedBody =
+                panePrompt == basePrompt &&
+                paneModelId == baseModelId &&
+                paneImageSize == imageSize &&
+                paneThinkingLevel == thinkingLevel;
+            final refParts = preEncodedReferenceParts ?? const [];
+            final String bodyForPane;
+            if (matchesSharedBody) {
+              bodyForPane = await (sharedEncodedBodyFuture ??=
+                  _buildRequestBodyJsonAsync(
+                    prompt: basePrompt,
+                    referenceParts: refParts,
+                    aspectRatio: aspectRatio,
+                    imageSize: imageSize,
+                    thinkingLevel: thinkingLevel,
+                    systemInstruction: systemInstruction,
+                    temperature: temperature,
+                  ));
+            } else {
+              bodyForPane = await _buildRequestBodyJsonAsync(
+                prompt: panePrompt,
+                referenceParts: refParts,
+                aspectRatio: aspectRatio,
+                imageSize: paneImageSize,
+                thinkingLevel: paneThinkingLevel,
+                systemInstruction: systemInstruction,
+                temperature: temperature,
+              );
+            }
+            releaseSharedRefPartsIfDone();
+
+            onPaneStarted?.call(paneIndex);
+            final result = await _generateSingleImageInternal(
+              paneIndex: paneIndex,
+              apiKey: trimmedKey,
+              modelId: paneModelId,
+              prompt: panePrompt,
+              referenceImages: referenceImages,
+              aspectRatio: aspectRatio,
+              imageSize: paneImageSize,
+              thinkingLevel: paneThinkingLevel,
+              systemInstruction: systemInstruction,
+              temperature: temperature,
+              autoResizeReferenceImages: autoResizeReferenceImages,
+              useFilesApiFallback: useFilesApiFallback,
+              retryOnTimeout: retryOnTimeout,
+              preEncodedBody: bodyForPane,
+              ownsUploads: false,
+              cancelToken: cancelToken,
+              secondaryToken: paneCancelToken,
+              onStatusUpdate: onPaneStatusUpdate == null
+                  ? null
+                  : (status) => onPaneStatusUpdate(paneIndex, status),
+            );
+            resultsBySlot[slot] = result;
+            await onPaneCompleted?.call(result);
+          } catch (e, st) {
+            if (firstError == null) {
+              firstError = e;
+              firstStack = st;
             }
           }
-          if (_isCancelled(cancelToken, paneCancelToken)) {
-            final cancelled = GeminiImageGenerationResult(
-              paneIndex: paneIndex,
-              durationMs: 0,
-              isCancelled: true,
-              errorMessage: '処理がキャンセルされました。',
-            );
-            await onPaneCompleted?.call(cancelled);
-            return cancelled;
-          }
-          final panePrompt = resolvePanePrompt(paneIndex);
-          final paneModelId = resolvePaneModelId(paneIndex);
-          final paneImageSize = resolvePaneImageSize(paneIndex);
-          final paneThinkingLevel = resolvePaneThinkingLevel(paneIndex);
-          final matchesSharedBody =
-              panePrompt == basePrompt &&
-              paneModelId == baseModelId &&
-              paneImageSize == imageSize &&
-              paneThinkingLevel == thinkingLevel;
-          final bodyForPane = matchesSharedBody
-              ? (sharedEncodedBody ??= _buildRequestBodyJson(
-                  prompt: basePrompt,
-                  referenceParts: preEncodedReferenceParts,
-                  aspectRatio: aspectRatio,
-                  imageSize: imageSize,
-                  thinkingLevel: thinkingLevel,
-                  systemInstruction: systemInstruction,
-                  temperature: temperature,
-                ))
-              : _buildRequestBodyJson(
-                  prompt: panePrompt,
-                  referenceParts: preEncodedReferenceParts,
-                  aspectRatio: aspectRatio,
-                  imageSize: paneImageSize,
-                  thinkingLevel: paneThinkingLevel,
-                  systemInstruction: systemInstruction,
-                  temperature: temperature,
-                );
-          onPaneStarted?.call(paneIndex);
-          final result = await _generateSingleImageInternal(
-            paneIndex: paneIndex,
-            apiKey: apiKey,
-            modelId: paneModelId,
-            prompt: panePrompt,
-            referenceImages: referenceImages,
-            aspectRatio: aspectRatio,
-            imageSize: paneImageSize,
-            thinkingLevel: paneThinkingLevel,
-            systemInstruction: systemInstruction,
-            temperature: temperature,
-            autoResizeReferenceImages: autoResizeReferenceImages,
-            useFilesApiFallback: useFilesApiFallback,
-            preEncodedReferenceParts: preEncodedReferenceParts,
-            preEncodedBody: bodyForPane,
-            cancelToken: cancelToken,
-            secondaryToken: paneCancelToken,
-            onStatusUpdate: onPaneStatusUpdate == null
-                ? null
-                : (status) => onPaneStatusUpdate(paneIndex, status),
-          );
-          await onPaneCompleted?.call(result);
-          return result;
         }());
       }
-      return await Future.wait(futures);
+      // Wait for every sibling pane to settle before finally deletes shared
+      // Gemini Files API URIs.
+      await Future.wait(futures);
     } finally {
+      preEncodedReferenceParts?.clear();
+      preEncodedReferenceParts = null;
       if (uploadedFileNames.isNotEmpty) {
-        await _cleanupUploadedFiles(uploadedFileNames, apiKey: apiKey);
+        await _cleanupUploadedFiles(uploadedFileNames, apiKey: trimmedKey);
       }
     }
+
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
+    return resultsBySlot.whereType<GeminiImageGenerationResult>().toList(
+      growable: false,
+    );
   }
 
   static const String promptOptimizationSystemInstruction =
@@ -1929,6 +2999,57 @@ class GeminiApiService {
       'Output only the optimized prompt text. Do not include explanations, '
       'quotes, prefixes, or markdown fences.';
 
+  static Map<String, int> _extractVariationGroupCounts(String input) {
+    final counts = <String, int>{};
+    final stack = <_BraceFrame>[];
+    for (var i = 0; i < input.length; i++) {
+      final ch = input.codeUnitAt(i);
+      if (ch == 0x5C && i + 1 < input.length) {
+        // Skip escaped character.
+        i++;
+        continue;
+      }
+      if (ch == 0x7B) {
+        // '{'
+        stack.add(_BraceFrame(i));
+      } else if (ch == 0x7C) {
+        // '|'
+        if (stack.isNotEmpty) {
+          stack.last.hasPipe = true;
+        }
+      } else if (ch == 0x7D) {
+        // '}'
+        if (stack.isNotEmpty) {
+          final frame = stack.removeLast();
+          if (frame.hasPipe) {
+            if (stack.isEmpty) {
+              final group = input.substring(frame.start, i + 1);
+              counts[group] = (counts[group] ?? 0) + 1;
+            } else {
+              stack.last.hasPipe = true;
+            }
+          }
+        }
+      }
+    }
+    return counts;
+  }
+
+  static bool _preservesAllVariationGroups({
+    required String originalPrompt,
+    required String optimizedPrompt,
+  }) {
+    final expected = _extractVariationGroupCounts(originalPrompt);
+    if (expected.isEmpty) return true;
+    final actual = _extractVariationGroupCounts(optimizedPrompt);
+    for (final entry in expected.entries) {
+      if ((actual[entry.key] ?? 0) < entry.value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Rewrites [prompt] into a clearer, more specific prompt using a Gemini
   /// text model. Returns a failed result (never throws) for validation,
   /// transport, API, or empty-response errors.
@@ -1936,6 +3057,7 @@ class GeminiApiService {
     required String apiKey,
     required String prompt,
     String? modelId,
+    bool retryOnTimeout = false,
     GeminiCancelToken? cancelToken,
     void Function(String status)? onStatusUpdate,
   }) async {
@@ -1949,11 +3071,15 @@ class GeminiApiService {
       );
     }
 
-    GeminiPromptOptimizationResult failure(String message) {
+    GeminiPromptOptimizationResult failure(
+      String message, {
+      GeminiUsageMetadata? usageMetadata,
+    }) {
       stopwatch.stop();
       return GeminiPromptOptimizationResult(
         durationMs: stopwatch.elapsedMilliseconds,
         errorMessage: message,
+        usageMetadata: usageMetadata,
       );
     }
 
@@ -1979,8 +3105,20 @@ class GeminiApiService {
     if (trimmedPrompt.isEmpty) {
       return failure('最適化するプロンプトを入力してください。');
     }
+    if (trimmedPrompt.length > _maxPromptInputLength) {
+      return failure(
+        '最適化するプロンプトが長すぎます（最大$_maxPromptInputLength文字）。',
+      );
+    }
 
+    final cooldownScope = _modelCooldownScope(normalizedModelId);
     try {
+      final generationConfig = <String, dynamic>{
+        'temperature': 0.2,
+        'maxOutputTokens': _maxOptimizeOutputTokens,
+        if (normalizedModelId.startsWith('gemini-2.5-flash'))
+          'thinkingConfig': {'thinkingBudget': 0},
+      };
       final body = jsonEncode({
         'systemInstruction': {
           'parts': [
@@ -1995,7 +3133,7 @@ class GeminiApiService {
             ],
           },
         ],
-        'generationConfig': {'temperature': 0.2},
+        'generationConfig': generationConfig,
       });
       final uri = Uri.parse(
         '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}:generateContent',
@@ -2005,134 +3143,80 @@ class GeminiApiService {
         'x-goog-api-key': trimmedKey,
       };
 
-      http.Response? response;
-      Object? lastTransportError;
-      for (var attempt = 0; attempt <= _maxRetries; attempt++) {
-        if (_isCancelled(cancelToken)) return cancelledResult();
-        final cooldownOk = await _waitForSharedCooldownIfNeeded(
-          onStatusUpdate: onStatusUpdate,
-          cancelToken: cancelToken,
-        );
-        if (!cooldownOk || _isCancelled(cancelToken)) {
-          return cancelledResult();
-        }
-        if (attempt > 0) {
-          onStatusUpdate?.call(
-            'プロンプト最適化を再試行中 ($attempt/$_maxRetries)...',
-          );
-        }
-        response = null;
-        try {
-          response = await _sendPostCancellable(
-            uri: uri,
-            headers: headers,
-            body: body,
-            timeout: const Duration(seconds: 60),
-            cancelToken: cancelToken,
-          );
-          lastTransportError = null;
-        } on _CancelledException {
-          return cancelledResult();
-        } on TimeoutException catch (e) {
-          lastTransportError = e;
-          if (attempt < _maxRetries && !_isCancelled(cancelToken)) {
-            final delayMs = _computeRetryDelayMs(attempt: attempt);
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-            );
-            if (!ok) return cancelledResult();
-            continue;
-          }
-          break;
-        } on http.ClientException catch (e) {
-          lastTransportError = e;
-          if (attempt < _maxRetries && !_isCancelled(cancelToken)) {
-            final delayMs = _computeRetryDelayMs(attempt: attempt);
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-            );
-            if (!ok) return cancelledResult();
-            continue;
-          }
-          break;
-        } on IOException catch (e) {
-          lastTransportError = e;
-          if (attempt < _maxRetries && !_isCancelled(cancelToken)) {
-            final delayMs = _computeRetryDelayMs(attempt: attempt);
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-            );
-            if (!ok) return cancelledResult();
-            continue;
-          }
-          break;
-        }
+      final outcome = await _executePostWithRetry(
+        uri: uri,
+        headers: headers,
+        body: body,
+        timeout: const Duration(seconds: 60),
+        maxResponseBytes: _maxMetadataResponseBytes,
+        cooldownScope: cooldownScope,
+        isIdempotent: false,
+        retryOnTimeout: retryOnTimeout,
+        retryAttemptLabel: 'プロンプト最適化を再試行中',
+        apiKey: trimmedKey,
+        cancelToken: cancelToken,
+        onStatusUpdate: onStatusUpdate,
+      );
 
-        if (_isCancelled(cancelToken)) return cancelledResult();
-        final status = response.statusCode;
-        if (_retryableStatusCodes.contains(status)) {
-          final delayMs = _computeRetryDelayMs(
-            attempt: attempt,
-            retryAfterHeader: _headerValueIgnoreCase(
-              response.headers,
-              'retry-after',
-            ),
-          );
-          if (status == 429 && attempt < _maxRetries) {
-            _recordRateLimitCooldown(delayMs);
-          }
-          if (attempt < _maxRetries) {
-            final ok = await _delayCancellable(
-              delayMs,
-              cancelToken: cancelToken,
-            );
-            if (!ok) return cancelledResult();
-            continue;
-          }
-        }
-        break;
+      if (outcome.cancelled || _isCancelled(cancelToken)) {
+        return cancelledResult();
       }
-
+      final response = outcome.response;
       if (response == null) {
         return failure(
-          '通信エラー: ${lastTransportError != null ? _formatTransportError(lastTransportError) : '不明なエラー'}',
+          '通信エラー: ${outcome.lastTransportError != null ? _formatTransportError(outcome.lastTransportError!, apiKey: trimmedKey) : '不明なエラー'}',
         );
       }
-      if (_isCancelled(cancelToken)) return cancelledResult();
+      if (_isRedirectStatus(response.statusCode)) {
+        return failure(
+          'リダイレクト応答 (${response.statusCode}) はセキュリティ保護のため拒否されました。',
+        );
+      }
 
-      final responseText = utf8.decode(
-        response.bodyBytes,
-        allowMalformed: true,
-      );
-      final decoded = _tryDecodeJson(responseText);
+      final decoded = await _decodeResponseJson(response.bodyBytes);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final errorObj = decoded?['error'];
-        final apiMsg =
-            (errorObj is Map ? errorObj['message'] : null)?.toString() ??
-            'HTTP ${response.statusCode}';
-        final prefix = switch (response.statusCode) {
-          429 => 'レート制限 (429)',
-          401 || 403 => 'アクセス制限/権限エラー (${response.statusCode})',
-          _ => 'API エラー (${response.statusCode})',
-        };
+        final rawApiMsg =
+            (errorObj is Map ? errorObj['message'] : null)?.toString();
+        final apiMsg = rawApiMsg != null && rawApiMsg.trim().isNotEmpty
+            ? _sanitizeErrorMessage(rawApiMsg, apiKey: trimmedKey)
+            : 'HTTP ${response.statusCode}';
+        final prefix = _classifyHttpErrorPrefix(response.statusCode);
         return failure('$prefix: $apiMsg');
       }
+      _clearExpiredCooldown(cooldownScope);
+
       if (decoded == null) {
         return failure('API レスポンスの JSON 解析に失敗しました。');
       }
 
+      final usageMetadata = GeminiUsageMetadata.tryParse(decoded['usageMetadata']);
       final candidates = decoded['candidates'];
       if (candidates is! List || candidates.isEmpty) {
         final feedback = decoded['promptFeedback'];
-        final blockReason = (feedback is Map ? feedback['blockReason'] : null)
-            ?.toString();
+        final blockReason = feedback is Map
+            ? feedback['blockReason']?.toString().trim()
+            : null;
+        final blockReasonMessage = feedback is Map
+            ? feedback['blockReasonMessage']?.toString().trim()
+            : null;
+        if ((blockReason != null && blockReason.isNotEmpty) ||
+            (blockReasonMessage != null && blockReasonMessage.isNotEmpty)) {
+          final safeReason = blockReason != null && blockReason.isNotEmpty
+              ? _sanitizeErrorMessage(blockReason, apiKey: trimmedKey)
+              : 'UNKNOWN';
+          final safeDetail =
+              blockReasonMessage != null && blockReasonMessage.isNotEmpty
+                  ? ' - ${_sanitizeErrorMessage(blockReasonMessage, apiKey: trimmedKey)}'
+                  : '';
+          return failure(
+            '安全フィルタによりブロックされました ($safeReason)$safeDetail',
+            usageMetadata: usageMetadata,
+          );
+        }
         return failure(
-          blockReason != null
-              ? '安全フィルタによりブロックされました ($blockReason)'
-              : 'レスポンスに候補が含まれていませんでした。',
+          'レスポンスに候補が含まれていませんでした。',
+          usageMetadata: usageMetadata,
         );
       }
 
@@ -2144,52 +3228,88 @@ class GeminiApiService {
       for (final part in responseParts) {
         if (part is! Map || part['thought'] == true) continue;
         if (part['text'] is String) {
-          if (textBuffer.isNotEmpty) textBuffer.writeln();
-          textBuffer.write(part['text']);
+          textBuffer.write(part['text'] as String);
         }
       }
-      final optimized = _cleanOptimizedPrompt(textBuffer.toString());
+      final optimized = _cleanOptimizedPrompt(
+        textBuffer.toString(),
+        originalPrompt: trimmedPrompt,
+      );
       if (optimized.isEmpty) {
         final finishReason = firstCandidate is Map
-            ? firstCandidate['finishReason']?.toString()
+            ? firstCandidate['finishReason']?.toString().trim()
             : null;
         return failure(
-          finishReason != null && finishReason != 'STOP'
-              ? '最適化結果が空でした (finishReason: $finishReason)'
+          finishReason != null &&
+                  finishReason.isNotEmpty &&
+                  finishReason != 'STOP'
+              ? '最適化結果が空でした (finishReason: ${_sanitizeErrorMessage(finishReason, apiKey: trimmedKey)})'
               : '最適化結果が空でした。',
+          usageMetadata: usageMetadata,
+        );
+      }
+      if (optimized.length > _maxPromptOutputLength) {
+        return failure(
+          '最適化結果が長すぎるため破棄されました（最大$_maxPromptOutputLength文字）。',
+          usageMetadata: usageMetadata,
+        );
+      }
+      if (!_preservesAllVariationGroups(
+        originalPrompt: trimmedPrompt,
+        optimizedPrompt: optimized,
+      )) {
+        return failure(
+          'プロンプト最適化でバリエーション構文（{...|...}）が保持されなかったため、元のプロンプトを維持しました。',
+          usageMetadata: usageMetadata,
         );
       }
       stopwatch.stop();
       return GeminiPromptOptimizationResult(
         optimizedPrompt: optimized,
         durationMs: stopwatch.elapsedMilliseconds,
+        usageMetadata: usageMetadata,
       );
+    } on FormatException catch (e) {
+      if (_isCancelled(cancelToken)) return cancelledResult();
+      return failure(_sanitizeErrorMessage(e.message, apiKey: trimmedKey));
     } catch (e) {
       if (_isCancelled(cancelToken)) return cancelledResult();
-      return failure('通信エラー: ${_formatTransportError(e)}');
+      return failure('通信エラー: ${_formatTransportError(e, apiKey: trimmedKey)}');
     } finally {
       stopwatch.stop();
     }
   }
 
-  static String _cleanOptimizedPrompt(String raw) {
+  static String _cleanOptimizedPrompt(String raw, {String? originalPrompt}) {
     var text = raw.trim();
-    final fenced = RegExp(
-      r'^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$',
-    ).firstMatch(text);
-    if (fenced != null) {
-      text = fenced.group(1)!.trim();
+    final openMatch = _fencedBlockOpenPattern.firstMatch(text);
+    final closeMatch = _fencedBlockClosePattern.firstMatch(text);
+    if (openMatch != null &&
+        closeMatch != null &&
+        openMatch.end <= closeMatch.start) {
+      final inner = text.substring(openMatch.end, closeMatch.start);
+      if (!inner.contains('```')) {
+        text = inner.trim();
+      }
     } else if (text.length >= 6 &&
         text.startsWith('```') &&
         text.endsWith('```')) {
-      text = text.substring(3, text.length - 3).trim();
+      final inner = text.substring(3, text.length - 3);
+      if (!inner.contains('```')) {
+        text = inner.trim();
+      }
     }
     if (text.length >= 2) {
       final first = text[0];
       final last = text[text.length - 1];
       if ((first == '"' && last == '"') || (first == "'" && last == "'")) {
-        final inner = text.substring(1, text.length - 1).trim();
-        if (!inner.contains(first)) text = inner;
+        final orig = originalPrompt?.trim() ?? '';
+        final originalHadMatchingQuotes =
+            orig.length >= 2 && orig[0] == first && orig[orig.length - 1] == first;
+        if (!originalHadMatchingQuotes) {
+          final inner = text.substring(1, text.length - 1).trim();
+          if (!inner.contains(first)) text = inner;
+        }
       }
     }
     return text;
@@ -2198,8 +3318,9 @@ class GeminiApiService {
   Future<(bool ok, String message)> testConnection({
     required String apiKey,
     required String modelId,
+    GeminiCancelToken? cancelToken,
   }) async {
-    if (_isDisposed) {
+    if (_isCancelled(cancelToken)) {
       return (false, '接続テストはキャンセルされました。');
     }
     final trimmedKey = apiKey.trim();
@@ -2220,59 +3341,67 @@ class GeminiApiService {
       final uri = Uri.parse(
         '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}',
       );
-      final response = await _sendGetCancellable(
+      final response = await _sendRequestCancellable(
+        method: 'GET',
         uri: uri,
         headers: {'x-goog-api-key': trimmedKey},
         timeout: const Duration(seconds: 20),
+        maxResponseBytes: _maxMetadataResponseBytes,
+        cancelToken: cancelToken,
       );
-      if (_isDisposed) {
+      if (_isCancelled(cancelToken)) {
         return (false, '接続テストはキャンセルされました。');
       }
-      final responseText = utf8.decode(
-        response.bodyBytes,
-        allowMalformed: true,
-      );
-      final decoded = _tryDecodeJson(responseText);
+      if (_isRedirectStatus(response.statusCode)) {
+        return (
+          false,
+          '接続失敗 (${_classifyHttpErrorPrefix(response.statusCode)}): リダイレクト応答はセキュリティ保護のため拒否されました。',
+        );
+      }
+      final decoded = await _decodeResponseJson(response.bodyBytes);
       if (response.statusCode == 200) {
         if (decoded == null) {
           return (false, '接続失敗: API レスポンスの JSON 解析に失敗しました。');
         }
+        final rawDisplayName = decoded['displayName']?.toString();
         final displayName =
-            decoded['displayName']?.toString() ?? normalizedModelId;
+            rawDisplayName != null && rawDisplayName.trim().isNotEmpty
+                ? _sanitizeErrorMessage(
+                    rawDisplayName,
+                    apiKey: trimmedKey,
+                    maxLength: 120,
+                  )
+                : normalizedModelId;
         return (true, '接続成功: $displayName');
       }
       final errorObj = decoded?['error'];
-      final msg = (errorObj is Map ? errorObj['message'] : null)?.toString() ??
-          'HTTP ${response.statusCode}';
-      return (false, '接続失敗 (${response.statusCode}): $msg');
+      final rawMsg = (errorObj is Map ? errorObj['message'] : null)?.toString();
+      final msg = rawMsg != null && rawMsg.trim().isNotEmpty
+          ? _sanitizeErrorMessage(rawMsg, apiKey: trimmedKey)
+          : 'HTTP ${response.statusCode}';
+      return (
+        false,
+        '接続失敗 (${_classifyHttpErrorPrefix(response.statusCode)}): $msg',
+      );
     } on _CancelledException {
       return (false, '接続テストはキャンセルされました。');
-    } catch (e) {
-      if (_isDisposed) {
+    } on FormatException catch (e) {
+      if (_isCancelled(cancelToken)) {
         return (false, '接続テストはキャンセルされました。');
       }
-      return (false, '接続エラー: ${_formatTransportError(e)}');
-    }
-  }
-
-  static String _formatTransportError(Object error) {
-    if (error is http.ClientException) {
-      final uri = error.uri;
-      if (uri != null && (uri.hasQuery || uri.fragment.isNotEmpty)) {
-        final cleanUri = Uri(
-          scheme: uri.scheme.isEmpty ? null : uri.scheme,
-          userInfo: uri.userInfo.isEmpty ? null : uri.userInfo,
-          host: uri.host.isEmpty ? null : uri.host,
-          port: uri.hasPort ? uri.port : null,
-          path: uri.path,
-        );
-        return 'ClientException: ${error.message}, uri=$cleanUri';
+      return (false, '接続失敗: ${_sanitizeErrorMessage(e.message, apiKey: trimmedKey)}');
+    } catch (e) {
+      if (_isCancelled(cancelToken)) {
+        return (false, '接続テストはキャンセルされました。');
       }
+      return (false, '接続エラー: ${_formatTransportError(e, apiKey: trimmedKey)}');
     }
-    return error.toString();
   }
 
-  String? _headerValueIgnoreCase(Map<String, String> headers, String lowerKey) {
+  static String? _headerValueIgnoreCaseStatic(
+    Map<String, String> headers,
+    String lowerKey,
+  ) {
     final direct = headers[lowerKey];
     if (direct != null) return direct;
     for (final entry in headers.entries) {
@@ -2283,12 +3412,6 @@ class GeminiApiService {
     return null;
   }
 
-  Map<String, dynamic>? _tryDecodeJson(String raw) {
-    try {
-      final decoded = jsonDecode(raw);
-      return decoded is Map<String, dynamic> ? decoded : null;
-    } catch (_) {
-      return null;
-    }
-  }
+  String? _headerValueIgnoreCase(Map<String, String> headers, String lowerKey) =>
+      _headerValueIgnoreCaseStatic(headers, lowerKey);
 }

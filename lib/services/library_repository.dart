@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -74,11 +75,13 @@ class _ExportFileEntry {
     required this.sourceFile,
     required this.outName,
     required this.mimeType,
+    required this.exportJson,
   });
 
   final File sourceFile;
   final String outName;
   final String mimeType;
+  final Map<String, dynamic> exportJson;
 }
 
 class LibraryRepository {
@@ -102,6 +105,7 @@ class LibraryRepository {
   int _completedSaveSeq = 0;
   Database? _db;
   Future<Database>? _openingDb;
+  Future<void>? _closingFuture;
   int _openEpoch = 0;
   bool _isClosed = false;
 
@@ -160,7 +164,10 @@ class LibraryRepository {
   }
 
   Future<Database> _openDbInternal() async {
-    ensureInitialized();
+    final factory = databaseFactoryOverride;
+    if (factory == null) {
+      ensureInitialized();
+    }
 
     final String dbPath;
     if (databasePathOverride != null) {
@@ -171,7 +178,6 @@ class LibraryRepository {
       dbPath = p.join(supportDir.path, 'ai_studio_library.db');
     }
 
-    final factory = databaseFactoryOverride;
     final options = OpenDatabaseOptions(
       version: 3,
       onCreate: (db, version) async {
@@ -308,22 +314,29 @@ class LibraryRepository {
   }
 
   static final RegExp _invalidSessionIdChars = RegExp(r'[\x00-\x1F\x7F:<>\"|?*]');
+  static final RegExp _windowsReservedDeviceName = RegExp(
+    r'^(con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(\..*)?$',
+    caseSensitive: false,
+  );
+  static const int _maxSessionIdLength = 128;
 
   Directory _resolveSessionDir(Directory rootDir, String sessionId) {
     final trimmed = sessionId.trim();
     if (trimmed.isEmpty ||
         trimmed != sessionId ||
+        trimmed.length > _maxSessionIdLength ||
         trimmed.contains('/') ||
         trimmed.contains('\\') ||
         _invalidSessionIdChars.hasMatch(trimmed) ||
         trimmed == '.' ||
         trimmed == '..' ||
         trimmed.endsWith('.') ||
-        trimmed.endsWith(' ')) {
+        trimmed.endsWith(' ') ||
+        _windowsReservedDeviceName.hasMatch(trimmed)) {
       throw ArgumentError.value(sessionId, 'sessionId', 'Invalid session id');
     }
-    final rootCanonical = p.normalize(rootDir.absolute.path);
-    final candidate = p.normalize(p.join(rootCanonical, trimmed));
+    final rootCanonical = _normalizePathForCompare(rootDir.absolute.path);
+    final candidate = _normalizePathForCompare(p.join(rootCanonical, trimmed));
     if (!p.isWithin(rootCanonical, candidate)) {
       throw ArgumentError.value(
         sessionId,
@@ -332,6 +345,37 @@ class LibraryRepository {
       );
     }
     return Directory(candidate);
+  }
+
+  Future<Directory> _resolveVerifiedSessionDir(
+    Directory rootDir,
+    String sessionId,
+  ) async {
+    final sessionDir = _resolveSessionDir(rootDir, sessionId);
+    final entityType = await FileSystemEntity.type(
+      sessionDir.path,
+      followLinks: false,
+    );
+    if (entityType == FileSystemEntityType.link) {
+      throw ArgumentError.value(
+        sessionId,
+        'sessionId',
+        'Session directory must not be a symlink',
+      );
+    }
+    final resolvedRoot = await _resolveCanonicalPathOrNull(rootDir.path);
+    final resolvedSession = await _resolveCanonicalPathOrNull(sessionDir.path);
+    if (resolvedRoot == null || resolvedSession == null) {
+      throw StateError('Failed to resolve canonical storage path');
+    }
+    if (!p.isWithin(resolvedRoot, resolvedSession)) {
+      throw ArgumentError.value(
+        sessionId,
+        'sessionId',
+        'Session directory escapes storage root',
+      );
+    }
+    return sessionDir;
   }
 
   static String _escapeSqlLike(String input) {
@@ -393,7 +437,7 @@ class LibraryRepository {
     }
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
-    final sessionDir = _resolveSessionDir(rootDir, sessionId);
+    final sessionDir = await _resolveVerifiedSessionDir(rootDir, sessionId);
 
     _inFlightSaveSessionCounts[sessionId] =
         (_inFlightSaveSessionCounts[sessionId] ?? 0) + 1;
@@ -434,7 +478,11 @@ class LibraryRepository {
       );
 
       bool dirExistedBefore = false;
-      canonicalPath = _canonicalPathKey(filePath);
+      final resolvedRoot = await _resolveCanonicalPathOrNull(rootDir.path);
+      canonicalPath = (resolvedRoot != null
+              ? await _canonicalRelativeKeyOrNull(filePath, resolvedRoot)
+              : null) ??
+          _canonicalPathKey(filePath);
       _inFlightSavePaths.add(canonicalPath);
       pathRegistered = true;
       try {
@@ -538,12 +586,19 @@ class LibraryRepository {
 
     if (sessionRows.isEmpty) return [];
 
-    final sessionIds = sessionRows.map((row) => row['id'] as String).toList();
+    final sessionIds = <String>[
+      for (final row in sessionRows)
+        if (ModelParseUtils.tryString(row['id']) case final id?
+            when id.isNotEmpty)
+          id,
+    ];
+    if (sessionIds.isEmpty) return [];
     final imagesBySession = await _loadImagesForSessionIds(db, sessionIds);
 
     final sessions = <GenerationSession>[];
     for (final row in sessionRows) {
-      final sessionId = row['id'] as String;
+      final sessionId = ModelParseUtils.tryString(row['id']);
+      if (sessionId == null || sessionId.isEmpty) continue;
       final imgs = imagesBySession[sessionId] ?? const [];
       if (onlyWithImages && imgs.isEmpty) {
         continue;
@@ -587,7 +642,8 @@ class LibraryRepository {
         limit: 1,
       );
       if (rows.isEmpty) return null;
-      final sessionId = rows.first['id'] as String;
+      final sessionId = ModelParseUtils.tryString(rows.first['id']);
+      if (sessionId == null || sessionId.isEmpty) return null;
       final imagesBySession = await _loadImagesForSessionIds(db, [sessionId]);
       return GenerationSession.fromDbMap(
         rows.first,
@@ -679,9 +735,29 @@ class LibraryRepository {
   Future<void> deleteSession(String sessionId) async {
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
-    final sessionDir = _resolveSessionDir(rootDir, sessionId);
+    final sessionDir = await _resolveVerifiedSessionDir(rootDir, sessionId);
     await db.delete('sessions', where: 'id = ?', whereArgs: [sessionId]);
     await _deleteDirectoryWithRetry(sessionDir);
+  }
+
+  Future<void> _deleteFileWithRetry(File file) async {
+    const retryDelaysMs = [50, 100];
+    for (var attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      final type = await FileSystemEntity.type(file.path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return;
+      if (type != FileSystemEntityType.file) {
+        throw FileSystemException('Refusing to delete non-regular file');
+      }
+      try {
+        await file.delete();
+        return;
+      } on FileSystemException {
+        if (attempt >= retryDelaysMs.length) rethrow;
+        await Future<void>.delayed(
+          Duration(milliseconds: retryDelaysMs[attempt]),
+        );
+      }
+    }
   }
 
   Future<void> _deleteDirectoryWithRetry(Directory dir) async {
@@ -739,11 +815,36 @@ class LibraryRepository {
     // Include a short session tag so two batches created in the same millisecond
     // (or exported from a filtered/old library) cannot overwrite each other.
     final sessionTag = _sessionFileTag(session.id);
+    final rootDir = await _getImagesRootDir();
+    final resolvedRoot = await _resolveCanonicalPathOrNull(rootDir.path);
+    if (resolvedRoot == null) {
+      throw StateError('Failed to resolve canonical storage root');
+    }
 
     for (var i = 0; i < targets.length; i++) {
       final img = targets[i];
+      if (img.filePath.trim().isEmpty) continue;
+      final entityType = await FileSystemEntity.type(
+        img.filePath,
+        followLinks: false,
+      );
+      if (entityType != FileSystemEntityType.file) {
+        if (entityType != FileSystemEntityType.notFound) {
+          debugPrint(
+            'LibraryRepository: skipping non-regular export source '
+            '($entityType)',
+          );
+        }
+        continue;
+      }
+      final resolvedSource = await _resolveCanonicalPathOrNull(img.filePath);
+      if (resolvedSource == null || !p.isWithin(resolvedRoot, resolvedSource)) {
+        debugPrint(
+          'LibraryRepository: skipping export source outside storage root',
+        );
+        continue;
+      }
       final sourceFile = File(img.filePath);
-      if (!await sourceFile.exists()) continue;
       final safeMime = ImageMediaUtils.sanitizeMimeType(img.mimeType);
       var ext = p.extension(img.filePath);
       if (!_safeExtPattern.hasMatch(ext)) {
@@ -751,15 +852,17 @@ class LibraryRepository {
       }
       final outName =
           'aistudio_${timestamp}_${sessionTag}_pane${img.paneIndex + 1}_${i + 1}$ext';
+      final exportJson = img.toExportJson();
       entries.add(
         _ExportFileEntry(
           sourceFile: sourceFile,
           outName: outName,
           mimeType: safeMime,
+          exportJson: exportJson,
         ),
       );
       exportedItems.add({
-        ...img.toExportJson(),
+        ...exportJson,
         'exportedFileName': outName,
       });
     }
@@ -774,7 +877,7 @@ class LibraryRepository {
         'sourceMode': session.sourceMode.name,
         'modelId': session.modelId,
         'aspectRatio': session.aspectRatio,
-        'createdAt': session.createdAt.toIso8601String(),
+        'createdAt': session.createdAt.toUtc().toIso8601String(),
         'exportedCount': entries.length,
         'images': exportedItems,
       };
@@ -799,34 +902,100 @@ class LibraryRepository {
     final targetDir = Directory(targetDirectoryPath);
     await targetDir.create(recursive: true);
 
-    final createdFiles = <File>[];
+    final runTag = _uuid.v4().substring(0, 8);
+    final staged = <({File tempFile, File destFile, File backupFile})>[];
+    final backups = <({File destFile, File backupFile})>[];
+    final installedNew = <File>[];
+
     try {
-      for (final entry in plan.entries) {
-        final outFile = File(p.join(targetDir.path, entry.outName));
-        final existed = await outFile.exists();
-        if (!existed) {
-          createdFiles.add(outFile);
-        }
-        await entry.sourceFile.copy(outFile.path);
+      for (var i = 0; i < plan.entries.length; i++) {
+        final entry = plan.entries[i];
+        final destFile = File(p.join(targetDir.path, entry.outName));
+        final tempFile = File(
+          p.join(targetDir.path, '.aistudio_tmp_${runTag}_$i'),
+        );
+        final backupFile = File(
+          p.join(targetDir.path, '.aistudio_bak_${runTag}_$i'),
+        );
+        await entry.sourceFile.copy(tempFile.path);
+        staged.add((
+          tempFile: tempFile,
+          destFile: destFile,
+          backupFile: backupFile,
+        ));
       }
 
       if (plan.metadataJsonBytes != null) {
-        final metaFile = File(p.join(targetDir.path, plan.metadataFileName));
-        final existed = await metaFile.exists();
-        if (!existed) {
-          createdFiles.add(metaFile);
+        final destFile = File(p.join(targetDir.path, plan.metadataFileName));
+        final tempFile = File(
+          p.join(targetDir.path, '.aistudio_tmp_${runTag}_meta'),
+        );
+        final backupFile = File(
+          p.join(targetDir.path, '.aistudio_bak_${runTag}_meta'),
+        );
+        await tempFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
+        staged.add((
+          tempFile: tempFile,
+          destFile: destFile,
+          backupFile: backupFile,
+        ));
+      }
+
+      for (final item in staged) {
+        final destType = await FileSystemEntity.type(
+          item.destFile.path,
+          followLinks: false,
+        );
+        final hadExisting = destType != FileSystemEntityType.notFound;
+        if (hadExisting) {
+          await item.destFile.rename(item.backupFile.path);
+          backups.add((destFile: item.destFile, backupFile: item.backupFile));
         }
-        await metaFile.writeAsBytes(plan.metadataJsonBytes!, flush: true);
+        await item.tempFile.rename(item.destFile.path);
+        if (!hadExisting) {
+          installedNew.add(item.destFile);
+        }
       }
     } catch (_) {
-      for (final file in createdFiles) {
+      for (final file in installedNew) {
         try {
           if (await file.exists()) {
             await file.delete();
           }
         } catch (_) {}
       }
+      for (final backup in backups.reversed) {
+        try {
+          if (await backup.destFile.exists()) {
+            await backup.destFile.delete();
+          }
+        } catch (_) {}
+        try {
+          if (await backup.backupFile.exists()) {
+            await backup.backupFile.rename(backup.destFile.path);
+          }
+        } catch (_) {}
+      }
+      for (final item in staged) {
+        try {
+          if (await item.tempFile.exists()) {
+            await item.tempFile.delete();
+          }
+        } catch (_) {}
+      }
       rethrow;
+    }
+
+    for (final backup in backups) {
+      try {
+        if (await backup.backupFile.exists()) {
+          await backup.backupFile.delete();
+        }
+      } catch (e) {
+        debugPrint(
+          'LibraryRepository: failed to remove export backup (${e.runtimeType})',
+        );
+      }
     }
 
     return plan.entries.length;
@@ -891,7 +1060,14 @@ class LibraryRepository {
       for (final docUri in createdDocUris.reversed) {
         try {
           await _deleteSafDocumentViaPlatformChannel(docUri);
-        } catch (_) {}
+        } on TimeoutException {
+          debugPrint('LibraryRepository: timed out rolling back SAF document');
+        } catch (e) {
+          debugPrint(
+            'LibraryRepository: failed to roll back SAF document '
+            '(${e.runtimeType})',
+          );
+        }
       }
       rethrow;
     }
@@ -959,11 +1135,82 @@ class LibraryRepository {
     return _writePlanToSaf(plan, treeUri, safWriter: safWriter);
   }
 
-  static String _canonicalPathKey(String rawPath) {
-    final normalized = p.normalize(File(rawPath).absolute.path);
+  static String _stripWindowsExtendedPrefix(String rawPath) {
+    if (rawPath.startsWith(r'\\?\UNC\')) {
+      return r'\\' + rawPath.substring(r'\\?\UNC\'.length);
+    }
+    if (rawPath.startsWith(r'\\?\')) {
+      return rawPath.substring(r'\\?\'.length);
+    }
+    if (rawPath.startsWith('//?/UNC/')) {
+      return '//${rawPath.substring('//?/UNC/'.length)}';
+    }
+    if (rawPath.startsWith('//?/')) {
+      return rawPath.substring('//?/'.length);
+    }
+    return rawPath;
+  }
+
+  static String _normalizePathForCompare(String rawPath) {
+    final normalized = p.normalize(_stripWindowsExtendedPrefix(rawPath));
     return (!kIsWeb && Platform.isWindows)
         ? normalized.toLowerCase()
         : normalized;
+  }
+
+  static String _canonicalPathKey(String rawPath) {
+    return _normalizePathForCompare(File(rawPath).absolute.path);
+  }
+
+  static Future<String?> _resolveCanonicalPathOrNull(String rawPath) async {
+    if (rawPath.trim().isEmpty) return null;
+    final absPath = _stripWindowsExtendedPrefix(File(rawPath).absolute.path);
+    try {
+      final resolved = await File(absPath).resolveSymbolicLinks();
+      return _normalizePathForCompare(resolved);
+    } on FileSystemException {
+      if (await FileSystemEntity.type(absPath, followLinks: false) ==
+          FileSystemEntityType.link) {
+        return null;
+      }
+      // Fall back to resolving the nearest existing ancestor so non-existent
+      // targets under valid symlinked directories still canonicalize cleanly.
+      var current = absPath;
+      final trailing = <String>[];
+      while (true) {
+        final parent = p.dirname(current);
+        if (parent == current) return null;
+        trailing.add(p.basename(current));
+        current = parent;
+        final type = await FileSystemEntity.type(current, followLinks: false);
+        if (type == FileSystemEntityType.notFound) continue;
+        try {
+          final resolvedBase = await Directory(current).resolveSymbolicLinks();
+          var joined = _stripWindowsExtendedPrefix(resolvedBase);
+          for (var i = trailing.length - 1; i >= 0; i--) {
+            joined = p.join(joined, trailing[i]);
+          }
+          return _normalizePathForCompare(joined);
+        } on FileSystemException {
+          return null;
+        }
+      }
+    }
+  }
+
+  static Future<String?> _canonicalRelativeKeyOrNull(
+    String rawPath,
+    String resolvedRoot,
+  ) async {
+    final resolved = await _resolveCanonicalPathOrNull(rawPath);
+    if (resolved == null) return null;
+    if (!p.isWithin(resolvedRoot, resolved)) return null;
+    final rel = p.relative(resolved, from: resolvedRoot);
+    if (rel == '.' || p.isAbsolute(rel)) return null;
+    final normalizedRel = p.normalize(rel).replaceAll('\\', '/');
+    return (!kIsWeb && Platform.isWindows)
+        ? normalizedRel.toLowerCase()
+        : normalizedRel;
   }
 
   Set<String> _effectiveProtectedSessionIds(Set<String> protectedSessionIds) {
@@ -1026,38 +1273,68 @@ class LibraryRepository {
     Map<String, String> pathStatus,
     int totalImageCount,
     int rejectedImageCount,
-  })> _queryDbImagePathStatus(Database db) async {
+    bool hasUnresolvedDbPaths,
+  })> _queryDbImagePathStatus(Database db, String? resolvedRoot) async {
     final imageRows = await db.query(
       'images',
       columns: ['id', 'file_path', 'status'],
     );
     final pathStatus = <String, String>{};
     var rejectedImageCount = 0;
+    var hasUnresolvedDbPaths = false;
     for (final row in imageRows) {
-      final path = row['file_path'] as String?;
-      final status = (row['status'] as String?) ?? '';
+      final path = ModelParseUtils.tryString(row['file_path']);
+      final status = ModelParseUtils.tryString(row['status']) ?? '';
       if (status == ReviewStatus.rejected.name) {
         rejectedImageCount++;
       }
       if (path != null && path.isNotEmpty) {
-        pathStatus[_canonicalPathKey(path)] = status;
+        final key = (resolvedRoot != null
+                ? await _canonicalRelativeKeyOrNull(path, resolvedRoot)
+                : null) ??
+            await _resolveCanonicalPathOrNull(path);
+        if (key == null) {
+          hasUnresolvedDbPaths = true;
+          debugPrint(
+            'LibraryRepository: failed to canonicalize DB image path',
+          );
+          continue;
+        }
+        pathStatus[key] = status;
       }
     }
     return (
       pathStatus: pathStatus,
       totalImageCount: imageRows.length,
       rejectedImageCount: rejectedImageCount,
+      hasUnresolvedDbPaths: hasUnresolvedDbPaths,
     );
   }
 
-  Future<Set<String>> _queryDbImagePaths(Database db) async {
+  Future<({Set<String> paths, bool hasUnresolvedDbPaths})> _queryDbImagePaths(
+    Database db,
+    String? resolvedRoot,
+  ) async {
     final imageRows = await db.query('images', columns: ['file_path']);
-    return <String>{
-      for (final row in imageRows)
-        if (row['file_path'] is String &&
-            (row['file_path'] as String).isNotEmpty)
-          _canonicalPathKey(row['file_path'] as String),
-    };
+    final paths = <String>{};
+    var hasUnresolvedDbPaths = false;
+    for (final row in imageRows) {
+      final path = ModelParseUtils.tryString(row['file_path']);
+      if (path == null || path.isEmpty) continue;
+      final key = (resolvedRoot != null
+              ? await _canonicalRelativeKeyOrNull(path, resolvedRoot)
+              : null) ??
+          await _resolveCanonicalPathOrNull(path);
+      if (key == null) {
+        hasUnresolvedDbPaths = true;
+        debugPrint(
+          'LibraryRepository: failed to canonicalize DB image path',
+        );
+        continue;
+      }
+      paths.add(key);
+    }
+    return (paths: paths, hasUnresolvedDbPaths: hasUnresolvedDbPaths);
   }
 
   Future<({List<File> files, List<Directory> directories})>
@@ -1096,14 +1373,16 @@ class LibraryRepository {
   }) async {
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
+    final resolvedRoot = await _resolveCanonicalPathOrNull(rootDir.path);
     final sessionCountRow = await db.rawQuery(
       'SELECT COUNT(*) AS cnt FROM sessions',
     );
-    final sessionCount =
-        (sessionCountRow.first['cnt'] as num?)?.toInt() ?? 0;
+    final sessionCount = sessionCountRow.isEmpty
+        ? 0
+        : (ModelParseUtils.tryFiniteInt(sessionCountRow.first['cnt']) ?? 0);
 
     var observedSaveSeq = _completedSaveSeq;
-    var imageSnapshot = await _queryDbImagePathStatus(db);
+    var imageSnapshot = await _queryDbImagePathStatus(db, resolvedRoot);
 
     var totalBytes = 0;
     var rejectedBytes = 0;
@@ -1119,7 +1398,13 @@ class LibraryRepository {
           size = await entity.length();
         } catch (_) {}
         totalBytes += size;
-        final key = _canonicalPathKey(entity.path);
+        final key = resolvedRoot != null
+            ? await _canonicalRelativeKeyOrNull(entity.path, resolvedRoot)
+            : null;
+        if (key == null) {
+          // Fail safe: skip orphan classification when canonicalization fails.
+          continue;
+        }
         var status = imageSnapshot.pathStatus[key];
         if (status == null &&
             !_inFlightSavePaths.contains(key) &&
@@ -1130,12 +1415,13 @@ class LibraryRepository {
             )) {
           if (_completedSaveSeq != observedSaveSeq) {
             observedSaveSeq = _completedSaveSeq;
-            imageSnapshot = await _queryDbImagePathStatus(db);
+            imageSnapshot = await _queryDbImagePathStatus(db, resolvedRoot);
             status = imageSnapshot.pathStatus[key];
           }
         }
         if (status == null) {
-          if (!_inFlightSavePaths.contains(key) &&
+          if (!imageSnapshot.hasUnresolvedDbPaths &&
+              !_inFlightSavePaths.contains(key) &&
               !_isInsideProtectedSessionDir(
                 entity.path,
                 rootDir,
@@ -1188,7 +1474,7 @@ class LibraryRepository {
   }) async {
     final db = await _getDb();
     final rootDir = await _getImagesRootDir();
-    final rootCanonical = p.normalize(rootDir.absolute.path);
+    final resolvedRoot = await _resolveCanonicalPathOrNull(rootDir.path);
 
     final txnResult = await db.transaction((txn) async {
       final rejectedRows = await txn.query(
@@ -1210,15 +1496,15 @@ class LibraryRepository {
       final affectedSessionIds = <String>{};
       final candidateFilePaths = <String>[];
       for (final row in rejectedRows) {
-        final id = row['id'] as String?;
+        final id = ModelParseUtils.tryString(row['id']);
         if (id != null && id.isNotEmpty) {
           idsToDelete.add(id);
         }
-        final sessionId = row['session_id'] as String?;
+        final sessionId = ModelParseUtils.tryString(row['session_id']);
         if (sessionId != null && sessionId.isNotEmpty) {
           affectedSessionIds.add(sessionId);
         }
-        final filePath = row['file_path'] as String?;
+        final filePath = ModelParseUtils.tryString(row['file_path']);
         if (filePath != null && filePath.isNotEmpty) {
           candidateFilePaths.add(filePath);
         }
@@ -1257,8 +1543,9 @@ class LibraryRepository {
         if (emptyRows.isEmpty) continue;
         final emptyIds = <String>[
           for (final row in emptyRows)
-            if (row['id'] is String && (row['id'] as String).isNotEmpty)
-              row['id'] as String,
+            if (ModelParseUtils.tryString(row['id']) case final id?
+                when id.isNotEmpty)
+              id,
         ];
         if (emptyIds.isEmpty) continue;
         final delPlaceholders = List.filled(emptyIds.length, '?').join(', ');
@@ -1288,17 +1575,46 @@ class LibraryRepository {
     }
 
     var freedBytes = 0;
-    for (final filePath in txnResult.candidateFilePaths) {
-      final candidate = p.normalize(File(filePath).absolute.path);
-      if (!p.isWithin(rootCanonical, candidate)) continue;
-      final file = File(candidate);
-      try {
-        if (await file.exists()) {
-          final size = await file.length();
-          await file.delete();
-          freedBytes += size;
+    var failedDeleteCount = 0;
+    if (resolvedRoot != null) {
+      final remainingPathsResult = await _queryDbImagePaths(db, resolvedRoot);
+      if (!remainingPathsResult.hasUnresolvedDbPaths) {
+        for (final filePath in txnResult.candidateFilePaths) {
+          final entityType = await FileSystemEntity.type(
+            filePath,
+            followLinks: false,
+          );
+          if (entityType != FileSystemEntityType.file) continue;
+          final resolvedCandidate = await _resolveCanonicalPathOrNull(filePath);
+          if (resolvedCandidate == null ||
+              !p.isWithin(resolvedRoot, resolvedCandidate)) {
+            continue;
+          }
+          final key = await _canonicalRelativeKeyOrNull(filePath, resolvedRoot);
+          if (key == null ||
+              remainingPathsResult.paths.contains(key) ||
+              _inFlightSavePaths.contains(key)) {
+            continue;
+          }
+          final file = File(filePath);
+          try {
+            final size = await file.length();
+            await _deleteFileWithRetry(file);
+            freedBytes += size;
+          } catch (e) {
+            failedDeleteCount++;
+            debugPrint(
+              'LibraryRepository: failed to delete rejected image '
+              '(${e.runtimeType})',
+            );
+          }
         }
-      } catch (_) {}
+      } else {
+        debugPrint(
+          'LibraryRepository: skipped rejected file unlink due to '
+          'unresolved DB paths',
+        );
+      }
     }
 
     for (final sessionId in txnResult.affectedSessionIds) {
@@ -1309,11 +1625,23 @@ class LibraryRepository {
         continue;
       }
       try {
-        final dir = _resolveSessionDir(rootDir, sessionId);
+        final dir = await _resolveVerifiedSessionDir(rootDir, sessionId);
         if (await dir.exists() && await dir.list(followLinks: false).isEmpty) {
           await _deleteDirectoryWithRetry(dir);
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint(
+          'LibraryRepository: failed to remove empty session dir '
+          '(${e.runtimeType})',
+        );
+      }
+    }
+
+    if (failedDeleteCount > 0) {
+      debugPrint(
+        'LibraryRepository: purgeRejectedImages failed to delete '
+        '$failedDeleteCount file(s)',
+      );
     }
 
     return (
@@ -1333,17 +1661,41 @@ class LibraryRepository {
     if (!await rootDir.exists()) {
       return (deletedFiles: 0, deletedDirectories: 0, freedBytes: 0);
     }
+    final resolvedRoot = await _resolveCanonicalPathOrNull(rootDir.path);
+    if (resolvedRoot == null) {
+      debugPrint(
+        'LibraryRepository: skipped cleanupOrphanFiles due to unresolved root',
+      );
+      return (deletedFiles: 0, deletedDirectories: 0, freedBytes: 0);
+    }
 
     var observedSaveSeq = _completedSaveSeq;
-    var validPaths = await _queryDbImagePaths(db);
+    var validPathsResult = await _queryDbImagePaths(db, resolvedRoot);
+    if (validPathsResult.hasUnresolvedDbPaths) {
+      debugPrint(
+        'LibraryRepository: skipped cleanupOrphanFiles due to '
+        'unresolved DB paths',
+      );
+      return (deletedFiles: 0, deletedDirectories: 0, freedBytes: 0);
+    }
 
     var deletedFiles = 0;
+    var failedFileDeletes = 0;
     var freedBytes = 0;
     final listed = await _listEntitiesSafely(rootDir);
     final directories = listed.directories.toList();
 
     for (final entity in listed.files) {
-      final key = _canonicalPathKey(entity.path);
+      final entityType = await FileSystemEntity.type(
+        entity.path,
+        followLinks: false,
+      );
+      if (entityType != FileSystemEntityType.file) continue;
+      final key = await _canonicalRelativeKeyOrNull(entity.path, resolvedRoot);
+      if (key == null) {
+        // Fail safe: never delete when canonicalization fails.
+        continue;
+      }
       if (_inFlightSavePaths.contains(key) ||
           _isInsideProtectedSessionDir(
             entity.path,
@@ -1352,10 +1704,17 @@ class LibraryRepository {
           )) {
         continue;
       }
-      if (!validPaths.contains(key)) {
+      if (!validPathsResult.paths.contains(key)) {
         if (_completedSaveSeq != observedSaveSeq) {
           observedSaveSeq = _completedSaveSeq;
-          validPaths = await _queryDbImagePaths(db);
+          validPathsResult = await _queryDbImagePaths(db, resolvedRoot);
+          if (validPathsResult.hasUnresolvedDbPaths) {
+            debugPrint(
+              'LibraryRepository: aborted cleanupOrphanFiles due to '
+              'unresolved DB paths',
+            );
+            break;
+          }
         }
         if (_inFlightSavePaths.contains(key) ||
             _isInsideProtectedSessionDir(
@@ -1363,15 +1722,21 @@ class LibraryRepository {
               rootDir,
               protectedSessionIds,
             ) ||
-            validPaths.contains(key)) {
+            validPathsResult.paths.contains(key)) {
           continue;
         }
         try {
           final size = await entity.length();
-          await entity.delete();
+          await _deleteFileWithRetry(entity);
           deletedFiles++;
           freedBytes += size;
-        } catch (_) {}
+        } catch (e) {
+          failedFileDeletes++;
+          debugPrint(
+            'LibraryRepository: failed to delete orphan file '
+            '(${e.runtimeType})',
+          );
+        }
       }
     }
 
@@ -1383,13 +1748,29 @@ class LibraryRepository {
         continue;
       }
       try {
-        if (await dir.exists() &&
+        final dirType = await FileSystemEntity.type(
+          dir.path,
+          followLinks: false,
+        );
+        if (dirType == FileSystemEntityType.directory &&
             await dir.list(followLinks: false).isEmpty &&
             !_isProtectedDirectory(dir.path, rootDir, protectedSessionIds)) {
           await dir.delete();
           deletedDirectories++;
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrint(
+          'LibraryRepository: failed to delete empty directory '
+          '(${e.runtimeType})',
+        );
+      }
+    }
+
+    if (failedFileDeletes > 0) {
+      debugPrint(
+        'LibraryRepository: cleanupOrphanFiles failed to delete '
+        '$failedFileDeletes file(s)',
+      );
     }
 
     return (
@@ -1406,7 +1787,7 @@ class LibraryRepository {
   }) async {
     final allEntries = <_ExportFileEntry>[];
     final sessionSummaries = <Map<String, dynamic>>[];
-    final usedFileNames = <String>{};
+    final usedFileNamesLower = <String>{};
 
     for (final session in sessions) {
       final singlePlan = await _prepareSessionExportPlan(
@@ -1417,24 +1798,32 @@ class LibraryRepository {
       if (singlePlan.entries.isEmpty) continue;
 
       final exportedFileNames = <String>[];
+      final exportedImages = <Map<String, dynamic>>[];
       for (final entry in singlePlan.entries) {
         var outName = entry.outName;
-        if (usedFileNames.contains(outName)) {
+        if (usedFileNamesLower.contains(outName.toLowerCase())) {
           final ext = p.extension(outName);
           final stem = p.basenameWithoutExtension(outName);
           var suffix = 2;
-          while (usedFileNames.contains('${stem}_$suffix$ext')) {
+          while (usedFileNamesLower.contains(
+            '${stem}_$suffix$ext'.toLowerCase(),
+          )) {
             suffix++;
           }
           outName = '${stem}_$suffix$ext';
         }
-        usedFileNames.add(outName);
+        usedFileNamesLower.add(outName.toLowerCase());
         exportedFileNames.add(outName);
+        exportedImages.add({
+          ...entry.exportJson,
+          'exportedFileName': outName,
+        });
         allEntries.add(
           _ExportFileEntry(
             sourceFile: entry.sourceFile,
             outName: outName,
             mimeType: entry.mimeType,
+            exportJson: entry.exportJson,
           ),
         );
       }
@@ -1445,18 +1834,22 @@ class LibraryRepository {
         'sourceMode': session.sourceMode.name,
         'modelId': session.modelId,
         'aspectRatio': session.aspectRatio,
-        'createdAt': session.createdAt.toIso8601String(),
+        'createdAt': session.createdAt.toUtc().toIso8601String(),
         'exportedCount': exportedFileNames.length,
         'exportedFiles': exportedFileNames,
+        'images': exportedImages,
       });
     }
 
     Uint8List? metadataBytes;
-    final nowMillis = DateTime.now().millisecondsSinceEpoch;
-    final metadataFileName = 'aistudio_batch_${nowMillis}_metadata.json';
+    final nowUtc = DateTime.now().toUtc();
+    final nowMillis = nowUtc.millisecondsSinceEpoch;
+    final shortId = _uuid.v4().substring(0, 8);
+    final metadataFileName =
+        'aistudio_batch_${nowMillis}_${shortId}_metadata.json';
     if (includeMetadataJson && allEntries.isNotEmpty) {
       final payload = {
-        'exportedAt': DateTime.now().toIso8601String(),
+        'exportedAt': nowUtc.toIso8601String(),
         'pickedOnly': pickedOnly,
         'sessionCount': sessionSummaries.length,
         'totalExportedImages': allEntries.length,
@@ -1533,7 +1926,7 @@ class LibraryRepository {
       'fileName': fileName,
       'mimeType': mimeType,
       'bytes': bytes,
-    });
+    }).timeout(const Duration(seconds: 30));
   }
 
   static Future<String?> _writeSafSourceFileViaPlatformChannel({
@@ -1547,7 +1940,7 @@ class LibraryRepository {
       'fileName': fileName,
       'mimeType': mimeType,
       'sourceFilePath': sourceFilePath,
-    });
+    }).timeout(const Duration(seconds: 60));
   }
 
   static Future<void> _deleteSafDocumentViaPlatformChannel(
@@ -1555,7 +1948,7 @@ class LibraryRepository {
   ) async {
     await _safExportChannel.invokeMethod<bool>('deleteDocument', {
       'documentUri': documentUri,
-    });
+    }).timeout(const Duration(seconds: 15));
   }
 
   static const int defaultMaxPromptHistory = 50;
@@ -1655,8 +2048,9 @@ class LibraryRepository {
       await txn.rawDelete(
         '''
         DELETE FROM prompt_history
-        WHERE id NOT IN (
+        WHERE id IS NOT NULL AND id NOT IN (
           SELECT id FROM prompt_history
+          WHERE id IS NOT NULL
           ORDER BY used_at DESC, rowid DESC
           LIMIT ?
         )
@@ -1697,12 +2091,24 @@ class LibraryRepository {
     DateTime? createdAt,
   }) async {
     if (imageCount <= 0) return;
+    final trimmedModelId = modelId.trim();
+    if (trimmedModelId.isEmpty) {
+      debugPrint('LibraryRepository: skipped API cost log with empty modelId');
+      return;
+    }
     final db = await _getDb();
-    final safeUsd =
-        (!estimatedUsd.isFinite || estimatedUsd < 0) ? 0.0 : estimatedUsd;
+    final double safeUsd;
+    if (!estimatedUsd.isFinite || estimatedUsd < 0) {
+      debugPrint(
+        'LibraryRepository: normalized invalid estimatedUsd to 0.0',
+      );
+      safeUsd = 0.0;
+    } else {
+      safeUsd = estimatedUsd;
+    }
     final entry = ApiCostLogEntry(
       id: _uuid.v4(),
-      modelId: modelId.trim(),
+      modelId: trimmedModelId,
       resolution: resolution.trim().isEmpty ? '1K' : resolution.trim(),
       imageCount: imageCount,
       estimatedUsd: safeUsd,
@@ -1731,14 +2137,25 @@ class LibraryRepository {
     final monthStartMs = monthStart.millisecondsSinceEpoch;
     final nextMonthStartMs = nextMonthStart.millisecondsSinceEpoch;
 
+    const validUsdExpr =
+        "CASE WHEN typeof(estimated_usd) IN ('integer', 'real') "
+        'AND estimated_usd >= 0.0 AND estimated_usd < 1e308 '
+        'THEN estimated_usd ELSE 0.0 END';
+    const validImgExpr =
+        "CASE WHEN typeof(image_count) = 'integer' AND image_count > 0 "
+        'THEN image_count '
+        "WHEN typeof(image_count) = 'real' AND image_count > 0 "
+        'AND image_count < 1e15 THEN CAST(image_count AS INTEGER) '
+        'ELSE 0 END';
+
     final rows = await db.rawQuery(
       'SELECT '
-      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN estimated_usd ELSE 0.0 END), 0.0) AS today_usd, '
-      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN image_count ELSE 0 END), 0) AS today_imgs, '
-      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN estimated_usd ELSE 0.0 END), 0.0) AS month_usd, '
-      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN image_count ELSE 0 END), 0) AS month_imgs, '
-      'COALESCE(SUM(estimated_usd), 0.0) AS total_usd, '
-      'COALESCE(SUM(image_count), 0) AS total_imgs '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN ($validUsdExpr) ELSE 0.0 END), 0.0) AS today_usd, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN ($validImgExpr) ELSE 0 END), 0) AS today_imgs, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN ($validUsdExpr) ELSE 0.0 END), 0.0) AS month_usd, '
+      'COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN ($validImgExpr) ELSE 0 END), 0) AS month_imgs, '
+      'COALESCE(SUM($validUsdExpr), 0.0) AS total_usd, '
+      'COALESCE(SUM($validImgExpr), 0) AS total_imgs '
       'FROM api_cost_logs',
       [
         todayStartMs,
@@ -1753,13 +2170,23 @@ class LibraryRepository {
     );
     if (rows.isEmpty) return ApiCostSummary.empty;
     final row = rows.first;
+    double safeUsd(Object? raw) {
+      final value = ModelParseUtils.tryFiniteDouble(raw);
+      return (value != null && value >= 0) ? value : 0.0;
+    }
+
+    int safeCount(Object? raw) {
+      final value = ModelParseUtils.tryFiniteInt(raw);
+      return (value != null && value >= 0) ? value : 0;
+    }
+
     return ApiCostSummary(
-      todayUsd: (row['today_usd'] as num?)?.toDouble() ?? 0.0,
-      todayImages: (row['today_imgs'] as num?)?.toInt() ?? 0,
-      monthUsd: (row['month_usd'] as num?)?.toDouble() ?? 0.0,
-      monthImages: (row['month_imgs'] as num?)?.toInt() ?? 0,
-      totalUsd: (row['total_usd'] as num?)?.toDouble() ?? 0.0,
-      totalImages: (row['total_imgs'] as num?)?.toInt() ?? 0,
+      todayUsd: safeUsd(row['today_usd']),
+      todayImages: safeCount(row['today_imgs']),
+      monthUsd: safeUsd(row['month_usd']),
+      monthImages: safeCount(row['month_imgs']),
+      totalUsd: safeUsd(row['total_usd']),
+      totalImages: safeCount(row['total_imgs']),
     );
   }
 
@@ -1768,7 +2195,18 @@ class LibraryRepository {
     await db.delete('api_cost_logs');
   }
 
-  Future<void> close() async {
+  Future<void> close() {
+    final existing = _closingFuture;
+    if (existing != null) return existing;
+    final future = _closeInternal().catchError((Object e, StackTrace st) {
+      _closingFuture = null;
+      Error.throwWithStackTrace(e, st);
+    });
+    _closingFuture = future;
+    return future;
+  }
+
+  Future<void> _closeInternal() async {
     _isClosed = true;
     _openEpoch++;
     final inFlight = _openingDb;

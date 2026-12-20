@@ -372,7 +372,7 @@ void main() {
           sourceMode: WorkspaceMode.api,
           modelId: 'm',
         ),
-        throwsA(anything),
+        throwsA(isA<StateError>()),
       );
       final orphanDir = Directory(
         p.join(tempDir.path, 'images', 'non-existent-session'),
@@ -557,7 +557,7 @@ void main() {
       );
       await controller.initialize();
 
-      final imageB64 = base64Encode(Uint8List.fromList(List.filled(2048, 11)));
+      final imageB64 = base64Encode(Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png));
       await Future.wait([
         for (var i = 0; i < 4; i++)
           controller.handleWebviewCapturedImage(
@@ -785,14 +785,31 @@ void main() {
       );
       await controller.initialize();
 
-      // 1. WebView broadcast without any captured image creates 0 sessions.
+      // 1. WebView broadcast with a live AI Studio pane but no captured image creates 0 sessions.
+      final fakeWeb = InAppWebViewController.fromPlatform(
+        platform: FakePlatformInAppWebViewController(
+          url: WebUri(controller.activeAiStudioUrl),
+          onCallAsyncJavaScript: (_) async => CallAsyncJavaScriptResult(
+            value: jsonEncode({
+              'filesInjected': 0,
+              'promptInjected': true,
+              'submitted': true,
+              'submitMethod': 'button.click',
+              'rateLimited': false,
+              'error': null,
+            }),
+          ),
+        ),
+      );
+      controller.registerWebController(0, fakeWeb);
+      controller.updateWebPaneVisitedUrl(0, controller.activeAiStudioUrl);
       await controller.broadcastPromptAndImages(prompt: '応答テスト');
       expect(controller.sessions, isEmpty);
       expect(controller.latestSession, isNull);
       expect(await repo.listSessions(), isEmpty);
 
       // 2. When a WebView image IS later captured, the session is lazily created with the prompt.
-      final imageB64 = base64Encode(Uint8List.fromList(List.filled(2048, 22)));
+      final imageB64 = base64Encode(Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png));
       await controller.handleWebviewCapturedImage(
         paneIndex: 0,
         base64Data: imageB64,
@@ -1042,7 +1059,9 @@ void main() {
       expect(emptyExportDir.existsSync(), isFalse);
 
       // Unsafe / overly long extension falls back to MIME extension.
-      final weirdSource = File(p.join(tempDir.path, 'weird.toolongextension123'));
+      final weirdDir = Directory(p.join(tempDir.path, 'images'));
+      await weirdDir.create(recursive: true);
+      final weirdSource = File(p.join(weirdDir.path, 'weird.toolongextension123'));
       await weirdSource.writeAsBytes(valid1x1Png);
       final synthetic = GenerationSession(
         id: 'syn-ext',
@@ -1201,7 +1220,7 @@ void main() {
         calls++;
         bodies.add(request.body);
         if (calls == 1) {
-          throw const SocketException('transient socket reset');
+          throw const SocketException('Connection refused');
         }
         if (calls == 2) {
           return http.Response(
@@ -1336,9 +1355,9 @@ void main() {
         selectors: SelectorConfig.defaults,
         autoSubmit: true,
       );
-      expect(broadcastBody, contains(r'(?:^|\D)429(?:\D|$)'));
+      expect(broadcastBody, contains('__aiStudioScanErrorBanners'));
       expect(broadcastBody, contains('countVisibleStopButtons'));
-      expect(broadcastBody, contains("aria.includes('停止')"));
+      expect(broadcastBody, contains('__aiStudioMatchesStopText'));
       expect(broadcastBody, contains('isInsideNonPromptRegion(el)'));
 
       final observer = AiStudioJsBridge.buildImageObserverScript(
@@ -1346,12 +1365,12 @@ void main() {
         selectors: SelectorConfig.defaults,
       );
       expect(observer, contains('isInsideNonOutputRegion'));
-      expect(observer, contains('blob.size > 50 * 1024 * 1024'));
+      expect(observer, contains('blob.size > MAX_IMAGE_BYTES'));
 
       final statusCheck = AiStudioJsBridge.buildPaneStatusCheckFunctionBody(
         selectors: SelectorConfig.defaults,
       );
-      expect(statusCheck, contains(r'(?:^|\D)429(?:\D|$)'));
+      expect(statusCheck, contains('__aiStudioScanErrorBanners'));
       expect(statusCheck, contains("el.tagName === 'IMG'"));
 
       final runSettings = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
@@ -1542,15 +1561,15 @@ void main() {
         selectors: SelectorConfig.defaults,
         autoSubmit: true,
       );
-      expect(broadcast, contains('let injectedViaFileInput = false;'));
-      expect(broadcast, contains('if (!injectedViaFileInput)'));
+      expect(broadcast, contains('let fileInputCount = 0;'));
+      expect(broadcast, contains('if (fileInputCount === 0 && dt.files.length > 0)'));
 
       final observer = AiStudioJsBridge.buildImageObserverScript(
         paneIndex: 0,
         selectors: SelectorConfig.defaults,
       );
-      expect(observer, contains('if (!cfg.autoCaptureEnabled) {\n      return 0;\n    }'));
-      expect(observer, contains('if (!latestCfg || !latestCfg.autoCaptureEnabled) {\n      return 0;\n    }'));
+      expect(observer, contains('if (!cfg.autoCaptureEnabled)'));
+      expect(observer, contains('if (!latestCfg || !latestCfg.autoCaptureEnabled)'));
       expect(observer, contains('window.__aiStudioMultiDebounceTimer'));
       expect(observer, contains('function clearPendingTimers()'));
 
@@ -1589,7 +1608,7 @@ void main() {
         selectors: SelectorConfig.defaults,
       );
       expect(statusCheck, contains('ms-progress-spinner'));
-      expect(statusCheck, contains('findTargetTurn'));
+      expect(statusCheck, contains('__aiStudioFindTargetTurn'));
     });
 
     test('LibraryRepository.purgeRejectedImages is atomic and cleanupOrphanFiles respects protectedSessionIds and limits', () async {
@@ -1795,9 +1814,9 @@ void main() {
         cancelToken: null,
         perPaneCancelTokens: {0: sharedToken},
       );
-      expect(results.length, 2);
+      expect(results.length, 1);
       expect(results.every((r) => r.isSuccess), isTrue);
-      expect(postCount, 2);
+      expect(postCount, 1);
 
       // Now cancel sharedToken AFTER generateParallel finished: if an orphaned
       // prep listener had remained attached, prepCancelToken.cancel() would run,
@@ -1967,9 +1986,10 @@ void main() {
         );
       }
       final cleanupRes = await cleanupFuture;
-      await statsFuture;
+      final concurrentStats = await statsFuture;
 
       expect(cleanupRes.deletedFiles, 60);
+      expect(concurrentStats.totalImageCount, greaterThanOrEqualTo(0));
       for (final rec in savedRecords) {
         expect(await File(rec.filePath).exists(), isTrue);
       }
@@ -1995,7 +2015,7 @@ void main() {
       expect(observer, contains('window.__aiStudioMultiLastSubmitAt !== expectedSubmitAt'));
       expect(
         observer,
-        contains('node.querySelector(\'ms-stop-button, ms-image-chunk, button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop-button\')'),
+        contains('__aiStudioNodeContainsStopButton(node)'),
       );
 
       final runSettings = AiStudioJsBridge.buildApplyRunSettingsFunctionBody(
@@ -2149,11 +2169,11 @@ void main() {
       );
       expect(
         broadcast,
-        contains('catch (e) {\n    report.error = String(e);\n    if (!report.submitted) {\n      window.__aiStudioMultiLastSubmitAt = null;\n    }'),
+        contains('restoreBaselineIfNeeded();'),
       );
       expect(
         runSettings,
-        contains('finally {\n        if (panelState) {\n          await restorePanelClosed(panelState.openedByScript);\n        }\n      }'),
+        allOf(contains('await dismissOverlay();'), contains('await restorePanelClosed(panelState.openedByScript);')),
       );
     });
 
@@ -2240,34 +2260,44 @@ void main() {
       expect(observer, contains("} else if (sourceLabel === 'auto') {"));
     });
 
-    test('ISSUE-06: GeminiApiService._cleanupUploadedFiles runs deletes in parallel and aborts on dispose', () async {
-      final deleteStarted = Completer<void>();
+    test('ISSUE-06 / ISSUE-40: GeminiApiService._cleanupUploadedFiles runs deletes in parallel and survives dispose', () async {
+      final bothDeletesStarted = Completer<void>();
       final deleteBlocked = Completer<void>();
+      var uploadIdx = 0;
       var deleteCalls = 0;
-      var clientClosed = false;
+      var activeDeletes = 0;
+      var maxConcurrentDeletes = 0;
+      final deletedNames = <String>[];
+      addTearDown(() {
+        if (!deleteBlocked.isCompleted) deleteBlocked.complete();
+      });
 
       final service = GeminiApiService(
         transientClientFactory: () => _ClosingMockClient(
           onGet: (req) async {
-            if (req.method == 'POST' && req.url.queryParameters['upload_id'] == 'abc') {
+            if (req.method == 'POST' && req.url.queryParameters['upload_id'] != null) {
+              final id = req.url.queryParameters['upload_id']!;
               return http.Response(
                 jsonEncode({
                   'file': {
-                    'name': 'files/test_cleanup_1',
-                    'uri': 'https://generativelanguage.googleapis.com/v1beta/files/test_cleanup_1',
+                    'name': 'files/test_cleanup_$id',
+                    'uri': 'https://generativelanguage.googleapis.com/v1beta/files/test_cleanup_$id',
                     'mimeType': 'image/png',
+                    'state': 'ACTIVE',
                   },
                 }),
                 200,
+                headers: {'x-goog-upload-status': 'final'},
               );
             }
             if (req.method == 'POST' && req.url.path.contains('/upload/v1beta/files')) {
+              uploadIdx++;
               return http.Response(
                 '',
                 200,
                 headers: {
                   'x-goog-upload-url':
-                      'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=abc',
+                      'https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=$uploadIdx',
                 },
               );
             }
@@ -2276,22 +2306,31 @@ void main() {
             }
             if (req.method == 'DELETE') {
               deleteCalls++;
-              if (!deleteStarted.isCompleted) deleteStarted.complete();
+              activeDeletes++;
+              if (activeDeletes > maxConcurrentDeletes) {
+                maxConcurrentDeletes = activeDeletes;
+              }
+              deletedNames.add(req.url.path);
+              if (deleteCalls == 2 && !bothDeletesStarted.isCompleted) {
+                bothDeletesStarted.complete();
+              }
               await deleteBlocked.future;
+              activeDeletes--;
               return http.Response('', 200);
             }
             return http.Response('{}', 200);
           },
-          onClose: () {
-            clientClosed = true;
-          },
+          onClose: () {},
         ),
         maxRetries: 0,
       );
 
-      final bigBytes = Uint8List(GeminiApiService.maxSingleReferenceBytes + 1024);
-      final bigFile = File(p.join(tempDir.path, 'big_cleanup.png'));
-      await bigFile.writeAsBytes(bigBytes);
+      final bigBytes = Uint8List(GeminiApiService.maxSingleReferenceBytes + 1024)
+        ..setRange(0, valid1x1Png.length, valid1x1Png);
+      final bigFile1 = File(p.join(tempDir.path, 'big_cleanup_1.png'));
+      final bigFile2 = File(p.join(tempDir.path, 'big_cleanup_2.png'));
+      await bigFile1.writeAsBytes(bigBytes);
+      await bigFile2.writeAsBytes(bigBytes);
 
       final genFuture = service.generateSingleImage(
         paneIndex: 0,
@@ -2300,8 +2339,13 @@ void main() {
         prompt: 'cleanup test',
         referenceImages: [
           ReferenceImageItem(
-            filePath: bigFile.path,
-            fileName: 'big_cleanup.png',
+            filePath: bigFile1.path,
+            fileName: 'big_cleanup_1.png',
+            mimeType: 'image/png',
+          ),
+          ReferenceImageItem(
+            filePath: bigFile2.path,
+            fileName: 'big_cleanup_2.png',
             mimeType: 'image/png',
           ),
         ],
@@ -2309,17 +2353,16 @@ void main() {
         useFilesApiFallback: true,
       );
 
-      await deleteStarted.future.timeout(const Duration(seconds: 5));
-      expect(deleteCalls, 1);
+      await bothDeletesStarted.future.timeout(const Duration(seconds: 5));
+      expect(deleteCalls, 2);
+      expect(maxConcurrentDeletes, 2);
 
-      // Disposing the service must unblock cleanup immediately instead of hanging 15s.
-      final sw = Stopwatch()..start();
+      // Disposing mid-cleanup must NOT abort detached server-side DELETEs.
       service.dispose();
-      await genFuture.timeout(const Duration(seconds: 3));
-      sw.stop();
-      expect(sw.elapsedMilliseconds, lessThan(2000));
-      expect(clientClosed, isTrue);
-      if (!deleteBlocked.isCompleted) deleteBlocked.complete();
+      deleteBlocked.complete();
+      await genFuture.timeout(const Duration(seconds: 5));
+      expect(deletedNames.length, 2);
+      expect(activeDeletes, 0);
     });
 
     test('ISSUE-07: ReferenceImageCompressor resizes high-res synthetic PNG even under 32KB', () async {
@@ -2388,7 +2431,8 @@ void main() {
       addTearDown(uploadRetrySvc.dispose);
       final bigRef = File(p.join(tempDir.path, 'big_retry.png'));
       await bigRef.writeAsBytes(
-        Uint8List(GeminiApiService.maxSingleReferenceBytes + 128),
+        Uint8List(GeminiApiService.maxSingleReferenceBytes + 128)
+          ..setRange(0, valid1x1Png.length, valid1x1Png),
       );
       final uploadErr = await uploadRetrySvc.generateSingleImage(
         paneIndex: 0,

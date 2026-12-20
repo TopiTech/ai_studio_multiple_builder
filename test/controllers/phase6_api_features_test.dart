@@ -497,7 +497,9 @@ void main() {
           }
         });
         final bigFile = File(p.join(tempDir.path, 'huge_ref.png'));
-        await bigFile.writeAsBytes(Uint8List(15 * 1024 * 1024));
+        await bigFile.writeAsBytes(
+          Uint8List(15 * 1024 * 1024)..setRange(0, valid1x1Png.length, valid1x1Png),
+        );
 
         final deletedUrls = <String>[];
         final uploadCommands = <String>[];
@@ -533,9 +535,11 @@ void main() {
                     'uri':
                         'https://generativelanguage.googleapis.com/v1beta/files/ref-123',
                     'mimeType': 'image/png',
+                    'state': 'ACTIVE',
                   },
                 }),
                 200,
+                headers: const {'x-goog-upload-status': 'final'},
               );
             }
             generateBody = jsonDecode(request.body) as Map<String, dynamic>;
@@ -608,7 +612,9 @@ void main() {
         final tempDir = await Directory.systemTemp.createTemp('p6_ssrf_prep_');
         addTearDown(() => deleteTempDirWithRetry(tempDir));
         final bigFile = File(p.join(tempDir.path, 'big.png'));
-        await bigFile.writeAsBytes(Uint8List(15 * 1024 * 1024));
+        await bigFile.writeAsBytes(
+          Uint8List(15 * 1024 * 1024)..setRange(0, valid1x1Png.length, valid1x1Png),
+        );
 
         var evilHostCalled = false;
         final ssrfClient = _FullMethodMockClient(
@@ -1025,14 +1031,11 @@ void main() {
 
         // Switching away from API mode during prepareBeforeStart must not overwrite target/maxCost.
         modeIsApi = true;
-        final prepSwitchGate = Completer<void>();
         final fSwitch = batch.startAutoBatch(
           targetCountOverride: 12,
           maxCostUsdOverride: 4.5,
           prepareBeforeStart: () async {
             modeIsApi = false;
-            prepSwitchGate.complete();
-            await prepSwitchGate.future;
           },
           isBroadcasting: () => false,
           isApiMode: () => modeIsApi,
@@ -1172,7 +1175,7 @@ void main() {
       defaultService.dispose();
 
       final img1B64 = base64Encode(valid1x1Png);
-      final secondPng = Uint8List.fromList([...valid1x1Png]);
+      final secondPng = Uint8List.fromList(valid1x1WebpBytes);
       final img2B64 = base64Encode(secondPng);
 
       final client = _FullMethodMockClient(

@@ -2,12 +2,16 @@ package com.topitech.ai_studio_multiple_builder
 
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -17,6 +21,12 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val SAF_EXPORT_CHANNEL =
             "com.topitech.ai_studio_multiple_builder/saf_export"
+        private const val GENERATED_IMAGES_DIR = "generated_images"
+        private const val MAX_FILE_NAME_LENGTH = 200
+        private const val MAX_INLINE_WRITE_BYTES = 10 * 1024 * 1024
+        private val INVALID_FILE_NAME_CHARS = setOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')
+        private val MIME_TYPE_REGEX =
+            Regex("^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}$")
     }
 
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -37,13 +47,19 @@ class MainActivity : FlutterActivity() {
                     val parsedDocUri = docUriRaw?.let { runCatching { Uri.parse(it) }.getOrNull() }
                     if (docUriRaw.isNullOrBlank() ||
                         parsedDocUri == null ||
-                        parsedDocUri.scheme != "content"
+                        parsedDocUri.scheme != "content" ||
+                        !runCatching {
+                            DocumentsContract.isDocumentUri(this, parsedDocUri)
+                        }.getOrDefault(false)
                     ) {
                         result.error("INVALID_ARGS", "Invalid documentUri", null)
                         return@setMethodCallHandler
                     }
                     try {
                         ioExecutor.execute {
+                            if (!isEngineAttached.get() || isDestroyed) {
+                                return@execute
+                            }
                             val deleted = runCatching {
                                 DocumentsContract.deleteDocument(contentResolver, parsedDocUri)
                             }.getOrDefault(false)
@@ -71,8 +87,7 @@ class MainActivity : FlutterActivity() {
 
                 val treeUriRaw = call.argument<String>("treeUri")
                 val safeFileName = call.argument<String>("fileName")?.trim()
-                val mimeType = call.argument<String>("mimeType")?.trim()?.ifEmpty { null }
-                    ?: "application/octet-stream"
+                val mimeType = call.argument<String>("mimeType")?.trim()
                 val bytes = if (isStreamFromFile) null else call.argument<ByteArray>("bytes")
                 val sourceFilePath = if (isStreamFromFile) {
                     call.argument<String>("sourceFilePath")?.trim()
@@ -84,35 +99,45 @@ class MainActivity : FlutterActivity() {
                 val invalidPayload = if (isStreamFromFile) {
                     sourceFilePath.isNullOrEmpty()
                 } else {
-                    bytes == null || bytes.isEmpty()
+                    bytes == null || bytes.isEmpty() || bytes.size > MAX_INLINE_WRITE_BYTES
                 }
                 if (treeUriRaw.isNullOrBlank() ||
                     parsedTreeUri == null ||
                     parsedTreeUri.scheme != "content" ||
-                    safeFileName.isNullOrEmpty() ||
-                    safeFileName == "." ||
-                    safeFileName == ".." ||
-                    safeFileName.contains('/') ||
-                    safeFileName.contains('\\') ||
-                    safeFileName.any { it.code < 0x20 || it.code == 0x7F } ||
+                    !runCatching {
+                        DocumentsContract.isTreeUri(parsedTreeUri)
+                    }.getOrDefault(false) ||
+                    safeFileName == null ||
+                    !isValidFileName(safeFileName) ||
+                    mimeType.isNullOrEmpty() ||
+                    !MIME_TYPE_REGEX.matches(mimeType) ||
                     invalidPayload
                 ) {
-                    result.error("INVALID_ARGS", "Invalid treeUri, fileName, or payload", null)
+                    result.error(
+                        "INVALID_ARGS",
+                        "Invalid treeUri, fileName, mimeType, or payload",
+                        null,
+                    )
                     return@setMethodCallHandler
                 }
 
                 try {
                     ioExecutor.execute {
+                        if (!isEngineAttached.get() || isDestroyed) {
+                            return@execute
+                        }
                         var createdUri: Uri? = null
                         try {
                             val sourceFile = if (isStreamFromFile) {
-                                File(sourceFilePath!!).also { f ->
-                                    if (!f.exists() || !f.isFile || f.length() <= 0L) {
-                                        throw IOException("Source file is missing or empty: ${f.name}")
-                                    }
-                                }
+                                resolveAllowedSourceFile(sourceFilePath!!)
                             } else {
                                 null
+                            }
+                            if (Thread.currentThread().isInterrupted ||
+                                !isEngineAttached.get() ||
+                                isDestroyed
+                            ) {
+                                throw InterruptedIOException("SAF export cancelled")
                             }
                             val treeDocId = DocumentsContract.getTreeDocumentId(parsedTreeUri)
                             val parentUri = DocumentsContract.buildDocumentUriUsingTree(
@@ -137,10 +162,29 @@ class MainActivity : FlutterActivity() {
 
                             outputStream.use { output ->
                                 if (sourceFile != null) {
+                                    val buffer = ByteArray(64 * 1024)
                                     FileInputStream(sourceFile).use { input ->
-                                        input.copyTo(output, bufferSize = 64 * 1024)
+                                        while (true) {
+                                            if (Thread.currentThread().isInterrupted ||
+                                                !isEngineAttached.get() ||
+                                                isDestroyed
+                                            ) {
+                                                throw InterruptedIOException("SAF export cancelled")
+                                            }
+                                            val read = input.read(buffer)
+                                            if (read < 0) break
+                                            if (read > 0) {
+                                                output.write(buffer, 0, read)
+                                            }
+                                        }
                                     }
                                 } else {
+                                    if (Thread.currentThread().isInterrupted ||
+                                        !isEngineAttached.get() ||
+                                        isDestroyed
+                                    ) {
+                                        throw InterruptedIOException("SAF export cancelled")
+                                    }
                                     output.write(bytes!!)
                                 }
                                 output.flush()
@@ -177,6 +221,46 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+
+    private fun isValidFileName(fileName: String?): Boolean {
+        if (fileName.isNullOrEmpty() || fileName.length > MAX_FILE_NAME_LENGTH) {
+            return false
+        }
+        if (fileName == "." || fileName == ".." || fileName.endsWith('.')) {
+            return false
+        }
+        return fileName.none { ch ->
+            ch.code < 0x20 || ch.code == 0x7F || ch in INVALID_FILE_NAME_CHARS
+        }
+    }
+
+    private fun isSymbolicLink(file: File): Boolean {
+        return try {
+            OsConstants.S_ISLNK(Os.lstat(file.path).st_mode)
+        } catch (_: ErrnoException) {
+            false
+        }
+    }
+
+    private fun resolveAllowedSourceFile(sourceFilePath: String): File {
+        val rawSource = File(sourceFilePath)
+        if (!rawSource.isAbsolute) {
+            throw SecurityException("Source file path must be absolute")
+        }
+        if (isSymbolicLink(rawSource)) {
+            throw SecurityException("Source file must not be a symbolic link")
+        }
+        val allowedRoot = File(filesDir, GENERATED_IMAGES_DIR).canonicalFile
+        val canonicalSource = rawSource.canonicalFile
+        val allowedPrefix = allowedRoot.path + File.separator
+        if (!canonicalSource.path.startsWith(allowedPrefix)) {
+            throw SecurityException("Source file is outside allowed directory")
+        }
+        if (!canonicalSource.exists() || !canonicalSource.isFile || canonicalSource.length() <= 0L) {
+            throw IOException("Source file is missing or empty: ${canonicalSource.name}")
+        }
+        return canonicalSource
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

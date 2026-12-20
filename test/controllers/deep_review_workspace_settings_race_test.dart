@@ -125,6 +125,7 @@ void main() {
     final events = <String>[];
     final fakeWeb = InAppWebViewController.fromPlatform(
       platform: RecordingPlatformInAppWebViewController(
+        initialUrl: WebUri(controller.activeAiStudioUrl),
         onLoadUrl: (_) {},
         onEvaluateJavascript: (_) {},
         onCallAsyncJavaScript: (body) async {

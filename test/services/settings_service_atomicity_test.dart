@@ -59,8 +59,16 @@ void _installStore(SharedPreferencesStorePlatform store) {
 }
 
 void main() {
+  late SharedPreferencesStorePlatform previousStore;
+
   setUp(() {
+    previousStore = SharedPreferencesStorePlatform.instance;
     SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
+  tearDown(() {
+    SharedPreferencesStorePlatform.instance = previousStore;
+    SharedPreferences.resetStatic();
   });
 
   test(

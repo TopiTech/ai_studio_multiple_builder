@@ -22,6 +22,7 @@ bool FlutterWindow::OnCreate() {
       frame.right - frame.left, frame.bottom - frame.top, project_);
   // Ensure that basic setup of the controller was successful.
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
+    flutter_controller_.reset();
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());

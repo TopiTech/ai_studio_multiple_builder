@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui' as ui;
@@ -5,14 +6,21 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
+const Object _outerResizeKeyZoneToken = Object();
+
 /// An [ImageProvider] that reads file bytes and closes the OS file handle
-/// immediately via [File.readAsBytesSync] instead of memory-mapping the path
-/// (`ui.ImmutableBuffer.fromFilePath`), offloading large reads to a worker
-/// [Isolate] so high-resolution images do not block the UI isolate while still
-/// preventing Windows file locks and async open-handle races.
+/// immediately instead of memory-mapping the path (`ui.ImmutableBuffer.fromFilePath`),
+/// using synchronous single-shot reads for small files (<256KB) and offloading
+/// large reads to a worker [Isolate] with [TransferableTypedData] so
+/// high-resolution images do not block the UI isolate while preventing Windows
+/// file locks and open-handle races.
 @immutable
 class SafeFileImage extends ImageProvider<SafeFileImage> {
-  const SafeFileImage(this.file, {this.scale = 1.0, this.cacheSalt});
+  const SafeFileImage(this.file, {this.scale = 1.0, this.cacheSalt})
+    : assert(
+        scale > 0 && scale < double.infinity,
+        'scale must be finite and positive',
+      );
 
   static const int offThreadReadThresholdBytes = 256 * 1024;
 
@@ -26,10 +34,16 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
     int cacheWidth = 512,
     int? cacheSalt,
   }) {
-    return ResizeImage.resizeIfNeeded(
-      cacheWidth,
-      null,
+    if (cacheWidth <= 0) {
+      throw ArgumentError.value(
+        cacheWidth,
+        'cacheWidth',
+        'cacheWidth must be positive.',
+      );
+    }
+    return _EvictingResizeImage(
       SafeFileImage(file, cacheSalt: cacheSalt),
+      width: cacheWidth,
     );
   }
 
@@ -60,6 +74,13 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
   ) async {
     assert(key == this);
     try {
+      if (!key.scale.isFinite || key.scale <= 0) {
+        throw ArgumentError.value(
+          key.scale,
+          'scale',
+          'scale must be finite and positive.',
+        );
+      }
       final length = file.lengthSync();
       if (length == 0) {
         throw StateError('$file is empty and cannot be loaded as an image.');
@@ -67,7 +88,19 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
       final Uint8List bytes;
       if (length >= offThreadReadThresholdBytes) {
         final filePath = file.path;
-        bytes = await Isolate.run(() => File(filePath).readAsBytesSync());
+        final transferable = await Isolate.run(() {
+          final f = File(filePath);
+          final currentLength = f.lengthSync();
+          if (currentLength == 0) {
+            throw StateError('$f is empty and cannot be loaded as an image.');
+          }
+          final data = f.readAsBytesSync();
+          if (data.isEmpty) {
+            throw StateError('$f is empty and cannot be loaded as an image.');
+          }
+          return TransferableTypedData.fromList(<Uint8List>[data]);
+        });
+        bytes = transferable.materialize().asUint8List();
       } else {
         bytes = file.readAsBytesSync();
       }
@@ -82,7 +115,12 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
         rethrow;
       }
     } catch (_) {
-      PaintingBinding.instance.imageCache.evict(key);
+      final cache = PaintingBinding.instance.imageCache;
+      cache.evict(key);
+      final Object? outerKey = Zone.current[_outerResizeKeyZoneToken];
+      if (outerKey != null) {
+        cache.evict(outerKey);
+      }
       rethrow;
     }
   }
@@ -104,4 +142,26 @@ class SafeFileImage extends ImageProvider<SafeFileImage> {
   @override
   String toString() =>
       '${objectRuntimeType(this, 'SafeFileImage')}("${file.path}", scale: ${scale.toStringAsFixed(1)})';
+}
+
+/// A [ResizeImage] that shares its cache key via the current [Zone] so
+/// [SafeFileImage] load failures evict both the inner and resized cache keys
+/// without attaching extra stream listeners that could alter error reporting.
+@immutable
+class _EvictingResizeImage extends ResizeImage {
+  const _EvictingResizeImage(
+    super.imageProvider, {
+    required int super.width,
+  });
+
+  @override
+  ImageStreamCompleter loadImage(
+    ResizeImageKey key,
+    ImageDecoderCallback decode,
+  ) {
+    return runZoned(
+      () => super.loadImage(key, decode),
+      zoneValues: <Object, Object>{_outerResizeKeyZoneToken: key},
+    );
+  }
 }

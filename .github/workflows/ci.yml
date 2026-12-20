@@ -17,6 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
@@ -29,6 +32,8 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
+      - name: Run JS asset runtime tests
+        run: node --test test/js/js_assets_runtime_test.mjs
       - run: flutter test
 
   build_android:

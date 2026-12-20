@@ -70,18 +70,44 @@ double computeResponsiveGridAspectRatio({
   };
 }
 
+/// Returns a high-contrast foreground color for text/icons placed on
+/// [accountAccentColors]'s `accent` background.
+Color accountOnAccentColor(ColorScheme scheme, int accountIndex) {
+  return switch (accountIndex) {
+    1 => scheme.onTertiary,
+    2 => scheme.onSecondary,
+    3 => Colors.black,
+    _ => scheme.onPrimary,
+  };
+}
+
+/// Formats a USD cost safely, guarding non-finite, negative, and `-0.0` values.
+String formatUsdCost(double usd, {int? minDecimals}) {
+  if (!usd.isFinite || usd <= 0) return r'$0.00';
+  final baseDecimals = usd >= 0.01 ? 2 : 3;
+  final decimals = (minDecimals != null && minDecimals > baseDecimals)
+      ? minDecimals
+      : baseDecimals;
+  return '\$${usd.toStringAsFixed(decimals)}';
+}
+
 /// Runs an asynchronous UI action and surfaces errors via a SnackBar.
-Future<void> runGuardedUiAction(
+///
+/// Returns `true` if [action] completed without throwing, or `false` if an
+/// exception was caught and surfaced.
+Future<bool> runGuardedUiAction(
   BuildContext context,
   Future<void> Function() action, {
   required String errorPrefix,
 }) async {
   try {
     await action();
+    return true;
   } catch (e) {
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(content: Text('$errorPrefix: $e')),
     );
+    return false;
   }
 }

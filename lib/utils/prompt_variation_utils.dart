@@ -6,7 +6,17 @@ class PromptVariationUtils {
   static const int defaultMaxCombinations = 64;
 
   static bool containsVariationSyntax(String template) {
-    return expand(template).length > 1;
+    final trimmed = template.trim();
+    if (trimmed.isEmpty) return false;
+    final tokens = _tokenizeTemplate(template);
+    if (!tokens.any((t) => t.choices.toSet().length > 1)) {
+      return false;
+    }
+    final deduped = [
+      for (final token in tokens)
+        _PromptToken(token.choices.toSet().toList(growable: false)),
+    ];
+    return _expandTokens(deduped, trimmed, maxCombinations: 2).toSet().length > 1;
   }
 
   /// ブレース構文 `{a|b|c}` を展開し、バリエーション文字列のリストを返す。
@@ -19,18 +29,42 @@ class PromptVariationUtils {
     if (trimmed.isEmpty) return const [];
 
     final tokens = _tokenizeTemplate(template);
+    return _expandTokens(tokens, trimmed, maxCombinations: maxCombinations);
+  }
+
+  static List<String> _expandTokens(
+    List<_PromptToken> tokens,
+    String trimmedFallback, {
+    required int maxCombinations,
+  }) {
     if (!tokens.any((t) => t.choices.length > 1)) {
       final literal = tokens.map((t) => t.choices.first).join().trim();
-      return [literal.isEmpty ? trimmed : literal];
+      return [literal.isEmpty ? trimmedFallback : literal];
     }
 
     var results = <String>[''];
     final safeCap = maxCombinations < 1 ? 1 : maxCombinations;
-    for (final token in tokens) {
+    for (var tokenIndex = 0; tokenIndex < tokens.length; tokenIndex++) {
+      final isLastToken = tokenIndex == tokens.length - 1;
+      var choices = tokens[tokenIndex].choices;
+      if (tokens.length == 1) {
+        choices = choices
+            .map((choice) => choice.trim())
+            .where((choice) => choice.isNotEmpty)
+            .toList(growable: false);
+        if (choices.isEmpty) return [trimmedFallback];
+      }
       final next = <String>[];
       for (final prefix in results) {
-        for (final choice in token.choices) {
-          next.add('$prefix$choice');
+        for (final choice in choices) {
+          final candidate = '$prefix$choice';
+          if (isLastToken) {
+            final normalized = candidate.trim();
+            if (normalized.isEmpty) continue;
+            next.add(normalized);
+          } else {
+            next.add(candidate);
+          }
           if (next.length >= safeCap) break;
         }
         if (next.length >= safeCap) break;
@@ -38,14 +72,7 @@ class PromptVariationUtils {
       results = next;
     }
 
-    final normalized = <String>[];
-    for (final entry in results) {
-      final t = entry.trim();
-      if (t.isNotEmpty) {
-        normalized.add(t);
-      }
-    }
-    return normalized.isEmpty ? [trimmed] : normalized;
+    return results.isEmpty ? [trimmedFallback] : results;
   }
 
   /// 選択済みターゲットペイン [targets] の順でプロンプトを割り当てる。
@@ -79,7 +106,47 @@ class PromptVariationUtils {
     return assignments.values.toSet().length > 1;
   }
 
+  /// Precomputes closing `}` indices for every `{` that has at least one `|`
+  /// at the same brace depth, guaranteeing strictly O(n) tokenization even on
+  /// inputs such as `'{' * 50000` or `'{a' * 20000 + '}'`.
+  static Map<int, int> _findValidChoiceGroupEnds(String input) {
+    final openStack = <int>[];
+    final hasPipeAtDepth = <bool>[];
+    final groupEnds = <int, int>{};
+
+    var i = 0;
+    while (i < input.length) {
+      final ch = input.codeUnitAt(i);
+      if (ch == 0x5C && i + 1 < input.length) {
+        final next = input.codeUnitAt(i + 1);
+        if (next == 0x7B || next == 0x7D || next == 0x7C || next == 0x5C) {
+          i += 2;
+          continue;
+        }
+      }
+      if (ch == 0x7B) {
+        openStack.add(i);
+        hasPipeAtDepth.add(false);
+      } else if (ch == 0x7C) {
+        if (hasPipeAtDepth.isNotEmpty) {
+          hasPipeAtDepth[hasPipeAtDepth.length - 1] = true;
+        }
+      } else if (ch == 0x7D) {
+        if (openStack.isNotEmpty) {
+          final openIdx = openStack.removeLast();
+          final sawPipe = hasPipeAtDepth.removeLast();
+          if (sawPipe) {
+            groupEnds[openIdx] = i;
+          }
+        }
+      }
+      i++;
+    }
+    return groupEnds;
+  }
+
   static List<_PromptToken> _tokenizeTemplate(String input) {
+    final groupEnds = _findValidChoiceGroupEnds(input);
     final tokens = <_PromptToken>[];
     final literal = StringBuffer();
     var i = 0;
@@ -102,11 +169,11 @@ class PromptVariationUtils {
       }
 
       if (ch == '{') {
-        final parsed = _tryReadChoiceGroup(input, i);
-        if (parsed != null) {
+        final endIdx = groupEnds[i];
+        if (endIdx != null) {
           flushLiteral();
-          tokens.add(_PromptToken(parsed.choices));
-          i = parsed.nextIndex;
+          tokens.add(_PromptToken(_readChoiceGroup(input, i + 1, endIdx)));
+          i = endIdx + 1;
           continue;
         }
       }
@@ -118,19 +185,19 @@ class PromptVariationUtils {
     return tokens;
   }
 
-  static ({List<String> choices, int nextIndex})? _tryReadChoiceGroup(
+  static List<String> _readChoiceGroup(
     String input,
-    int startIndex,
+    int contentStart,
+    int endIndex,
   ) {
     final choices = <String>[];
     final current = StringBuffer();
-    var sawPipe = false;
     var depth = 0;
-    var i = startIndex + 1;
+    var i = contentStart;
 
-    while (i < input.length) {
+    while (i < endIndex) {
       final ch = input[i];
-      if (ch == r'\' && i + 1 < input.length) {
+      if (ch == r'\' && i + 1 < endIndex) {
         final next = input[i + 1];
         if (next == '{' || next == '}' || next == '|' || next == r'\') {
           current.write(next);
@@ -141,31 +208,19 @@ class PromptVariationUtils {
       if (ch == '{') {
         depth++;
         current.write(ch);
-        i++;
-        continue;
-      }
-      if (ch == '}') {
-        if (depth == 0) {
-          if (!sawPipe) return null;
-          choices.add(current.toString());
-          return (choices: choices, nextIndex: i + 1);
-        }
+      } else if (ch == '}') {
         depth--;
         current.write(ch);
-        i++;
-        continue;
-      }
-      if (ch == '|' && depth == 0) {
-        sawPipe = true;
+      } else if (ch == '|' && depth == 0) {
         choices.add(current.toString());
         current.clear();
-        i++;
-        continue;
+      } else {
+        current.write(ch);
       }
-      current.write(ch);
       i++;
     }
-    return null;
+    choices.add(current.toString());
+    return choices;
   }
 }
 

@@ -6,7 +6,30 @@ import 'package:flutter/services.dart';
 
 import '../models/app_settings.dart';
 
+class JsCallPayload {
+  const JsCallPayload({
+    required this.functionBody,
+    required this.arguments,
+  });
+
+  final String functionBody;
+  final Map<String, dynamic> arguments;
+}
+
 class AiStudioJsBridge {
+  static const int minApplyRunSettingsReadyTimeoutMs = 500;
+  static const int maxApplyRunSettingsReadyTimeoutMs = 10000;
+  static const int applyRunSettingsJsOverheadMs = 8500;
+  static const int applyRunSettingsDartOverheadMs = 10000;
+
+  static Duration recommendedApplyRunSettingsTimeout(int readyTimeoutMs) {
+    final clamped = readyTimeoutMs.clamp(
+      minApplyRunSettingsReadyTimeoutMs,
+      maxApplyRunSettingsReadyTimeoutMs,
+    );
+    return Duration(milliseconds: clamped + applyRunSettingsDartOverheadMs);
+  }
+
   static const String domUtilsAssetPath = 'assets/js/dom_utils.js';
   static const String broadcastAssetPath = 'assets/js/broadcast.js';
   static const String imageObserverAssetPath = 'assets/js/image_observer.js';
@@ -25,6 +48,11 @@ class AiStudioJsBridge {
 
   static final Map<String, String> _assetCache = {};
 
+  static bool get _canUseLocalFileFallback =>
+      !kReleaseMode &&
+      !kIsWeb &&
+      Platform.environment['FLUTTER_TEST'] == 'true';
+
   /// Preloads all JS bridge templates via Flutter's [AssetBundle] (defaults to
   /// [rootBundle]) so Android/Windows packaged assets are ready synchronously.
   static Future<void> preloadAssets({AssetBundle? bundle}) async {
@@ -35,9 +63,12 @@ class AiStudioJsBridge {
         _assetCache[assetPath] = (await effectiveBundle.loadString(
           assetPath,
         )).replaceAll('\r\n', '\n');
-      } catch (_) {
-        // Fallback in pure Dart unit tests where ServicesBinding is not initialized.
-        _loadFromLocalFileSync(assetPath);
+      } catch (error, stackTrace) {
+        if (_canUseLocalFileFallback &&
+            _tryLoadFromLocalFileSync(assetPath) != null) {
+          continue;
+        }
+        Error.throwWithStackTrace(error, stackTrace);
       }
     }
   }
@@ -47,12 +78,10 @@ class AiStudioJsBridge {
     _assetCache.clear();
   }
 
-  static String _loadFromLocalFileSync(String assetPath) {
+  static String? _tryLoadFromLocalFileSync(String assetPath) {
     final cached = _assetCache[assetPath];
     if (cached != null) return cached;
-    if (!kReleaseMode &&
-        !kIsWeb &&
-        Platform.environment.containsKey('FLUTTER_TEST')) {
+    if (_canUseLocalFileFallback) {
       final file = File(assetPath);
       if (file.existsSync()) {
         final content = file.readAsStringSync().replaceAll('\r\n', '\n');
@@ -60,6 +89,12 @@ class AiStudioJsBridge {
         return content;
       }
     }
+    return null;
+  }
+
+  static String _loadFromLocalFileSync(String assetPath) {
+    final loaded = _tryLoadFromLocalFileSync(assetPath);
+    if (loaded != null) return loaded;
     throw StateError(
       'JS アセット "$assetPath" がプリロードされていません。AiStudioJsBridge.preloadAssets() を先に呼び出してください。',
     );
@@ -74,6 +109,40 @@ class AiStudioJsBridge {
         .replaceAll('\u2029', r'\u2029');
   }
 
+  /// `callAsyncJavaScript` の `functionBody` と `arguments` を返す。
+  /// 大容量の base64 参照画像を JS ソース本文へ直埋めせず渡し、
+  /// [preEncodedFilesJson] 指定時は事前シリアライズ済み JSON を再利用できる。
+  static JsCallPayload buildBroadcastCall({
+    required String prompt,
+    List<Map<String, String>> referenceFiles = const [],
+    String? preEncodedFilesJson,
+    required SelectorConfig selectors,
+    required bool autoSubmit,
+    int extraSubmitDelayMs = 0,
+    int? submitEpoch,
+    bool isBatch = false,
+  }) {
+    final payload = <String, dynamic>{
+      'prompt': prompt,
+      if (preEncodedFilesJson != null)
+        'filesJson': preEncodedFilesJson
+      else
+        'files': referenceFiles,
+      'selectors': selectors.toJson(),
+      'autoSubmit': autoSubmit,
+      'extraSubmitDelayMs': extraSubmitDelayMs < 0 ? 0 : extraSubmitDelayMs,
+      if (submitEpoch != null) 'submitEpoch': submitEpoch,
+      if (isBatch) 'isBatch': true,
+    };
+    final utilsTemplate = _template(domUtilsAssetPath);
+    final template = _template(broadcastAssetPath);
+    return JsCallPayload(
+      functionBody:
+          '$utilsTemplate\n$template\nreturn await aiStudioBroadcast(payload);\n',
+      arguments: {'payload': payload},
+    );
+  }
+
   /// `callAsyncJavaScript` の `functionBody` として渡せる、
   /// Trusted Types に抵触しない DOM 注入・送信スクリプト本体を生成する。
   static String buildBroadcastFunctionBody({
@@ -82,16 +151,28 @@ class AiStudioJsBridge {
     required SelectorConfig selectors,
     required bool autoSubmit,
     int extraSubmitDelayMs = 0,
+    bool inlinePayload = true,
+    String? preEncodedFilesJson,
+    int? submitEpoch,
+    bool isBatch = false,
   }) {
+    final utilsTemplate = _template(domUtilsAssetPath);
+    final template = _template(broadcastAssetPath);
+    if (!inlinePayload) {
+      return '$utilsTemplate\n$template\nreturn await aiStudioBroadcast(payload);\n';
+    }
     final payloadJson = _encodeJsonForJs({
       'prompt': prompt,
-      'files': referenceFiles,
+      if (preEncodedFilesJson != null)
+        'filesJson': preEncodedFilesJson
+      else
+        'files': referenceFiles,
       'selectors': selectors.toJson(),
       'autoSubmit': autoSubmit,
       'extraSubmitDelayMs': extraSubmitDelayMs < 0 ? 0 : extraSubmitDelayMs,
+      if (submitEpoch != null) 'submitEpoch': submitEpoch,
+      if (isBatch) 'isBatch': true,
     });
-    final utilsTemplate = _template(domUtilsAssetPath);
-    final template = _template(broadcastAssetPath);
     return '$utilsTemplate\n$template\nreturn await aiStudioBroadcast($payloadJson);\n';
   }
 
@@ -146,6 +227,7 @@ class AiStudioJsBridge {
               '    clearTimeout(window.__aiStudioMultiDebounceTimer);\n'
               '    window.__aiStudioMultiDebounceTimer = null;\n'
               '  }\n'
+              '  window.__aiStudioMultiDebounceFirstAt = null;\n'
               '  window.__aiStudioMultiDebouncePending = false;\n'
         : '';
     return '(function() {\n'
@@ -166,12 +248,17 @@ class AiStudioJsBridge {
     String? aspectRatio,
     int readyTimeoutMs = 4000,
   }) {
+    final clampedReadyTimeoutMs = readyTimeoutMs.clamp(
+      minApplyRunSettingsReadyTimeoutMs,
+      maxApplyRunSettingsReadyTimeoutMs,
+    );
     final payloadJson = _encodeJsonForJs({
       'selectors': selectors.toJson(),
       'resolution': resolution,
       'thinkingLevel': thinkingLevel,
       'aspectRatio': aspectRatio,
-      'readyTimeoutMs': readyTimeoutMs.clamp(500, 15000),
+      'readyTimeoutMs': clampedReadyTimeoutMs,
+      'totalTimeoutMs': clampedReadyTimeoutMs + applyRunSettingsJsOverheadMs,
     });
     final utilsTemplate = _template(domUtilsAssetPath);
     final template = _template(applyRunSettingsAssetPath);

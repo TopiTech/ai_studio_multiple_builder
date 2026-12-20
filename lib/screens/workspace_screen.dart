@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/workspace_controller.dart';
@@ -8,6 +9,7 @@ import '../widgets/api_pane_grid.dart';
 import '../widgets/generation_settings_bar.dart';
 import '../widgets/image_export_actions.dart';
 import '../widgets/master_prompt_bar.dart';
+import '../widgets/pane_override_dialog.dart';
 import '../widgets/synchronized_compare_view.dart';
 import '../widgets/ui_helpers.dart';
 import '../widgets/webview_pane_widget.dart';
@@ -17,8 +19,10 @@ class WorkspaceScreen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    this.isActive = true,
     this.isFocusMode = false,
     this.onToggleFocusMode,
+    this.onRegisterExitFocusMode,
     this.pickDirectoryOverride,
     this.safWriterOverride,
   });
@@ -33,8 +37,10 @@ class WorkspaceScreen extends StatefulWidget {
 
   final WorkspaceController controller;
   final VoidCallback onOpenSettings;
+  final bool isActive;
   final bool isFocusMode;
   final VoidCallback? onToggleFocusMode;
+  final ValueChanged<VoidCallback?>? onRegisterExitFocusMode;
   final PickDirectoryCallback? pickDirectoryOverride;
   final SafFileWriter? safWriterOverride;
 
@@ -46,6 +52,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   final TextEditingController _promptController = TextEditingController();
   final List<GlobalKey> _webviewKeys = List.generate(4, (_) => GlobalKey());
   bool _localFocusMode = false;
+  bool _pendingLocalFocusResetScheduled = false;
   bool _hasMountedWebview = false;
   bool _isExporting = false;
   late int _lastPromptRestoreSeq;
@@ -58,15 +65,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         widget.controller.lastRestoredPrompt.isNotEmpty) {
       _promptController.text = widget.controller.lastRestoredPrompt;
     }
+    widget.onRegisterExitFocusMode?.call(_exitFocusMode);
     widget.controller.addListener(_handlePromptRestoreSync);
   }
 
   @override
   void didUpdateWidget(covariant WorkspaceScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(
+      oldWidget.onRegisterExitFocusMode,
+      widget.onRegisterExitFocusMode,
+    )) {
+      oldWidget.onRegisterExitFocusMode?.call(null);
+      widget.onRegisterExitFocusMode?.call(_exitFocusMode);
+    }
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_handlePromptRestoreSync);
       _isExporting = false;
+      _hasMountedWebview = false;
       _lastPromptRestoreSeq = widget.controller.promptRestoreSeq;
       if (_lastPromptRestoreSeq > 0) {
         final restored = widget.controller.lastRestoredPrompt;
@@ -74,6 +90,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           text: restored,
           selection: TextSelection.collapsed(offset: restored.length),
         );
+      } else {
+        _promptController.clear();
       }
       widget.controller.addListener(_handlePromptRestoreSync);
     }
@@ -103,8 +121,63 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     }
   }
 
+  void _exitFocusMode() {
+    if (!mounted || !_effectiveFocusMode) return;
+    _toggleFocusMode();
+  }
+
+  bool _isTextOrWebViewFocused() {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return false;
+    if (primary.debugLabel == 'master_prompt_input') return true;
+    final focusContext = primary.context;
+    if (focusContext == null) return false;
+    final focusedWidget = focusContext.widget;
+    if (focusedWidget is EditableText ||
+        focusedWidget is InAppWebView ||
+        focusedWidget is AndroidView ||
+        focusedWidget is PlatformViewLink ||
+        focusedWidget is UiKitView) {
+      return true;
+    }
+    var blocked = false;
+    focusContext.visitAncestorElements((element) {
+      final w = element.widget;
+      if (w is EditableText ||
+          w is InAppWebView ||
+          w is AndroidView ||
+          w is PlatformViewLink ||
+          w is UiKitView) {
+        blocked = true;
+        return false;
+      }
+      return true;
+    });
+    return blocked;
+  }
+
+  void _showFullNoticeDialog(String notice) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('通知詳細'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520, maxHeight: 360),
+          child: SingleChildScrollView(child: SelectableText(notice)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('閉じる'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
+    widget.onRegisterExitFocusMode?.call(null);
     widget.controller.removeListener(_handlePromptRestoreSync);
     _promptController.dispose();
     super.dispose();
@@ -151,16 +224,25 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       tooltip: '最新画像をダウンロード',
       onSelected: (value) async {
         if (!mounted || !identical(widget.controller, ctrl)) return;
+        final targetController = ctrl;
+        final currentSession =
+            targetController.findSessionById(latest.id) ??
+            targetController.latestSession;
+        if (currentSession == null || currentSession.images.isEmpty) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('対象のセッションが見つからないか、削除されました。')),
+          );
+          return;
+        }
         if (value == 'compare') {
-          _openSessionCompare(latest.id);
+          _openSessionCompare(currentSession.id);
           return;
         }
         if (_isExporting) return;
-        final targetController = ctrl;
         setState(() => _isExporting = true);
         try {
           if (value == 'single') {
-            final latestImage = latest.latestImageByCreatedAt;
+            final latestImage = currentSession.latestImageByCreatedAt;
             if (latestImage != null) {
               await saveSingleGeneratedImage(
                 context,
@@ -172,7 +254,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             await exportSessionWithPicker(
               context,
               targetController,
-              latest,
+              currentSession,
               pickedOnly: true,
               pickDirectoryOverride: widget.pickDirectoryOverride,
               safWriterOverride: widget.safWriterOverride,
@@ -181,7 +263,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             await exportSessionWithPicker(
               context,
               targetController,
-              latest,
+              currentSession,
               pickedOnly: false,
               pickDirectoryOverride: widget.pickDirectoryOverride,
               safWriterOverride: widget.safWriterOverride,
@@ -244,7 +326,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               descendantsAreFocusable: false,
               child: IgnorePointer(
                 child: OutlinedButton.icon(
-                  onPressed: () {},
+                  onPressed: _isExporting ? null : () {},
                   icon: _isExporting
                       ? const SizedBox(
                           width: 14,
@@ -270,12 +352,25 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final isCompactWidth =
         MediaQuery.sizeOf(context).width <
         WorkspaceScreen.compactWidthBreakpoint;
+    if (!isCompactWidth &&
+        widget.onToggleFocusMode == null &&
+        _localFocusMode &&
+        !_pendingLocalFocusResetScheduled) {
+      _pendingLocalFocusResetScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _pendingLocalFocusResetScheduled = false;
+        if (mounted && _localFocusMode) {
+          setState(() => _localFocusMode = false);
+        }
+      });
+    }
     final isFocusMode = isCompactWidth && _effectiveFocusMode;
 
     return Focus(
       canRequestFocus: false,
       onKeyEvent: (node, event) {
-        if (event is KeyDownEvent &&
+        if (widget.isActive &&
+            event is KeyDownEvent &&
             HardwareKeyboard.instance.isControlPressed &&
             !HardwareKeyboard.instance.isAltPressed &&
             !HardwareKeyboard.instance.isShiftPressed &&
@@ -283,8 +378,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             event.logicalKey == LogicalKeyboardKey.keyV &&
             !ctrl.isAnyBatchOrBroadcastRunning &&
             (ModalRoute.of(context)?.isCurrent ?? true) &&
-            FocusManager.instance.primaryFocus?.debugLabel !=
-                'master_prompt_input') {
+            !_isTextOrWebViewFocused()) {
           safeUnawaited(
             runGuardedUiAction(
               context,
@@ -301,6 +395,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           if (ctrl.mode == WorkspaceMode.webview && !_hasMountedWebview) {
             _hasMountedWebview = true;
           }
+          final usesCompactTabbedBar =
+              isCompactWidth &&
+              (ctrl.isHeadlessActive || !ctrl.forceGridOnCompact);
+          final globalNotice = ctrl.lastGlobalNotice;
+          final activeStackIndex = ctrl.mode == WorkspaceMode.api ? 1 : 0;
           return Column(
             children: [
               if (!isFocusMode)
@@ -308,9 +407,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     ? _buildCompactHeader(ctrl)
                     : _buildWideHeader(ctrl),
               if (isFocusMode &&
-                  (ctrl.mode == WorkspaceMode.api || ctrl.forceGridOnCompact))
+                  (ctrl.mode == WorkspaceMode.api || !usesCompactTabbedBar))
                 _buildFocusExitStrip(ctrl),
-              if (ctrl.lastGlobalNotice != null)
+              if (globalNotice != null && globalNotice.isNotEmpty)
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
@@ -327,10 +426,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       ),
                       const SizedBox(width: 6),
                       Expanded(
-                        child: Text(
-                          ctrl.lastGlobalNotice!,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSecondaryContainer,
+                        child: InkWell(
+                          onTap: () => _showFullNoticeDialog(globalNotice),
+                          child: Text(
+                            globalNotice,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSecondaryContainer,
+                            ),
                           ),
                         ),
                       ),
@@ -353,26 +457,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 ),
               Expanded(
                 child: IndexedStack(
-                  index: ctrl.mode == WorkspaceMode.api ? 1 : 0,
+                  index: activeStackIndex,
                   children: [
-                    if (_hasMountedWebview)
-                      _buildWebviewArea(
-                        isCompactWidth,
-                        isFocusMode: isFocusMode,
-                      )
-                    else
-                      const SizedBox.shrink(),
-                    Column(
-                      children: [
-                        Expanded(
-                          child: ApiPaneGrid(
-                            controller: ctrl,
-                            promptController: _promptController,
-                            onInspectSession: _openSessionCompare,
+                    ExcludeFocus(
+                      excluding: activeStackIndex != 0,
+                      child: _hasMountedWebview
+                          ? _buildWebviewArea(
+                              isCompactWidth,
+                              isFocusMode: isFocusMode,
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    ExcludeFocus(
+                      excluding: activeStackIndex != 1,
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: ApiPaneGrid(
+                              controller: ctrl,
+                              promptController: _promptController,
+                              onInspectSession: _openSessionCompare,
+                            ),
                           ),
-                        ),
-                        if (!isFocusMode) _buildApiContinuousBatchBar(ctrl),
-                      ],
+                          if (!isFocusMode) _buildApiContinuousBatchBar(ctrl),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -404,8 +513,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
   Widget _buildFocusExitStrip(WorkspaceController ctrl) {
     final theme = Theme.of(context);
     return Container(
-      height: 34,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      constraints: const BoxConstraints(minHeight: 34),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerLow,
         border: Border(
@@ -446,7 +555,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final tightStyle = _compactSegmentStyle(horizontalPadding: 8);
     final showFocusControl =
         MediaQuery.sizeOf(context).width <
-        WorkspaceScreen.desktopRailBreakpoint;
+        WorkspaceScreen.compactWidthBreakpoint;
 
     final modeSelector = SegmentedButton<WorkspaceMode>(
       showSelectedIcon: false,
@@ -513,22 +622,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             ),
           ),
       ],
-      child: Container(
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: theme.colorScheme.outlineVariant),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.grid_view, size: 14, color: theme.colorScheme.primary),
-            const SizedBox(width: 4),
-            Text(ctrl.layout.label, style: theme.textTheme.labelMedium),
-            const Icon(Icons.arrow_drop_down, size: 16),
-          ],
+      child: Opacity(
+        opacity: isLayoutBusy ? 0.45 : 1.0,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 32),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.grid_view,
+                size: 14,
+                color: isLayoutBusy
+                    ? theme.disabledColor
+                    : theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 4),
+              Text(ctrl.layout.label, style: theme.textTheme.labelMedium),
+              const Icon(Icons.arrow_drop_down, size: 16),
+            ],
+          ),
         ),
       ),
     );
@@ -620,18 +738,32 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
             final isLayoutBusy = isBusy || ctrl.hasActiveApiGeneration;
 
+            void popSheetSafely() {
+              if (sheetContext.mounted &&
+                  (ModalRoute.of(sheetContext)?.isCurrent ?? false)) {
+                Navigator.of(sheetContext).pop();
+              }
+            }
+
             void runSheetAction(
               Future<void> Function() action, {
               required String errorPrefix,
               bool closeSheet = true,
             }) {
-              if (closeSheet) Navigator.of(sheetContext).pop();
+              if (closeSheet) popSheetSafely();
               runGuardedUiAction(
                 this.context,
                 action,
                 errorPrefix: errorPrefix,
               );
             }
+
+            final acct0Label = ctrl.settings.accountLabel(0);
+            final acct1Label = ctrl.settings.accountLabel(1);
+            final focusedPaneIdx = ctrl.focusedPaneIndex.clamp(
+              0,
+              ctrl.activePaneCount - 1,
+            );
 
             return SafeArea(
               child: SingleChildScrollView(
@@ -663,11 +795,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       onSelectionChanged: isLayoutBusy
                           ? null
                           : (set) {
-                              if (ctrl.headlessMode) {
+                              if (ctrl.isHeadlessActive) {
                                 runSheetAction(
                                   () async {
                                     await ctrl.setHeadlessMode(false);
-                                    if (!ctrl.headlessMode) {
+                                    if (!ctrl.isHeadlessActive) {
                                       ctrl.setLayout(set.first);
                                     }
                                   },
@@ -735,16 +867,37 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                 errorPrefix: '画面の更新に失敗しました',
                               ),
                       ),
-                      if (ctrl.isAdvancedMode && ctrl.isWebViewImageMode)
+                      if (ctrl.isAdvancedMode && ctrl.isWebViewImageMode) ...[
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          enabled: !isBusy,
+                          leading: const Icon(Icons.tune),
+                          title: Text('画面${focusedPaneIdx + 1} の個別設定'),
+                          onTap: isBusy
+                              ? null
+                              : () {
+                                  popSheetSafely();
+                                  if (!mounted) return;
+                                  safeUnawaited(
+                                    showPaneOverrideDialog(
+                                      this.context,
+                                      controller: ctrl,
+                                      paneIndex: focusedPaneIdx,
+                                    ),
+                                  );
+                                },
+                        ),
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           leading: const Icon(Icons.compare),
                           title: const Text('最新バッチを精査'),
                           onTap: () {
-                            Navigator.of(sheetContext).pop();
+                            popSheetSafely();
+                            if (!mounted) return;
                             _openLatestSessionCompare();
                           },
                         ),
+                      ],
                       const Divider(height: 1),
                       const SizedBox(height: 12),
                       Text('アカウント管理', style: theme.textTheme.labelMedium),
@@ -789,40 +942,70 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           spacing: 8,
                           runSpacing: 6,
                           children: [
-                            OutlinedButton.icon(
+                            OutlinedButton(
                               onPressed: isBusy
                                   ? null
                                   : () => runSheetAction(
                                       () => ctrl.openAccountLogin(acct),
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
-                              icon: const Icon(Icons.login, size: 16),
-                              label: Text(
-                                '${ctrl.settings.accountLabel(acct)} ログイン',
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.login, size: 16),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      '${ctrl.settings.accountLabel(acct)} ログイン',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            OutlinedButton.icon(
+                            OutlinedButton(
                               onPressed: isBusy
                                   ? null
                                   : () => runSheetAction(
                                       () => ctrl.reloadAccountPanes(acct),
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
-                              icon: const Icon(Icons.refresh, size: 16),
-                              label: Text(
-                                '${ctrl.settings.accountLabel(acct)} 更新',
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.refresh, size: 16),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      '${ctrl.settings.accountLabel(acct)} 更新',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            OutlinedButton.icon(
+                            OutlinedButton(
                               onPressed: isBusy
                                   ? null
                                   : () => runSheetAction(
                                       () => ctrl.logoutAccount(acct),
                                       errorPrefix: 'アカウント操作に失敗しました',
                                     ),
-                              icon: const Icon(Icons.logout, size: 16),
-                              label: Text(
-                                '${ctrl.settings.accountLabel(acct)} ログアウト',
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.logout, size: 16),
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      '${ctrl.settings.accountLabel(acct)} ログアウト',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
@@ -856,7 +1039,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                       ),
                                       errorPrefix: 'アカウント配置の変更に失敗しました',
                                     ),
-                              child: const Text('左右分割 (1・3=A1 / 2・4=A2)'),
+                              child: Text(
+                                '左右分割 (1・3=$acct0Label / 2・4=$acct1Label)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                             OutlinedButton(
                               onPressed: isBusy
@@ -867,7 +1054,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                       ),
                                       errorPrefix: 'アカウント配置の変更に失敗しました',
                                     ),
-                              child: const Text('上下分割 (1・2=A1 / 3・4=A2)'),
+                              child: Text(
+                                '上下分割 (1・2=$acct0Label / 3・4=$acct1Label)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ],
                         ),
@@ -1124,13 +1315,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               value: 'split_quad',
               child: Text('配置: 4アカウント分割 (1・2・3・4)'),
             ),
-          const PopupMenuItem(
+          PopupMenuItem(
             value: 'split_lr',
-            child: Text('配置: 左右分割 (1・3=A1 / 2・4=A2)'),
+            child: Text(
+              '配置: 左右分割 (1・3=${ctrl.settings.accountLabel(0)} / 2・4=${ctrl.settings.accountLabel(1)})',
+            ),
           ),
-          const PopupMenuItem(
+          PopupMenuItem(
             value: 'split_tb',
-            child: Text('配置: 上下分割 (1・2=A1 / 3・4=A2)'),
+            child: Text(
+              '配置: 上下分割 (1・2=${ctrl.settings.accountLabel(0)} / 3・4=${ctrl.settings.accountLabel(1)})',
+            ),
           ),
         ],
       ],
@@ -1247,7 +1442,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       theme.colorScheme,
       focusedAccountIndex,
     );
+    final focusedAccountLabel = ctrl.settings.accountLabel(focusedAccountIndex);
     final showCapture = ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
+    final showOverride = ctrl.isWebViewImageMode && ctrl.isAdvancedMode;
+    final hasFocusedOverride = ctrl.paneOverrideForPane(focusedIndex) != null;
     final isLoginPage = WorkspaceController.isGoogleLoginUrl(
       focusedState.currentUrl,
     );
@@ -1267,8 +1465,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     return Column(
       children: [
         Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
+          constraints: const BoxConstraints(minHeight: 34),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
           decoration: BoxDecoration(
             color: theme.colorScheme.surfaceContainerHighest.withValues(
               alpha: 0.75,
@@ -1312,9 +1510,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                                     ? null
                                     : () => ctrl.toggleTargetPane(i),
                                 child: Container(
-                                  height: 26,
+                                  constraints: const BoxConstraints(
+                                    minHeight: 26,
+                                  ),
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 9,
+                                    vertical: 2,
                                   ),
                                   decoration: BoxDecoration(
                                     borderRadius: BorderRadius.circular(14),
@@ -1402,29 +1603,49 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               if (isMultiAccount)
                 Padding(
                   padding: const EdgeInsets.only(right: 2),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: isBusy
-                        ? null
-                        : () => runGuardedUiAction(
-                            context,
-                            () => ctrl.togglePaneAccount(focusedIndex),
-                            errorPrefix: 'アカウント切替に失敗しました',
+                  child: Semantics(
+                    button: true,
+                    enabled: !isBusy,
+                    label: '$focusedAccountLabel アカウントを切替',
+                    child: Tooltip(
+                      message: '$focusedAccountLabel（タップでアカウントを切替）',
+                      child: Opacity(
+                        opacity: isBusy ? 0.5 : 1.0,
+                        child: Material(
+                          color: Colors.transparent,
+                          borderRadius: BorderRadius.circular(6),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: isBusy
+                                ? null
+                                : () => runGuardedUiAction(
+                                    context,
+                                    () => ctrl.togglePaneAccount(focusedIndex),
+                                    errorPrefix: 'アカウント切替に失敗しました',
+                                  ),
+                            child: Ink(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: focusedAccountColors.container,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 64),
+                                child: Text(
+                                  focusedAccountLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: focusedAccountColors.onContainer,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: focusedAccountColors.container,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        'A${focusedAccountIndex + 1}',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: focusedAccountColors.onContainer,
                         ),
                       ),
                     ),
@@ -1446,6 +1667,34 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                           : theme.colorScheme.primary,
                     ),
                   ),
+                ),
+              if (showOverride)
+                IconButton(
+                  tooltip: hasFocusedOverride
+                      ? '個別設定（適用中）を変更'
+                      : 'この画面だけモデル・解像度・思考強度を設定',
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                  iconSize: 16,
+                  icon: Icon(
+                    Icons.tune,
+                    color: hasFocusedOverride
+                        ? theme.colorScheme.primary
+                        : null,
+                  ),
+                  onPressed: isBusy
+                      ? null
+                      : () => safeUnawaited(
+                          showPaneOverrideDialog(
+                            context,
+                            controller: ctrl,
+                            paneIndex: focusedIndex,
+                          ),
+                        ),
                 ),
               IconButton(
                 tooltip: ctrl.isWebViewImageMode
@@ -1519,7 +1768,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
           ),
         ),
         Expanded(
-          child: IndexedStack(index: focusedIndex, children: panes),
+          child: IndexedStack(
+            index: focusedIndex,
+            children: [
+              for (var i = 0; i < panes.length; i++)
+                ExcludeFocus(excluding: i != focusedIndex, child: panes[i]),
+            ],
+          ),
         ),
         if (ctrl.isHeadlessActive && ctrl.isWebViewImageMode && !isFocusMode)
           _buildHeadlessAutoBatchBar(ctrl),
@@ -1604,24 +1859,30 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     ),
                   ),
               ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: theme.colorScheme.outlineVariant),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '目標 $target枚',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+              child: Opacity(
+                opacity: running ? 0.45 : 1.0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: theme.colorScheme.outlineVariant),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '目標 $target枚',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const Icon(Icons.arrow_drop_down, size: 16),
-                  ],
+                      const Icon(Icons.arrow_drop_down, size: 16),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1646,7 +1907,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
               const SizedBox(width: 6),
               Text(
-                '$generated / $target枚 (周回$round)',
+                (generated == 0 && round == 0)
+                    ? '開始準備中...'
+                    : '$generated / $target枚 (周回$round)',
                 style: theme.textTheme.labelMedium?.copyWith(
                   color: theme.colorScheme.primary,
                   fontWeight: FontWeight.w700,
@@ -1680,7 +1943,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         errorPrefix: 'ヘッドレス自動生成の開始に失敗しました',
                       ),
                 icon: const Icon(Icons.play_arrow, size: 16),
-                label: const Text('指定枚数まで自動生成'),
+                label: Text(busyOther ? '処理中...' : '指定枚数まで自動生成'),
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1714,7 +1977,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: running
+        color: batchActive
             ? theme.colorScheme.primaryContainer.withValues(alpha: 0.45)
             : theme.colorScheme.surfaceContainerLow,
         border: Border(
@@ -1774,24 +2037,30 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                     ),
                   ),
               ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: theme.colorScheme.outlineVariant),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '目標 $target枚',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+              child: Opacity(
+                opacity: batchActive ? 0.45 : 1.0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: theme.colorScheme.outlineVariant),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '目標 $target枚',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const Icon(Icons.arrow_drop_down, size: 16),
-                  ],
+                      const Icon(Icons.arrow_drop_down, size: 16),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1838,45 +2107,51 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                         Text(
                           preset == null
                               ? '上限なし'
-                              : '上限 \$${preset.toStringAsFixed(2)}',
+                              : '上限 ${formatUsdCost(preset, minDecimals: 2)}',
                         ),
                       ],
                     ),
                   ),
               ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: maxCostUsd != null
-                      ? theme.colorScheme.secondaryContainer
-                      : theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: theme.colorScheme.outlineVariant),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.shield_outlined,
-                      size: 14,
-                      color: maxCostUsd != null
-                          ? theme.colorScheme.onSecondaryContainer
-                          : theme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      maxCostUsd == null
-                          ? '上限なし'
-                          : '上限 \$${maxCostUsd.toStringAsFixed(2)}',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+              child: Opacity(
+                opacity: batchActive ? 0.45 : 1.0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: maxCostUsd != null
+                        ? theme.colorScheme.secondaryContainer
+                        : theme.colorScheme.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: theme.colorScheme.outlineVariant),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.shield_outlined,
+                        size: 14,
                         color: maxCostUsd != null
                             ? theme.colorScheme.onSecondaryContainer
-                            : null,
+                            : theme.colorScheme.onSurfaceVariant,
                       ),
-                    ),
-                    const Icon(Icons.arrow_drop_down, size: 16),
-                  ],
+                      const SizedBox(width: 4),
+                      Text(
+                        maxCostUsd == null
+                            ? '上限なし'
+                            : '上限 ${formatUsdCost(maxCostUsd, minDecimals: 2)}',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: maxCostUsd != null
+                              ? theme.colorScheme.onSecondaryContainer
+                              : null,
+                        ),
+                      ),
+                      const Icon(Icons.arrow_drop_down, size: 16),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1892,7 +2167,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
               ),
               const SizedBox(width: 6),
               Text(
-                '進捗: $generated/$target枚 (約 \$${spent.toStringAsFixed(2)})',
+                '進捗: $generated/$target枚 (約 ${formatUsdCost(spent, minDecimals: 2)})',
                 key: const ValueKey('api_batch_progress_label'),
                 style: theme.textTheme.labelMedium?.copyWith(
                   color: theme.colorScheme.primary,
@@ -1983,32 +2258,35 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                       final busy = state.isWebLoading;
                       return Padding(
                         padding: const EdgeInsets.only(right: 4),
-                        child: ChoiceChip(
-                          showCheckmark: false,
-                          selected: selected,
-                          onSelected: (_) => ctrl.setFocusedPaneIndex(i),
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          avatar: busy
-                              ? const SizedBox(
-                                  width: 12,
-                                  height: 12,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.5,
+                        child: Tooltip(
+                          message: '画面 ${i + 1} を表示',
+                          child: ChoiceChip(
+                            showCheckmark: false,
+                            selected: selected,
+                            onSelected: (_) => ctrl.setFocusedPaneIndex(i),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            avatar: busy
+                                ? const SizedBox(
+                                    width: 12,
+                                    height: 12,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.5,
+                                    ),
+                                  )
+                                : Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: ctrl.targetPanes[i]
+                                          ? theme.colorScheme.primary
+                                          : theme.colorScheme.outline,
+                                    ),
                                   ),
-                                )
-                              : Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: ctrl.targetPanes[i]
-                                        ? theme.colorScheme.primary
-                                        : theme.colorScheme.outline,
-                                  ),
-                                ),
-                          label: Text('画面 ${i + 1}'),
+                            label: Text('画面 ${i + 1}'),
+                          ),
                         ),
                       );
                     }),
@@ -2023,7 +2301,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
             padding: const EdgeInsets.all(8),
             child: IndexedStack(
               index: ctrl.focusedPaneIndex.clamp(0, paneCount - 1),
-              children: panes,
+              children: [
+                for (var i = 0; i < panes.length; i++)
+                  ExcludeFocus(
+                    excluding: i != ctrl.focusedPaneIndex.clamp(0, paneCount - 1),
+                    child: panes[i],
+                  ),
+              ],
             ),
           ),
         ),

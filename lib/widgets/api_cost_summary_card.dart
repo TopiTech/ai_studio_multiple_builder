@@ -37,7 +37,7 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
   @override
   void didUpdateWidget(covariant ApiCostSummaryCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller) {
+    if (!identical(oldWidget.controller, widget.controller)) {
       _loadSeq++;
       _summary = null;
       _error = null;
@@ -131,8 +131,8 @@ class _ApiCostSummaryCardState extends State<ApiCostSummaryCard> {
   }
 
   static String _formatUsd(double usd) {
-    final decimals = usd >= 1.0 ? 2 : 3;
-    return '\$${usd.toStringAsFixed(decimals)}';
+    final minDecimals = (usd.isFinite && usd > 0 && usd < 1.0) ? 3 : null;
+    return formatUsdCost(usd, minDecimals: minDecimals);
   }
 
   @override

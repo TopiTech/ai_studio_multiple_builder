@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import 'app_settings.dart';
 
 /// SQLite に記録する Gemini API 画像生成の概算コストログ。
@@ -19,12 +21,16 @@ class ApiCostLogEntry {
   final DateTime createdAt;
 
   Map<String, Object?> toMap() {
+    final trimmedResolution = resolution.trim();
+    final safeImageCount = imageCount > 0 ? imageCount : 0;
+    final safeEstimatedUsd =
+        (!estimatedUsd.isFinite || estimatedUsd < 0) ? 0.0 : estimatedUsd;
     return {
       'id': id,
-      'model_id': modelId,
-      'resolution': resolution,
-      'image_count': imageCount,
-      'estimated_usd': estimatedUsd,
+      'model_id': modelId.trim(),
+      'resolution': trimmedResolution.isEmpty ? '1K' : trimmedResolution,
+      'image_count': safeImageCount,
+      'estimated_usd': safeEstimatedUsd,
       'created_at': createdAt.millisecondsSinceEpoch,
     };
   }
@@ -32,13 +38,26 @@ class ApiCostLogEntry {
   factory ApiCostLogEntry.fromMap(Map<String, Object?> map) {
     final rawCreated = map['created_at'];
     final safeImageCount = ModelParseUtils.tryFiniteInt(map['image_count']);
-    final rawEstimated = (map['estimated_usd'] as num?)?.toDouble() ?? 0.0;
-    final safeEstimated =
-        (!rawEstimated.isFinite || rawEstimated < 0) ? 0.0 : rawEstimated;
+    final rawEstimatedObj = map['estimated_usd'];
+    final parsedEstimated = ModelParseUtils.tryFiniteDouble(rawEstimatedObj);
+    final double safeEstimated;
+    if (parsedEstimated == null || parsedEstimated < 0) {
+      if (rawEstimatedObj != null) {
+        debugPrint(
+          'ApiCostLogEntry: normalized invalid estimated_usd '
+          '(${rawEstimatedObj.runtimeType})',
+        );
+      }
+      safeEstimated = 0.0;
+    } else {
+      safeEstimated = parsedEstimated;
+    }
+    final rawResolution = ModelParseUtils.tryString(map['resolution'])?.trim();
     return ApiCostLogEntry(
-      id: map['id'] as String? ?? '',
-      modelId: map['model_id'] as String? ?? '',
-      resolution: map['resolution'] as String? ?? '1K',
+      id: ModelParseUtils.tryString(map['id']) ?? '',
+      modelId: (ModelParseUtils.tryString(map['model_id']) ?? '').trim(),
+      resolution:
+          (rawResolution == null || rawResolution.isEmpty) ? '1K' : rawResolution,
       imageCount:
           (safeImageCount != null && safeImageCount > 0) ? safeImageCount : 0,
       estimatedUsd: safeEstimated,

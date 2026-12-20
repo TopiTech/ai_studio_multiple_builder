@@ -156,9 +156,9 @@ void main() {
         final fakeWeb = InAppWebViewController.fromPlatform(
           platform: FakePlatformInAppWebViewController(
             url: WebUri(ctrl.webView.targetUrlForPane(paneIdx)),
-            onCallAsyncJavaScript: (body) async {
+            onCallAsyncJavaScriptWithArgs: (body, args, _) async {
               if (body.contains('aiStudioBroadcast(')) {
-                sentBodies[paneIdx]!.add(body);
+                sentBodies[paneIdx]!.add(jsonEncode(args));
                 // Immediately report a captured image so the round completes.
                 unawaited(
                   Future<void>.microtask(() async {
@@ -360,8 +360,8 @@ void main() {
       final fakeWeb = InAppWebViewController.fromPlatform(
         platform: FakePlatformInAppWebViewController(
           url: WebUri(ctrl.activeAiStudioUrl),
-          onCallAsyncJavaScript: (body) async {
-            broadcastPayloads.add(body);
+          onCallAsyncJavaScriptWithArgs: (body, args, _) async {
+            broadcastPayloads.add(jsonEncode(args));
             return CallAsyncJavaScriptResult(
               value: jsonEncode({
                 'filesInjected': 0,

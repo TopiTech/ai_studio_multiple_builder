@@ -5,6 +5,31 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+void FocusExistingInstance() {
+  for (int attempt = 0; attempt < 10; ++attempt) {
+    HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW",
+                                  L"ai_studio_multiple_builder");
+    if (existing != nullptr) {
+      if (::IsIconic(existing)) {
+        ::ShowWindow(existing, SW_RESTORE);
+      } else if (::IsWindowVisible(existing)) {
+        ::ShowWindow(existing, SW_SHOW);
+      }
+      if (::IsWindowVisible(existing)) {
+        ::SetForegroundWindow(existing);
+      }
+      return;
+    }
+    if (attempt < 9) {
+      ::Sleep(100);
+    }
+  }
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // WebView2 user-data folders and the SQLite library cannot safely be shared
@@ -13,17 +38,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::SetLastError(ERROR_SUCCESS);
   HANDLE single_instance_mutex = ::CreateMutexW(
       nullptr, TRUE, L"Local\\ai_studio_multiple_builder_instance");
-  if (single_instance_mutex != nullptr &&
-      ::GetLastError() == ERROR_ALREADY_EXISTS) {
-    if (HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW",
-                                      L"ai_studio_multiple_builder")) {
-      if (::IsIconic(existing)) {
-        ::ShowWindow(existing, SW_RESTORE);
-      } else {
-        ::ShowWindow(existing, SW_SHOW);
-      }
-      ::SetForegroundWindow(existing);
-    }
+  const DWORD mutex_error = ::GetLastError();
+  if (single_instance_mutex == nullptr && mutex_error == ERROR_ACCESS_DENIED) {
+    FocusExistingInstance();
+    return EXIT_FAILURE;
+  }
+  if (single_instance_mutex != nullptr && mutex_error == ERROR_ALREADY_EXISTS) {
+    FocusExistingInstance();
     ::CloseHandle(single_instance_mutex);
     return EXIT_SUCCESS;
   }
@@ -38,32 +59,33 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   const HRESULT com_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-  flutter::DartProject project(L"data");
+  int exit_code = EXIT_SUCCESS;
+  {
+    flutter::DartProject project(L"data");
 
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
+    std::vector<std::string> command_line_arguments =
+        GetCommandLineArguments();
 
-  project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
+    project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
-  FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
-  if (!window.Create(L"ai_studio_multiple_builder", origin, size)) {
-    if (SUCCEEDED(com_hr)) {
-      ::CoUninitialize();
+    FlutterWindow window(project);
+    Win32Window::Point origin(10, 10);
+    Win32Window::Size size(1280, 720);
+    if (!window.Create(L"ai_studio_multiple_builder", origin, size)) {
+      exit_code = EXIT_FAILURE;
+    } else {
+      window.SetQuitOnClose(true);
+
+      ::MSG msg;
+      BOOL ret = 0;
+      while ((ret = ::GetMessage(&msg, nullptr, 0, 0)) > 0) {
+        ::TranslateMessage(&msg);
+        ::DispatchMessage(&msg);
+      }
+      if (ret == -1) {
+        exit_code = EXIT_FAILURE;
+      }
     }
-    if (single_instance_mutex != nullptr) {
-      ::ReleaseMutex(single_instance_mutex);
-      ::CloseHandle(single_instance_mutex);
-    }
-    return EXIT_FAILURE;
-  }
-  window.SetQuitOnClose(true);
-
-  ::MSG msg;
-  while (::GetMessage(&msg, nullptr, 0, 0)) {
-    ::TranslateMessage(&msg);
-    ::DispatchMessage(&msg);
   }
 
   if (SUCCEEDED(com_hr)) {
@@ -73,5 +95,5 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::ReleaseMutex(single_instance_mutex);
     ::CloseHandle(single_instance_mutex);
   }
-  return EXIT_SUCCESS;
+  return exit_code;
 }

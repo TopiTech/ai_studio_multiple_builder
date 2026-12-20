@@ -18,6 +18,15 @@ class ModelParseUtils {
     return null;
   }
 
+  static String? tryString(Object? raw) => raw is String ? raw : null;
+
+  static double? tryFiniteDouble(Object? raw) {
+    if (raw is num && raw.isFinite) {
+      return raw.toDouble();
+    }
+    return null;
+  }
+
   static DateTime dateTimeFromEpochMs(Object? raw) {
     if (raw is int) {
       return DateTime.fromMillisecondsSinceEpoch(
@@ -175,7 +184,8 @@ class PaneGenerationOverride {
 
   static PaneGenerationOverride? fromMap(Object? raw) {
     if (raw is! Map<Object?, Object?>) return null;
-    final rawModel = raw['modelId']?.toString().trim() ?? '';
+    final rawModelObj = raw['modelId'];
+    final rawModel = rawModelObj is String ? rawModelObj.trim() : '';
     final normalizedModel = rawModel.isEmpty
         ? null
         : AppSettings.normalizeModelId(rawModel);
@@ -201,17 +211,26 @@ class PaneGenerationOverride {
     return result.isEmpty ? null : result;
   }
 
+  String? get _normalizedModelIdForEquality {
+    final trimmed = modelId?.trim() ?? '';
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     return other is PaneGenerationOverride &&
-        modelId == other.modelId &&
+        _normalizedModelIdForEquality == other._normalizedModelIdForEquality &&
         imageResolution == other.imageResolution &&
         thinkingLevel == other.thinkingLevel;
   }
 
   @override
-  int get hashCode => Object.hash(modelId, imageResolution, thinkingLevel);
+  int get hashCode => Object.hash(
+    _normalizedModelIdForEquality,
+    imageResolution,
+    thinkingLevel,
+  );
 }
 
 enum UserAgentPreset {
@@ -424,9 +443,12 @@ class SelectorConfig {
     this.aspectRatioControlSelectors = const [],
   });
 
+  static const int maxSelectorsPerList = 64;
+  static const int maxSelectorLength = 512;
+
   static const List<String> defaultRunSettingsPanelSelectors = [
-    'ms-run-settings',
-    '[class*="run-settings" i]',
+    'ms-run-settings:not(button):not([role="button"])',
+    '[class*="run-settings" i]:not(button):not([role="button"])',
   ];
 
   static const List<String> defaultRunSettingsToggleSelectors = [
@@ -525,8 +547,9 @@ class SelectorConfig {
         final items = raw
             .whereType<String>()
             .map((e) => e.trim())
-            .where((e) => e.isNotEmpty)
-            .toList();
+            .where((e) => e.isNotEmpty && e.length <= maxSelectorLength)
+            .take(maxSelectorsPerList)
+            .toList(growable: false);
         if (items.isNotEmpty || allowEmpty) return items;
       }
       return fallback;
@@ -535,7 +558,7 @@ class SelectorConfig {
     int parseIntClamped(String key, int fallback, int min, int max) {
       final raw = json[key];
       if (raw is num && raw.isFinite) {
-        return raw.round().clamp(min, max);
+        return raw.toDouble().clamp(min.toDouble(), max.toDouble()).round();
       }
       return fallback;
     }
@@ -646,17 +669,26 @@ class SelectorConfig {
       if (value is! List) {
         throw FormatException('"$key" は文字列の配列である必要があります。');
       }
+      if (value.length > maxSelectorsPerList) {
+        throw FormatException('"$key" のセレクタ数は最大 $maxSelectorsPerList 件までです。');
+      }
       final items = <String>[];
       for (final item in value) {
         if (item is! String || item.trim().isEmpty) {
           throw FormatException('"$key" には空でない文字列のみ指定してください。');
         }
-        items.add(item.trim());
+        final trimmed = item.trim();
+        if (trimmed.length > maxSelectorLength) {
+          throw FormatException(
+            '"$key" の各セレクタは最大 $maxSelectorLength 文字までです。',
+          );
+        }
+        items.add(trimmed);
       }
       if (items.isEmpty && !allowEmpty) {
         throw FormatException('"$key" は1つ以上のセレクタを指定してください。');
       }
-      return items;
+      return List<String>.unmodifiable(items);
     }
 
     int requireIntInRange(String key, int min, int max) {
@@ -667,11 +699,14 @@ class SelectorConfig {
       if (value is! num || !value.isFinite) {
         throw FormatException('"$key" は有効な数値である必要があります。');
       }
-      final rounded = value.round();
-      if (rounded < min || rounded > max) {
+      final asDouble = value.toDouble();
+      if (asDouble != asDouble.roundToDouble()) {
+        throw FormatException('"$key" は整数値である必要があります。');
+      }
+      if (asDouble < min.toDouble() || asDouble > max.toDouble()) {
         throw FormatException('"$key" は $min〜$max の範囲で指定してください。');
       }
-      return rounded;
+      return asDouble.toInt();
     }
 
     return SelectorConfig(
@@ -801,7 +836,9 @@ class AppSettings {
     15000,
   ];
 
-  static final RegExp _controlOrWhitespacePattern = RegExp(r'[\x00-\x20\x7F]');
+  static final RegExp _controlOrWhitespacePattern = RegExp(
+    r'[\x00-\x20\x7F\u0080-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]',
+  );
   static final RegExp _trailingDotsPattern = RegExp(r'\.+$');
   static final RegExp _printableAsciiPattern = RegExp(r'^[\x20-\x7E]+$');
   static final RegExp _printableAsciiNoSpacePattern = RegExp(r'^[\x21-\x7E]+$');
@@ -809,11 +846,13 @@ class AppSettings {
   static const int maxCustomUserAgentLength = 1024;
   static const int maxApiKeyLength = 1024;
   static const int maxModelIdLength = 128;
+  static const int maxAiStudioUrlLength = 2048;
 
   static String canonicalHost(String host) =>
       host.trim().toLowerCase().replaceFirst(_trailingDotsPattern, '');
 
   /// Rejects empty, overlong, non-ASCII, or control-character User-Agent overrides.
+  /// Leading and trailing whitespace is trimmed before validation.
   /// Control characters (especially CR/LF) and non-ASCII bytes can corrupt HTTP request headers.
   static bool isValidCustomUserAgent(String raw) {
     final trimmed = raw.trim();
@@ -823,7 +862,7 @@ class AppSettings {
   }
 
   /// Validates a Gemini API key against whitespace, non-ASCII, and control characters
-  /// that could corrupt HTTP headers.
+  /// that could corrupt HTTP headers. Leading and trailing whitespace is trimmed first.
   static bool isValidApiKey(String raw) {
     final trimmed = raw.trim();
     return trimmed.isNotEmpty &&
@@ -876,8 +915,28 @@ class AppSettings {
 
   static bool isValidAiStudioUrl(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty || _controlOrWhitespacePattern.hasMatch(trimmed)) {
+    if (trimmed.isEmpty ||
+        trimmed.length > maxAiStudioUrlLength ||
+        trimmed.contains('\\') ||
+        _controlOrWhitespacePattern.hasMatch(trimmed)) {
       return false;
+    }
+    final schemeSep = trimmed.indexOf('://');
+    if (schemeSep > 0) {
+      final afterScheme = trimmed.substring(schemeSep + 3);
+      final queryOrFrag = afterScheme.indexOf(RegExp(r'[?#]'));
+      final authorityAndPath = queryOrFrag == -1
+          ? afterScheme
+          : afterScheme.substring(0, queryOrFrag);
+      final pathStart = authorityAndPath.indexOf('/');
+      final rawAuthority = pathStart == -1
+          ? authorityAndPath
+          : authorityAndPath.substring(0, pathStart);
+      if (rawAuthority.contains('@')) return false;
+      if (RegExp(r'%(?:2e|2f|5c)', caseSensitive: false)
+          .hasMatch(authorityAndPath)) {
+        return false;
+      }
     }
     final uri = Uri.tryParse(trimmed);
     if (uri == null) return false;
@@ -885,7 +944,11 @@ class AppSettings {
     if ((scheme != 'https' && scheme != 'http') || uri.host.isEmpty) {
       return false;
     }
-    if (uri.userInfo.isNotEmpty) return false;
+    if (uri.userInfo.isNotEmpty || uri.authority.contains('@')) return false;
+    if (uri.host.contains('%')) return false;
+    if (uri.pathSegments.any((seg) => seg == '.' || seg == '..')) {
+      return false;
+    }
     if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
     final host = canonicalHost(uri.host);
     if (host.isEmpty) return false;
@@ -931,18 +994,23 @@ class AppSettings {
     }
     final uri = Uri.tryParse(base);
     if (uri == null) return base;
-    final params = Map<String, String>.from(uri.queryParameters);
-    params['model'] = normalizedModelId;
+    final params = <String, List<String>>{
+      for (final entry in uri.queryParametersAll.entries)
+        entry.key: List<String>.from(entry.value),
+    };
+    params['model'] = [normalizedModelId];
     return uri.replace(queryParameters: params).toString();
   }
 
   static List<int> normalizePaneAccountAssignments(List<int> raw) {
-    return List<int>.generate(
-      4,
-      (i) => i < raw.length
-          ? raw[i].clamp(0, 3)
-          : defaultPaneAccountAssignments[i],
-      growable: false,
+    return List<int>.unmodifiable(
+      List<int>.generate(
+        4,
+        (i) => i < raw.length
+            ? raw[i].clamp(0, 3)
+            : defaultPaneAccountAssignments[i],
+        growable: false,
+      ),
     );
   }
 
@@ -952,12 +1020,14 @@ class AppSettings {
     if (raw == null || raw.isEmpty) {
       return defaultPaneGenerationOverrides;
     }
-    return List<PaneGenerationOverride?>.generate(4, (i) {
-      if (i >= raw.length) return null;
-      final item = raw[i];
-      if (item == null || item.isEmpty) return null;
-      return item;
-    }, growable: false);
+    return List<PaneGenerationOverride?>.unmodifiable(
+      List<PaneGenerationOverride?>.generate(4, (i) {
+        if (i >= raw.length) return null;
+        final item = raw[i];
+        if (item == null || item.isEmpty) return null;
+        return item;
+      }, growable: false),
+    );
   }
 
   static List<PaneGenerationOverride?> decodePaneGenerationOverrides(
@@ -1224,19 +1294,23 @@ class AppSettings {
 
   ({int paneCount, double totalUsd, bool hasUnknownCustomModel})
   estimateBatchCost(List<int> targetPanes) {
+    final uniquePanes = <int>{...targetPanes};
     var total = 0.0;
     var hasUnknown = false;
-    for (final pane in targetPanes) {
+    for (final pane in uniquePanes) {
       final modelId = effectiveModelIdForPane(pane);
       if (GeminiImageModelPreset.findByModelId(modelId) == null) {
         hasUnknown = true;
       } else {
-        total += estimateCostForPane(pane);
+        final cost = estimateCostForPane(pane);
+        if (cost.isFinite && cost >= 0) {
+          total += cost;
+        }
       }
     }
     return (
-      paneCount: targetPanes.length,
-      totalUsd: total,
+      paneCount: uniquePanes.length,
+      totalUsd: total.isFinite && total >= 0 ? total : 0.0,
       hasUnknownCustomModel: hasUnknown,
     );
   }
@@ -1280,19 +1354,34 @@ class AppSettings {
       defaultWebViewContentMode:
           defaultWebViewContentMode ?? this.defaultWebViewContentMode,
       defaultLayout: defaultLayout ?? this.defaultLayout,
-      aiStudioUrl: aiStudioUrl ?? this.aiStudioUrl,
-      aiStudioImageUrl: aiStudioImageUrl ?? this.aiStudioImageUrl,
+      aiStudioUrl: aiStudioUrl != null
+          ? normalizeAiStudioUrl(aiStudioUrl)
+          : this.aiStudioUrl,
+      aiStudioImageUrl: aiStudioImageUrl != null
+          ? normalizeAiStudioImageUrl(aiStudioImageUrl)
+          : this.aiStudioImageUrl,
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
-      apiModelId: apiModelId ?? this.apiModelId,
+      apiModelId: apiModelId != null
+          ? (() {
+              final normalized = normalizeModelId(apiModelId);
+              return isValidModelId(normalized)
+                  ? normalized
+                  : defaultApiModelId;
+            })()
+          : this.apiModelId,
       customApiModelId: customApiModelId ?? this.customApiModelId,
-      aspectRatio: aspectRatio ?? this.aspectRatio,
+      aspectRatio: aspectRatio != null
+          ? normalizeAspectRatio(aspectRatio)
+          : this.aspectRatio,
       userAgentPreset: userAgentPreset ?? this.userAgentPreset,
       customUserAgent: customUserAgent ?? this.customUserAgent,
       autoCaptureWebviewImages:
           autoCaptureWebviewImages ?? this.autoCaptureWebviewImages,
       selectorConfig: selectorConfig ?? this.selectorConfig,
       webViewAccountMode: webViewAccountMode ?? this.webViewAccountMode,
-      paneAccountAssignments: paneAccountAssignments ?? this.paneAccountAssignments,
+      paneAccountAssignments: paneAccountAssignments != null
+          ? normalizePaneAccountAssignments(paneAccountAssignments)
+          : this.paneAccountAssignments,
       account1Label: account1Label ?? this.account1Label,
       account2Label: account2Label ?? this.account2Label,
       account3Label: account3Label ?? this.account3Label,
@@ -1306,8 +1395,9 @@ class AppSettings {
       imageResolution: imageResolution ?? this.imageResolution,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
       headlessMode: headlessMode ?? this.headlessMode,
-      paneGenerationOverrides:
-          paneGenerationOverrides ?? this.paneGenerationOverrides,
+      paneGenerationOverrides: paneGenerationOverrides != null
+          ? normalizePaneGenerationOverrides(paneGenerationOverrides)
+          : this.paneGenerationOverrides,
       autoResizeReferenceImages:
           autoResizeReferenceImages ?? this.autoResizeReferenceImages,
       apiSystemInstruction: apiSystemInstruction ?? this.apiSystemInstruction,

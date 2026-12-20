@@ -27,7 +27,9 @@ void main() {
   LibraryRepository.ensureInitialized();
 
   setUp(() {
+    final previousPlatform = InAppWebViewPlatform.instance;
     InAppWebViewPlatform.instance = FakeInAppWebViewPlatform();
+    addTearDown(() => restoreInAppWebViewPlatform(previousPlatform));
     SharedPreferences.setMockInitialValues({});
   });
 
@@ -378,12 +380,6 @@ void main() {
       find.widgetWithText(TextField, 'アカウント4 表示名'),
       'Sub4',
     );
-    await tester.scrollUntilVisible(
-      find.text('設定を保存'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(find.text('設定を保存'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('設定を保存'));
     await tester.pump();

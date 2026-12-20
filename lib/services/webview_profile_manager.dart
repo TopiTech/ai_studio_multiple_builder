@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -46,10 +47,24 @@ class WebViewProfileManager {
 
   final Map<int, WebViewEnvironment?> _environments = {};
   final Map<int, Future<WebViewEnvironment?>> _inFlight = {};
+  final Map<int, String> _initErrors = {};
+  final Set<WebViewEnvironment> _disposedEnvs = {};
   bool _isDisposed = false;
-  String? _lastInitError;
+  Future<void>? _disposeFuture;
 
-  String? get lastInitError => _lastInitError;
+  String? get lastInitError =>
+      _initErrors.isEmpty ? null : _initErrors.values.last;
+
+  String? lastInitErrorForAccount(int accountIndex) =>
+      _initErrors[accountIndex.clamp(0, maxAccounts - 1)];
+
+  Map<int, String> get initErrors => Map.unmodifiable(_initErrors);
+
+  void _setInitError(int accountIndex, String message) {
+    final normalized = accountIndex.clamp(0, maxAccounts - 1);
+    _initErrors.remove(normalized);
+    _initErrors[normalized] = message;
+  }
 
   bool get supportsMultiAccount =>
       _supportsMultiAccountOverride ?? (!kIsWeb && Platform.isWindows);
@@ -73,13 +88,15 @@ class WebViewProfileManager {
     final env = await _createEnvironment(normalized);
     if (env != null) {
       if (_isDisposed) {
-        try {
-          await env.dispose();
-        } catch (_) {}
+        if (_disposedEnvs.add(env)) {
+          try {
+            await env.dispose();
+          } catch (_) {}
+        }
         return null;
       }
       _environments[normalized] = env;
-      _lastInitError = null;
+      _initErrors.remove(normalized);
     }
     return env;
   }
@@ -113,7 +130,7 @@ class WebViewProfileManager {
       try {
         return await _environmentFactoryOverride(accountIndex);
       } catch (e) {
-        _lastInitError = e.toString();
+        _setInitError(accountIndex, e.toString());
         return null;
       }
     }
@@ -123,8 +140,10 @@ class WebViewProfileManager {
     try {
       final version = await WebViewEnvironment.getAvailableVersion();
       if (version == null) {
-        _lastInitError =
-            'Microsoft Edge WebView2 Runtime が検出できませんでした。WebView2 Runtime をインストールしてください。';
+        _setInitError(
+          accountIndex,
+          'Microsoft Edge WebView2 Runtime が検出できませんでした。WebView2 Runtime をインストールしてください。',
+        );
         return null;
       }
       final supportDir = await getApplicationSupportDirectory();
@@ -141,7 +160,7 @@ class WebViewProfileManager {
         ),
       );
     } catch (e) {
-      _lastInitError = e.toString();
+      _setInitError(accountIndex, e.toString());
       return null;
     }
   }
@@ -165,20 +184,50 @@ class WebViewProfileManager {
           ? CookieManager.instance(webViewEnvironment: env)
           : CookieManager.instance();
       return await manager.deleteAllCookies();
-    } catch (_) {
+    } catch (e) {
+      debugPrint(
+        'WebViewProfileManager.clearAccountCookies($normalized) failed: ${e.runtimeType}',
+      );
       return false;
     }
   }
 
-  Future<void> dispose() async {
+  Future<void> dispose() {
+    final existing = _disposeFuture;
+    if (existing != null) return existing;
     _isDisposed = true;
+    final future = _performDispose();
+    _disposeFuture = future;
+    return future;
+  }
+
+  Future<void> _performDispose() async {
+    final inFlightFutures = _inFlight.values.toList();
+    _inFlight.clear();
     final envs = _environments.values.whereType<WebViewEnvironment>().toList();
     _environments.clear();
-    _inFlight.clear();
     for (final env in envs) {
-      try {
-        await env.dispose();
-      } catch (_) {}
+      if (_disposedEnvs.add(env)) {
+        try {
+          await env.dispose();
+        } catch (_) {}
+      }
+    }
+    // Do not block dispose() indefinitely on hung environment creation;
+    // attach asynchronous teardown for any in-flight future that finishes later.
+    for (final pending in inFlightFutures) {
+      unawaited(
+        pending.then(
+          (env) async {
+            if (env != null && _disposedEnvs.add(env)) {
+              try {
+                await env.dispose();
+              } catch (_) {}
+            }
+          },
+          onError: (_) {},
+        ),
+      );
     }
   }
 }

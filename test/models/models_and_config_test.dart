@@ -245,7 +245,7 @@ void main() {
           sourceMode: WorkspaceMode.api,
           modelId: 'gemini-nano-banana-2.1',
         ),
-        throwsA(anything),
+        throwsA(isA<DatabaseException>()),
       );
       // Pre-existing session directory must NOT be deleted by rollback, and orphan file must be cleaned up.
       expect(await session2Dir.exists(), isTrue);
@@ -696,9 +696,9 @@ void main() {
 
     test('ReferenceImageItem falls back to path/fileName extension MIME when mimeType is blank', () async {
       final jpgFile = File(p.join(tempDir.path, 'sample.jpg'))
-        ..writeAsBytesSync(const [1, 2, 3, 4]);
+        ..writeAsBytesSync(valid1x1JpegBytes);
       final extlessPathFile = File(p.join(tempDir.path, 'blob_without_ext'))
-        ..writeAsBytesSync(const [5, 6, 7, 8]);
+        ..writeAsBytesSync(valid1x1WebpBytes);
 
       final items = [
         ReferenceImageItem(
@@ -758,7 +758,7 @@ void main() {
         'window.__aiStudioMultiLastSubmitAt = null;',
       );
       final preRateLimitIdx = broadcastBody.indexOf(
-        'const preRateLimit = detectRateLimitBanner();',
+        'const preRateLimit =',
       );
       expect(resetIdx, greaterThan(-1));
       expect(preRateLimitIdx, greaterThan(resetIdx));
@@ -883,7 +883,7 @@ void main() {
       );
       expect(
         broadcast,
-        contains('if (window.__aiStudioMultiRetryCounts instanceof Map) {\n          window.__aiStudioMultiRetryCounts.clear();\n        }'),
+        contains('window.__aiStudioMultiRetryCounts.clear();'),
       );
       expect(observer, contains('async function waitForStableFinalOutput(expectedSubmitAt)'));
       expect(observer, contains('const finals = await waitForStableFinalOutput(submitAtAtStart);'));

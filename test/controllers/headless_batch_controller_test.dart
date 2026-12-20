@@ -449,6 +449,7 @@ void main() {
       final asyncBodies = <String>[];
       final fakeWeb = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: loadedUrls.add,
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async {
@@ -473,6 +474,9 @@ void main() {
 
       await tester.runAsync(() async {
         await controller.openAllPanesToAiStudio();
+        for (var i = 0; i < 60 && asyncBodies.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
       });
 
       expect(loadedUrls, isNotEmpty);
@@ -593,9 +597,15 @@ void main() {
         final idx = paneIndex;
         final fakeWeb = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 submitCalls++;
                 unawaited(
@@ -729,6 +739,7 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (url) {
               if (!pane1CapturedInRound1) {
                 round1ReloadedBeforePane1Captured = true;
@@ -737,6 +748,11 @@ void main() {
             },
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 submitCount++;
                 final round = controller.headlessAutoBatchRound;
@@ -860,9 +876,15 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (url) => loadedUrls.add('$idx:$url'),
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 final round = controller.headlessAutoBatchRound;
                 if (idx == 1 && round == 1 && !pane1Triggered) {
@@ -967,9 +989,15 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (url) => loadedUrls.add('$idx:$url'),
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 submitCalls++;
                 final round = controller.headlessAutoBatchRound;
@@ -1055,6 +1083,7 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (url) {
               if (!pane1CapturedInRound1) {
                 reloadedBeforePane1Captured = true;
@@ -1063,6 +1092,11 @@ void main() {
             },
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 final round = controller.headlessAutoBatchRound;
                 if (idx == 0 || round > 1) {
@@ -1162,9 +1196,15 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (url) => loadedUrls.add('$idx:$url'),
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 if (idx == 0) {
                   unawaited(
@@ -1246,6 +1286,7 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (url) {
               if (!pane1CapturedInRound1) {
                 reloadedBeforePane1Captured = true;
@@ -1254,6 +1295,11 @@ void main() {
             },
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 final round = controller.headlessAutoBatchRound;
                 if (idx == 0 || round > 1) {
@@ -1352,6 +1398,7 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controllerA.activeAiStudioUrl),
             onLoadUrl: (url) {
               if (!pane1CapturedInRound1) {
                 reloadedBeforePane1Captured = true;
@@ -1360,6 +1407,11 @@ void main() {
             },
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 final round = controllerA.headlessAutoBatchRound;
                 if (round > 1) {
@@ -1452,9 +1504,15 @@ void main() {
         final idx = paneIndex;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controllerB.activeAiStudioUrl),
             onLoadUrl: (url) => loadedUrlsB.add('$idx:$url'),
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
+              if (body.contains('restorePanelClosed')) {
+                return CallAsyncJavaScriptResult(
+                  value: encodeApplyRunSettingsSuccessReport(),
+                );
+              }
               if (body.contains('filesInjected')) {
                 return CallAsyncJavaScriptResult(
                   value: jsonEncode({
@@ -1802,6 +1860,7 @@ void main() {
           final idx = paneIndex;
           final fakeCtrl = InAppWebViewController.fromPlatform(
             platform: RecordingPlatformInAppWebViewController(
+              initialUrl: WebUri(controller.activeAiStudioUrl),
               onLoadUrl: (url) {
                 if (controller.headlessAutoBatchRound == 1 &&
                     !batchSettledAllowed) {
@@ -1857,7 +1916,7 @@ void main() {
                 }
                 if (body.contains('restorePanelClosed')) {
                   return CallAsyncJavaScriptResult(
-                    value: jsonEncode({'applied': true, 'errors': <String>[]}),
+                    value: encodeApplyRunSettingsSuccessReport(),
                   );
                 }
                 if (!body.contains('batchSettled')) {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
@@ -21,7 +23,9 @@ class ReferenceImageCompressor {
   static const int defaultMaxDimension = 2048;
   static const int defaultJpegQuality = 88;
   static const int _recompressThresholdBytes = 1024 * 1024;
-  static const int _maxDecodePixels = 100000000;
+  static const int _maxDecodePixels = 40000000;
+  static const int _maxHighDepthDecodePixels = 16000000;
+  static const Duration _compressionTimeout = Duration(seconds: 30);
 
   static Future<CompressedReferencePayload> maybeCompress({
     required Uint8List bytes,
@@ -38,11 +42,20 @@ class ReferenceImageCompressor {
     }
     final args = _CompressArgs(
       bytes: bytes,
-      mimeType: mimeType,
       maxDimension: maxDimension,
       jpegQuality: jpegQuality,
     );
-    final result = await compute(_compressInIsolate, args);
+    CompressedReferencePayload? result;
+    try {
+      result = await compute(_compressInIsolate, args)
+          .timeout(_compressionTimeout);
+    } on TimeoutException {
+      debugPrint('ReferenceImageCompressor: compression timed out');
+      result = null;
+    } catch (e) {
+      debugPrint('ReferenceImageCompressor: compute failed (${e.runtimeType})');
+      result = null;
+    }
     if (result != null) {
       return result;
     }
@@ -51,6 +64,20 @@ class ReferenceImageCompressor {
       mimeType: mimeType,
       wasModified: false,
     );
+  }
+
+  static bool _isHighBitDepthImage(img.Decoder decoder, img.DecodeInfo info) {
+    if (decoder is img.ExrDecoder) return true;
+    if (info is img.PngInfo && info.bits > 8) return true;
+    if (info is img.TiffInfo) {
+      for (final image in info.images) {
+        if (image.bitsPerSample > 8 ||
+            image.sampleFormat == img.TiffFormat.float) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   static bool _hasEffectiveTransparency(img.Image image) {
@@ -71,14 +98,28 @@ class ReferenceImageCompressor {
         return null;
       }
       final info = decoder.startDecode(args.bytes);
-      if (info == null ||
-          info.width <= 0 ||
-          info.height <= 0 ||
-          info.width > _maxDecodePixels ||
-          info.height > _maxDecodePixels ||
-          info.width > _maxDecodePixels ~/ info.height) {
+      if (info == null || info.width <= 0 || info.height <= 0) {
         return null;
       }
+      final pixelCap = _isHighBitDepthImage(decoder, info)
+          ? _maxHighDepthDecodePixels
+          : _maxDecodePixels;
+      if (info.width > pixelCap ||
+          info.height > pixelCap ||
+          info.width > pixelCap ~/ info.height) {
+        return null;
+      }
+
+      // Check header dimensions and byte size before decoding full pixel data.
+      // EXIF orientation baking only swaps width and height, leaving max side invariant.
+      final headerLongestSide =
+          info.width > info.height ? info.width : info.height;
+      final headerNeedsResize = headerLongestSide > args.maxDimension;
+      final needsSizeReduction = args.bytes.length > _recompressThresholdBytes;
+      if (!headerNeedsResize && !needsSizeReduction) {
+        return null;
+      }
+
       final decoded = decoder.decode(args.bytes, frame: 0);
       if (decoded == null) {
         return null;
@@ -89,7 +130,6 @@ class ReferenceImageCompressor {
           ? current.width
           : current.height;
       final needsResize = longestSide > args.maxDimension;
-      final needsSizeReduction = args.bytes.length > _recompressThresholdBytes;
 
       if (!needsResize && !needsSizeReduction) {
         return null;
@@ -149,7 +189,8 @@ class ReferenceImageCompressor {
       }
 
       return null;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('ReferenceImageCompressor: failed (${e.runtimeType})');
       return null;
     }
   }
@@ -158,13 +199,11 @@ class ReferenceImageCompressor {
 class _CompressArgs {
   const _CompressArgs({
     required this.bytes,
-    required this.mimeType,
     required this.maxDimension,
     required this.jpegQuality,
   });
 
   final Uint8List bytes;
-  final String mimeType;
   final int maxDimension;
   final int jpegQuality;
 }

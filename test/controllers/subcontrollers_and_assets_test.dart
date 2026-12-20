@@ -82,15 +82,15 @@ void main() {
         autoSubmit: true,
       );
       expect(broadcast, contains('if (!el || !el.isConnected) return false;'));
-      expect(broadcast, contains('if (!report.submitted) {\n        window.__aiStudioMultiLastSubmitAt = null;\n      }'));
+      expect(broadcast, contains('restoreBaselineIfNeeded();'));
       expect(broadcast, contains('const safePayload = payload && typeof payload === \'object\' ? payload : {};'));
 
       final observer = AiStudioJsBridge.buildImageObserverScript(
         paneIndex: 0,
         selectors: SelectorConfig.defaults,
       );
-      expect(observer, contains('blob.size === 0 || blob.size > 50 * 1024 * 1024'));
-      expect(observer, contains('b64.length > 68 * 1024 * 1024'));
+      expect(observer, contains('blob.size > MAX_IMAGE_BYTES'));
+      expect(observer, contains('b64.length > MAX_IMAGE_BASE64_LENGTH'));
       expect(observer, contains('prunePendingLoads()'));
       expect(observer, contains('window.__aiStudioMultiPendingLoads.delete(img);'));
 
@@ -100,15 +100,15 @@ void main() {
       );
       expect(
         runSettings,
-        contains("if (tag === 'MAT-BUTTON-TOGGLE-GROUP' || role === 'radiogroup') {\n      if (isControlDisabled(ctrl)) return { status: 'disabled' };"),
+        contains("tag === 'MAT-BUTTON-TOGGLE-GROUP' || role === 'radiogroup'"),
       );
       expect(
         runSettings,
-        contains('const visiblePanel = findFirstVisible('),
+        contains('const visiblePanel = findFirstVisiblePanel('),
       );
       expect(
         runSettings,
-        contains('const isNumericAlias = /^\\d+\$/.test(a);'),
+        contains(r'const isNumericAlias = /^\d+$/.test(a);'),
       );
     });
 
@@ -308,7 +308,7 @@ void main() {
       // Mid-deletion guards: loadSessionById and recordSavedImage must ignore s1.
       expect(await library.loadSessionById(s1.id), isNull);
       library.recordSavedImage(s1.id, rec1);
-      expect(library.findSessionById(s1.id)?.images, isEmpty);
+      expect(library.findSessionById(s1.id), isNull);
 
       // Even if loadMoreSessions completes (before mutationSeq mismatch or if racing),
       // mid-deletion guard skips adding s1.

@@ -48,6 +48,7 @@ class ApiPaneGrid extends StatelessWidget {
             ),
             itemCount: count,
             itemBuilder: (context, index) => _ApiPaneCard(
+              key: ValueKey('api_pane_card_$index'),
               paneIndex: index,
               controller: controller,
               promptController: promptController,
@@ -62,6 +63,7 @@ class ApiPaneGrid extends StatelessWidget {
 
 class _ApiPaneCard extends StatefulWidget {
   const _ApiPaneCard({
+    super.key,
     required this.paneIndex,
     required this.controller,
     required this.promptController,
@@ -79,6 +81,7 @@ class _ApiPaneCard extends StatefulWidget {
 
 class _ApiPaneCardState extends State<_ApiPaneCard> {
   bool _isExporting = false;
+  final Set<String> _pendingReviewIds = <String>{};
 
   int get paneIndex => widget.paneIndex;
   WorkspaceController get controller => widget.controller;
@@ -91,6 +94,43 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
       _isExporting = false;
+      _pendingReviewIds.clear();
+    }
+  }
+
+  Future<void> _updateReview({
+    required GeneratedImageRecord snapshot,
+    ReviewStatus? toggleStatus,
+    bool toggleFavorite = false,
+    required String errorPrefix,
+  }) async {
+    final recordId = snapshot.id;
+    if (_pendingReviewIds.contains(recordId)) return;
+    final targetController = widget.controller;
+    final latest = targetController.paneStates[paneIndex].latestRecord;
+    final base = (latest != null && latest.id == recordId) ? latest : snapshot;
+    final nextStatus = toggleStatus == null
+        ? null
+        : (base.status == toggleStatus
+              ? ReviewStatus.unreviewed
+              : toggleStatus);
+    final nextFavorite = toggleFavorite ? !base.isFavorite : null;
+
+    _pendingReviewIds.add(recordId);
+    try {
+      await runGuardedUiAction(
+        context,
+        () => targetController.updateImageReview(
+          imageId: recordId,
+          status: nextStatus,
+          isFavorite: nextFavorite,
+        ),
+        errorPrefix: errorPrefix,
+      );
+    } finally {
+      if (identical(widget.controller, targetController)) {
+        _pendingReviewIds.remove(recordId);
+      }
     }
   }
 
@@ -150,12 +190,15 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
     final state = controller.paneStates[paneIndex];
     final record = state.latestRecord;
     final theme = Theme.of(context);
+    final pickedAccent = theme.brightness == Brightness.dark
+        ? Colors.green.shade400
+        : Colors.green.shade700;
 
     Color borderColor = controller.targetPanes[paneIndex]
         ? theme.colorScheme.primary.withValues(alpha: 0.65)
         : theme.dividerColor;
     if (record?.status == ReviewStatus.picked) {
-      borderColor = Colors.green;
+      borderColor = pickedAccent;
     } else if (record?.status == ReviewStatus.rejected) {
       borderColor = theme.colorScheme.error;
     }
@@ -175,26 +218,54 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
             color: theme.colorScheme.surfaceContainerHighest,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final compactActions = constraints.maxWidth < 280;
-                final foldUtilityActions =
-                    !compactActions && constraints.maxWidth < 360;
+                final textScale = MediaQuery.textScalerOf(context)
+                    .scale(1.0)
+                    .clamp(1.0, 1.5);
+                final isBusy = controller.isPaneApiBusy(paneIndex);
+                final showTune = controller.isAdvancedMode;
+                final showCancel =
+                    isBusy && controller.isPaneApiCancellable(paneIndex);
+                final showNullRefresh = record == null;
                 final paneOverride = controller.paneOverrideForPane(paneIndex);
                 final overridePreset = paneOverride?.modelId != null
                     ? GeminiImageModelPreset.findByModelId(
                         paneOverride!.modelId!,
                       )
                     : null;
+                final fixedChromeWidth =
+                    26.0 + // CircleAvatar(20) + gap(6)
+                    (showTune ? 28.0 : 0.0) +
+                    (showCancel ? 28.0 : 0.0) +
+                    (showNullRefresh ? 28.0 : 0.0) +
+                    (48.0 * textScale); // Minimum status text room
+                final remainingWidth = constraints.maxWidth - fixedChromeWidth;
+                final showOverrideBadge =
+                    showTune &&
+                    paneOverride != null &&
+                    remainingWidth >=
+                        (record != null ? 160.0 : 64.0) * textScale;
+                final badgeMaxWidth = 72.0 * textScale;
+                final reservedBadgeWidth = showOverrideBadge
+                    ? 64.0 * textScale
+                    : 0.0;
+                final reviewRoom = remainingWidth - reservedBadgeWidth;
+                final compactActions = reviewRoom < 176.0;
+                final foldUtilityActions =
+                    !compactActions && reviewRoom < 256.0;
+                final isTarget = controller.targetPanes[paneIndex];
                 return Row(
                   children: [
                     CircleAvatar(
                       radius: 10,
-                      backgroundColor: controller.targetPanes[paneIndex]
+                      backgroundColor: isTarget
                           ? theme.colorScheme.primary
-                          : theme.colorScheme.outline,
+                          : theme.colorScheme.surfaceContainerHigh,
                       child: Text(
                         '${paneIndex + 1}',
                         style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onPrimary,
+                          color: isTarget
+                              ? theme.colorScheme.onPrimary
+                              : theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ),
@@ -207,25 +278,30 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                         style: theme.textTheme.labelSmall,
                       ),
                     ),
-                    if (controller.isAdvancedMode) ...[
-                      if (paneOverride != null && !compactActions)
+                    if (showTune) ...[
+                      if (showOverrideBadge)
                         Padding(
                           padding: const EdgeInsets.only(right: 4),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.primaryContainer,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              overridePreset?.shortLabel ?? '個別',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontSize: 10,
-                                color: theme.colorScheme.onPrimaryContainer,
-                                fontWeight: FontWeight.w600,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: badgeMaxWidth),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                overridePreset?.shortLabel ?? '個別',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontSize: 10,
+                                  color: theme.colorScheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
@@ -249,13 +325,14 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                               : null,
                         ),
                         onPressed:
-                            (controller.isPaneApiBusy(paneIndex) ||
-                                controller.isAnyBatchOrBroadcastRunning)
+                            (isBusy || controller.isAnyBatchOrBroadcastRunning)
                             ? null
-                            : () => showPaneOverrideDialog(
-                                context,
-                                controller: controller,
-                                paneIndex: paneIndex,
+                            : () => safeUnawaited(
+                                showPaneOverrideDialog(
+                                  context,
+                                  controller: controller,
+                                  paneIndex: paneIndex,
+                                ),
                               ),
                       ),
                     ],
@@ -266,33 +343,26 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                         foldUtilityActions: foldUtilityActions,
                         usesShareSheet:
                             controller.imagePlatformActions.usesShareSheet,
-                        onTogglePicked: () => runGuardedUiAction(
-                          context,
-                          () => controller.updateImageReview(
-                            imageId: record.id,
-                            status: record.status == ReviewStatus.picked
-                                ? ReviewStatus.unreviewed
-                                : ReviewStatus.picked,
+                        onTogglePicked: () => safeUnawaited(
+                          _updateReview(
+                            snapshot: record,
+                            toggleStatus: ReviewStatus.picked,
+                            errorPrefix: 'レビュー更新に失敗しました',
                           ),
-                          errorPrefix: 'レビュー更新に失敗しました',
                         ),
-                        onToggleRejected: () => runGuardedUiAction(
-                          context,
-                          () => controller.updateImageReview(
-                            imageId: record.id,
-                            status: record.status == ReviewStatus.rejected
-                                ? ReviewStatus.unreviewed
-                                : ReviewStatus.rejected,
+                        onToggleRejected: () => safeUnawaited(
+                          _updateReview(
+                            snapshot: record,
+                            toggleStatus: ReviewStatus.rejected,
+                            errorPrefix: 'レビュー更新に失敗しました',
                           ),
-                          errorPrefix: 'レビュー更新に失敗しました',
                         ),
-                        onToggleFavorite: () => runGuardedUiAction(
-                          context,
-                          () => controller.updateImageReview(
-                            imageId: record.id,
-                            isFavorite: !record.isFavorite,
+                        onToggleFavorite: () => safeUnawaited(
+                          _updateReview(
+                            snapshot: record,
+                            toggleFavorite: true,
+                            errorPrefix: 'お気に入り更新に失敗しました',
                           ),
-                          errorPrefix: 'お気に入り更新に失敗しました',
                         ),
                         onAddToReference: () =>
                             _handleAddToReference(context, record),
@@ -312,12 +382,10 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
                           errorPrefix: '再生成に失敗しました',
                         ),
                         regenerateEnabled:
-                            !controller.isPaneApiBusy(paneIndex) &&
-                            !controller.isAnyBatchOrBroadcastRunning,
+                            !isBusy && !controller.isAnyBatchOrBroadcastRunning,
                         regenerateTooltip: 'この画面のみ再生成',
                       ),
-                    if (controller.isPaneApiBusy(paneIndex) &&
-                        controller.isPaneApiCancellable(paneIndex))
+                    if (showCancel)
                       IconButton(
                         key: ValueKey('api_pane_cancel_button_$paneIndex'),
                         tooltip: 'この画面の生成を中止',
@@ -425,41 +493,52 @@ class _ApiPaneCardState extends State<_ApiPaneCard> {
     }
 
     if (record != null) {
-      return InkWell(
-        onTap: () => onInspectSession(record.sessionId),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            InteractiveViewer(
-              key: ValueKey('api_viewer_${record.id}'),
-              minScale: 1,
-              maxScale: 5,
-              child: Image(
-                // The grid is a preview; the compare view loads the full image.
-                // Bounding the preview decode avoids holding four 4K bitmaps.
-                image: SafeFileImage.thumbnail(
-                  File(record.filePath),
-                  cacheWidth: 1024,
+      return Semantics(
+        button: true,
+        label: '画面${paneIndex + 1}の生成画像を精査比較ビューで開く',
+        child: Tooltip(
+          message: '精査比較ビューで開く',
+          child: InkWell(
+            onTap: () => onInspectSession(record.sessionId),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                InteractiveViewer(
+                  key: ValueKey('api_viewer_${record.id}'),
+                  minScale: 1,
+                  maxScale: 5,
+                  child: Image(
+                    // The grid is a preview; the compare view caps decode at 1600px.
+                    // Bounding the preview decode avoids holding four 4K bitmaps.
+                    image: SafeFileImage.thumbnail(
+                      File(record.filePath),
+                      cacheWidth: 1024,
+                    ),
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, _, _) =>
+                        const Center(child: Icon(Icons.broken_image, size: 36)),
+                  ),
                 ),
-                fit: BoxFit.contain,
-                errorBuilder: (_, _, _) =>
-                    const Center(child: Icon(Icons.broken_image, size: 36)),
-              ),
+                if (record.status != ReviewStatus.unreviewed)
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Chip(
+                      label: Text(record.status.label),
+                      backgroundColor: record.status == ReviewStatus.picked
+                          ? Colors.green.shade800.withValues(alpha: 0.92)
+                          : theme.colorScheme.error.withValues(alpha: 0.92),
+                      labelStyle: TextStyle(
+                        color: record.status == ReviewStatus.picked
+                            ? Colors.white
+                            : theme.colorScheme.onError,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+              ],
             ),
-            if (record.status != ReviewStatus.unreviewed)
-              Positioned(
-                top: 8,
-                left: 8,
-                child: Chip(
-                  label: Text(record.status.label),
-                  backgroundColor: record.status == ReviewStatus.picked
-                      ? Colors.green.withValues(alpha: 0.85)
-                      : theme.colorScheme.error.withValues(alpha: 0.85),
-                  labelStyle: const TextStyle(color: Colors.white),
-                  visualDensity: VisualDensity.compact,
-                ),
-              ),
-          ],
+          ),
         ),
       );
     }

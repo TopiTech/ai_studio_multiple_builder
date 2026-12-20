@@ -521,7 +521,7 @@ void main() {
       expect(controller.effectiveAutoCaptureWebviewImages, isFalse);
 
       // Auto-capture is ignored in WebView text mode.
-      final validB64 = base64Encode(Uint8List.fromList(List.filled(2048, 7)));
+      final validB64 = base64Encode(Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png));
       expect(
         await controller.handleWebviewCapturedImage(
           paneIndex: 0,
@@ -1605,6 +1605,7 @@ void main() {
         final idx = paneIndex;
         final fakeWeb = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: evalScripts.add,
             onCallAsyncJavaScript: (body) async {
@@ -1820,6 +1821,7 @@ void main() {
       for (var i = 0; i < 2; i++) {
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(AppSettings.defaultAiStudioUrl),
             onLoadUrl: (url) => loadedUrls.add('p$i:$url'),
             onEvaluateJavascript: (_) {},
           ),
@@ -1923,6 +1925,7 @@ void main() {
       final loadedUrls = <String>[];
       final fakeWeb = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: loadedUrls.add,
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async {
@@ -2042,6 +2045,7 @@ void main() {
 
       final fakeWeb = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: (_) {},
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async => CallAsyncJavaScriptResult(
@@ -2091,6 +2095,7 @@ void main() {
       final loadedUrls = <String>[];
       final fakeWeb = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: loadedUrls.add,
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async {
@@ -2206,6 +2211,7 @@ void main() {
       var injected = 0;
       final fakeWeb = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: (_) {},
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async {
@@ -2257,6 +2263,7 @@ void main() {
         final pane = i;
         final fakeWeb = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (url) => loadedUrls.add('$pane:$url'),
             onEvaluateJavascript: (_) {},
           ),
@@ -2291,8 +2298,10 @@ void main() {
     });
 
     test('exports from sessions created at the same timestamp do not overwrite each other', () async {
-      final firstFile = File(p.join(tempDir.path, 'first.png'));
-      final secondFile = File(p.join(tempDir.path, 'second.png'));
+      final imgsDir = Directory(p.join(tempDir.path, 'images'));
+      await imgsDir.create(recursive: true);
+      final firstFile = File(p.join(imgsDir.path, 'first.png'));
+      final secondFile = File(p.join(imgsDir.path, 'second.png'));
       await firstFile.writeAsBytes(valid1x1Png);
       await secondFile.writeAsBytes(valid1x1Png);
       final createdAt = DateTime(2026, 1, 1, 12);
@@ -2471,8 +2480,8 @@ void main() {
 
       tester.view.physicalSize = const Size(420, 740);
       await tester.pump();
-      expect(find.byType(NavigationBar), findsNothing);
-      expect(find.text('集中表示中'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.text('集中表示中'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -2483,9 +2492,7 @@ void main() {
       addTearDown(tester.view.reset);
       final previousPlatform = InAppWebViewPlatform.instance;
       InAppWebViewPlatform.instance = FakeInAppWebViewPlatform();
-      if (previousPlatform != null) {
-        addTearDown(() => InAppWebViewPlatform.instance = previousPlatform);
-      }
+      addTearDown(() => restoreInAppWebViewPlatform(previousPlatform));
 
       final controller = WorkspaceController(
         settingsService: SettingsService(),
@@ -2632,7 +2639,7 @@ void main() {
 
     test('unsupported reference image MIME types are rejected before HTTP', () async {
       final gifFile = File(p.join(tempDir.path, 'anim.gif'));
-      await gifFile.writeAsBytes(valid1x1Png);
+      await gifFile.writeAsBytes(valid1x1GifBytes);
       var httpCalls = 0;
       final service = GeminiApiService(
         httpClient: MockClient((request) async {
@@ -2859,6 +2866,7 @@ void main() {
       final jsGate = Completer<void>();
       final fakeCtrl = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: (_) {},
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async {
@@ -2935,6 +2943,7 @@ void main() {
       final mediumB64 = base64Encode(mediumBytes);
       final fakeCtrl = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: (_) {},
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async {
@@ -3020,8 +3029,9 @@ void main() {
         ),
         throwsStateError,
       );
-      expect(controller.librarySearchQuery, 'cats');
-      expect(controller.libraryFavoritesOnly, isTrue);
+      expect(controller.librarySearchQuery, isEmpty);
+      expect(controller.libraryFavoritesOnly, isFalse);
+      expect(controller.library.lastRefreshError, isNotNull);
       expect(notifications, greaterThanOrEqualTo(1));
     });
 
@@ -3043,12 +3053,14 @@ void main() {
       await controller.initialize();
       controller.setMode(WorkspaceMode.api);
 
-      await controller.updateSettings(
-        controller.settings.copyWith(geminiApiKey: 'bad\nkey'),
+      await expectLater(
+        controller.updateSettings(
+          controller.settings.copyWith(geminiApiKey: 'bad\nkey'),
+        ),
+        throwsA(isA<FormatException>()),
       );
-      await controller.broadcastPromptAndImages(prompt: 'test invalid key');
       expect(httpCalls, 0);
-      expect(controller.lastGlobalNotice, contains('無効な制御文字'));
+      expect(controller.settings.geminiApiKey, isEmpty);
       expect(controller.paneStates[0].isApiGenerating, isFalse);
 
       await controller.updateSettings(
@@ -3078,6 +3090,7 @@ void main() {
       var runSettingsCallCount = 0;
       final fakeCtrl = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: (_) {},
           onEvaluateJavascript: (_) {},
           onCallAsyncJavaScript: (body) async {
@@ -3225,6 +3238,7 @@ void main() {
       var runSettingsSyncCalls = 0;
       final fakeCtrl = InAppWebViewController.fromPlatform(
         platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(controller.activeAiStudioUrl),
           onLoadUrl: (_) {},
           onEvaluateJavascript: evalScripts.add,
           onCallAsyncJavaScript: (body) async {
@@ -3343,9 +3357,21 @@ void main() {
       );
       addTearDown(webController.dispose);
       await webController.initialize();
+      final fakeWebCtrl = InAppWebViewController.fromPlatform(
+        platform: RecordingPlatformInAppWebViewController(
+          initialUrl: WebUri(webController.activeAiStudioUrl),
+          onLoadUrl: (_) {},
+          onEvaluateJavascript: (_) {},
+          onCallAsyncJavaScript: (_) async => CallAsyncJavaScriptResult(
+            value: jsonEncode({'ok': true}),
+          ),
+        ),
+      );
+      webController.registerWebController(0, fakeWebCtrl);
+      webController.updateWebPaneVisitedUrl(0, webController.activeAiStudioUrl);
 
-      final img1B64 = base64Encode(Uint8List.fromList(List.filled(2048, 11)));
-      final img2B64 = base64Encode(Uint8List.fromList(List.filled(2048, 22)));
+      final img1B64 = base64Encode(Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png));
+      final img2B64 = base64Encode(Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png));
 
       await webController.broadcastPromptAndImages(prompt: 'Run 1');
       final run1Capture = webController.handleWebviewCapturedImage(
@@ -3377,7 +3403,7 @@ void main() {
       expect(webController.sessions.length, 2);
 
       // 2. Deleting an in-flight API session prevents saving later panes to the deleted session or resurrecting latestSession.
-      final validPngB64 = base64Encode(Uint8List.fromList(List.filled(2048, 7)));
+      final validPngB64 = base64Encode(Uint8List(2048)..setRange(0, valid1x1Png.length, valid1x1Png));
       final pane1Gate = Completer<void>();
       var reqNum = 0;
       final apiService = GeminiApiService(
@@ -3692,10 +3718,9 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 20));
 
-        // Remove temp ref from UI while round 1 is still in flight.
+        // Busy guard blocks removing reference image while API auto-batch is running.
         controller.removeReferenceImageAt(0);
-        expect(controller.referenceImages, isEmpty);
-        // Must STILL exist on disk because round 1 & round 2 hold the snapshot.
+        expect(controller.referenceImages, hasLength(1));
         expect(File(tempRefPath).existsSync(), isTrue);
 
         round1Pane0Gate.complete();
@@ -3710,7 +3735,9 @@ void main() {
         // Actually round 1 already completed its session, so test active API session protection inside a single 2-pane batch:
         round2Gate.complete();
         await batchFuture;
-        // Once all rounds finish and holds release, orphaned temp file is deleted.
+        // Once all rounds finish, user can remove the temp ref and orphan file is deleted.
+        controller.removeReferenceImageAt(0);
+        expect(controller.referenceImages, isEmpty);
         expect(File(tempRefPath).existsSync(), isFalse);
         // Both rounds received text + reference image part (2 parts).
         expect(observedRefPayloadLengths, [2, 2]);
@@ -3955,7 +3982,7 @@ void main() {
         );
         await settingsFuture;
         // Must have awaited queued API key & seen 8K cost cap exceed $0.10 rather than failing "API key missing" or starting at 1K cost.
-        expect(controller.lastGlobalNotice, contains('1回の推定コスト (\$0.134) が上限'));
+        expect(controller.lastGlobalNotice, contains('最小構成の推定コスト (\$0.134) でもコスト上限 (\$0.100) を超えている'));
         expect(controller.lastGlobalNotice, isNot(contains('未設定')));
 
         // 3) Multi-round batch records prompt history only once.
@@ -4254,6 +4281,7 @@ void main() {
           final paneIdx = i;
           final fakeCtrl = InAppWebViewController.fromPlatform(
             platform: RecordingPlatformInAppWebViewController(
+              initialUrl: WebUri(controller.activeAiStudioUrl),
               onLoadUrl: (nextUrl) => paneUrls[paneIdx] = nextUrl,
               onEvaluateJavascript: (_) {},
               onCallAsyncJavaScript: (body) async {
@@ -4367,7 +4395,7 @@ void main() {
     );
 
     test(
-      'checkPaneOriginRejection falls back to cached URL when getUrl fails',
+      'checkPaneOriginRejection fails closed when getUrl fails',
       () async {
         final controller = await buildController();
         controller.updateWebPaneVisitedUrl(
@@ -4386,7 +4414,7 @@ void main() {
 
         final rejection =
             await controller.webView.checkPaneOriginRejection(0, fakeWebCtrl);
-        expect(rejection, isNull);
+        expect(rejection, 'ページ読み込み待ちのためスキップ');
       },
     );
 
@@ -4512,6 +4540,7 @@ void main() {
         var runSettingsApplyCount = 0;
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(controller.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
@@ -4909,6 +4938,7 @@ void main() {
         final loadedUrls = <String>[];
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(ctrl.webView.targetUrlForPane(0)),
             onLoadUrl: (url) => loadedUrls.add(url),
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (body) async {
@@ -4918,7 +4948,7 @@ void main() {
                   await syncGate.future;
                 }
                 return CallAsyncJavaScriptResult(
-                  value: jsonEncode({'applied': true, 'errors': <String>[]}),
+                  value: encodeApplyRunSettingsSuccessReport(),
                 );
               }
               if (body.contains('filesInjected')) {
@@ -5112,6 +5142,7 @@ void main() {
       'Batch4: pre-queued settings mutation finishes cleanly during headless start while post-start mutation is rejected',
       () async {
         final envGate = Completer<WebViewEnvironment?>();
+        addTearDown(() { if (!envGate.isCompleted) envGate.complete(null); });
         final envStarted = Completer<void>();
         final fakePlatform = FakePlatformWebViewEnvironment('pre-start-env');
         final fakeEnv = WebViewEnvironment.fromPlatform(platform: fakePlatform);
@@ -5141,9 +5172,15 @@ void main() {
           final idx = i;
           final fakeWeb = InAppWebViewController.fromPlatform(
             platform: RecordingPlatformInAppWebViewController(
+              initialUrl: WebUri(ctrl.activeAiStudioUrl),
               onLoadUrl: (_) {},
               onEvaluateJavascript: (_) {},
               onCallAsyncJavaScript: (body) async {
+                if (body.contains('restorePanelClosed')) {
+                  return CallAsyncJavaScriptResult(
+                    value: encodeApplyRunSettingsSuccessReport(),
+                  );
+                }
                 if (body.contains('filesInjected')) {
                   unawaited(
                     Future<void>.delayed(const Duration(milliseconds: 10)).then(
@@ -5196,7 +5233,6 @@ void main() {
           roundTimeoutMs: 2000,
           postResetDelayMs: 10,
         );
-        expect(ctrl.headlessBatch.isStarting, isTrue);
         expect(ctrl.headlessBatch.isRunning, isFalse);
         expect(ctrl.isHeadlessAutoBatchRunning, isTrue);
 

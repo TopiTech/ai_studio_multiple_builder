@@ -88,9 +88,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     (_) => TransformationController(),
   );
   bool _isPropagatingTransform = false;
+  int _lastInteractedPaneIndex = 0;
   bool _isLoadingSession = false;
   int _loadSeq = 0;
   bool _isExporting = false;
+  final Set<String> _pendingReviewIds = <String>{};
 
   @override
   void initState() {
@@ -98,7 +100,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     for (var i = 0; i < _transformControllers.length; i++) {
       final sourceIndex = i;
       _transformControllers[i].addListener(() {
-        if (!_syncZoom || _isPropagatingTransform) return;
+        if (_isPropagatingTransform) return;
+        _lastInteractedPaneIndex = sourceIndex;
+        if (!_syncZoom) return;
         _propagateTransformFrom(sourceIndex);
       });
     }
@@ -119,9 +123,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
         !identical(oldWidget.controller, widget.controller)) {
       if (!identical(oldWidget.controller, widget.controller)) {
         _isExporting = false;
+        _pendingReviewIds.clear();
       }
       if (oldWidget.sessionId != widget.sessionId) {
         _resetZoom();
+        _lastInteractedPaneIndex = 0;
         _quadPageIndex = 0;
         _selectedSingleIndex = 0;
         _compareIndexA = 0;
@@ -191,21 +197,43 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
   Future<void> _updateCompareReview(
     GeneratedImageRecord record, {
-    ReviewStatus? status,
-    bool? isFavorite,
+    ReviewStatus? toggleStatus,
+    bool toggleFavorite = false,
     required String errorPrefix,
   }) async {
+    final recordId = record.id;
+    if (_pendingReviewIds.contains(recordId)) {
+      _requestCompareFocus();
+      return;
+    }
+    final targetController = widget.controller;
+    final latestSession = targetController.findSessionById(widget.sessionId);
+    final latestRecord = latestSession?.images
+        .where((img) => img.id == recordId)
+        .firstOrNull;
+    final base = latestRecord ?? record;
+    final nextStatus = toggleStatus == null
+        ? null
+        : (base.status == toggleStatus
+              ? ReviewStatus.unreviewed
+              : toggleStatus);
+    final nextFavorite = toggleFavorite ? !base.isFavorite : null;
+
+    _pendingReviewIds.add(recordId);
     try {
       await runGuardedUiAction(
         context,
-        () => widget.controller.updateImageReview(
-          imageId: record.id,
-          status: status,
-          isFavorite: isFavorite,
+        () => targetController.updateImageReview(
+          imageId: recordId,
+          status: nextStatus,
+          isFavorite: nextFavorite,
         ),
         errorPrefix: errorPrefix,
       );
     } finally {
+      if (identical(widget.controller, targetController)) {
+        _pendingReviewIds.remove(recordId);
+      }
       _requestCompareFocus();
     }
   }
@@ -223,25 +251,21 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       onTogglePicked: () => safeUnawaited(
         _updateCompareReview(
           record,
-          status: record.status == ReviewStatus.picked
-              ? ReviewStatus.unreviewed
-              : ReviewStatus.picked,
+          toggleStatus: ReviewStatus.picked,
           errorPrefix: '採用状態の更新に失敗しました',
         ),
       ),
       onToggleRejected: () => safeUnawaited(
         _updateCompareReview(
           record,
-          status: record.status == ReviewStatus.rejected
-              ? ReviewStatus.unreviewed
-              : ReviewStatus.rejected,
+          toggleStatus: ReviewStatus.rejected,
           errorPrefix: '却下状態の更新に失敗しました',
         ),
       ),
       onToggleFavorite: () => safeUnawaited(
         _updateCompareReview(
           record,
-          isFavorite: !record.isFavorite,
+          toggleFavorite: true,
           errorPrefix: 'お気に入り更新に失敗しました',
         ),
       ),
@@ -258,7 +282,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     setState(() {
       _syncZoom = !_syncZoom;
       if (_syncZoom) {
-        _propagateTransformFrom(0);
+        final sourceIndex = _lastInteractedPaneIndex.clamp(
+          0,
+          _transformControllers.length - 1,
+        );
+        _propagateTransformFrom(sourceIndex);
       }
     });
     _requestCompareFocus();
@@ -274,7 +302,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     super.dispose();
   }
 
-  void _resetZoom() {
+  void _resetZoom({bool restoreFocus = false}) {
     _isPropagatingTransform = true;
     try {
       for (final c in _transformControllers) {
@@ -282,6 +310,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
       }
     } finally {
       _isPropagatingTransform = false;
+    }
+    if (restoreFocus) {
+      _requestCompareFocus();
     }
   }
 
@@ -428,8 +459,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
   void _setQuadPage(int nextPage, int pageCount) {
     final clamped = nextPage.clamp(0, pageCount - 1);
-    if (clamped == _quadPageIndex) return;
+    if (clamped == _quadPageIndex) {
+      _requestCompareFocus();
+      return;
+    }
     setState(() => _quadPageIndex = clamped);
+    _requestCompareFocus();
   }
 
   bool get _isFlickerShowingB =>
@@ -463,7 +498,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     }
 
     if (key == LogicalKeyboardKey.keyZ) {
-      _resetZoom();
+      _resetZoom(restoreFocus: true);
       return;
     }
     if (key == LogicalKeyboardKey.keyS) {
@@ -515,15 +550,12 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
 
     if (target != null) {
       final resolved = target;
-      runGuardedUiAction(
-        context,
-        () => widget.controller.updateImageReview(
-          imageId: resolved.id,
-          status: resolved.status == ReviewStatus.picked
-              ? ReviewStatus.unreviewed
-              : ReviewStatus.picked,
+      safeUnawaited(
+        _updateCompareReview(
+          resolved,
+          toggleStatus: ReviewStatus.picked,
+          errorPrefix: '採用状態の更新に失敗しました',
         ),
-        errorPrefix: '採用状態の更新に失敗しました',
       );
     }
   }
@@ -579,7 +611,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 IconButton(
                   tooltip: 'ズームをリセット (Z)',
                   icon: const Icon(Icons.center_focus_strong),
-                  onPressed: _resetZoom,
+                  onPressed: () => _resetZoom(restoreFocus: true),
                 ),
                 PopupMenuButton<String>(
                   tooltip: 'エクスポート',
@@ -692,7 +724,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                       Text(
                         '採用: ${session.pickedCount}/${images.length}',
                         style: theme.textTheme.labelMedium?.copyWith(
-                          color: Colors.green,
+                          color: theme.brightness == Brightness.dark
+                              ? Colors.green.shade400
+                              : Colors.green.shade800,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
@@ -967,7 +1001,11 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final width = constraints.maxWidth;
-                final splitX = (width * _wipeFraction).clamp(0.0, width);
+                final safeWidth = width.isFinite && width > 0 ? width : 0.0;
+                final splitX = (safeWidth * _wipeFraction).clamp(
+                  0.0,
+                  safeWidth,
+                );
                 return Container(
                   decoration: BoxDecoration(
                     color: theme.colorScheme.surfaceContainerLowest,
@@ -1016,7 +1054,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                       ),
                       Positioned(
-                        left: (splitX - 1).clamp(0.0, max(0.0, width - 2)),
+                        left: (splitX - 1).clamp(0.0, max(0.0, safeWidth - 2)),
                         top: 0,
                         bottom: 0,
                         width: 2,
@@ -1025,38 +1063,48 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                         ),
                       ),
                       Positioned(
-                        left: (splitX - 20).clamp(0.0, max(0.0, width - 40)),
+                        left: (splitX - 20).clamp(
+                          0.0,
+                          max(0.0, safeWidth - 40),
+                        ),
                         top: 0,
                         bottom: 0,
                         width: 40,
-                        child: GestureDetector(
-                          key: const ValueKey('wipe_divider_handle'),
-                          behavior: HitTestBehavior.translucent,
-                          onHorizontalDragUpdate: (details) {
-                            if (width <= 0) return;
-                            setState(() {
-                              _wipeFraction =
-                                  ((_wipeFraction * width + details.delta.dx) /
-                                          width)
-                                      .clamp(0.0, 1.0);
-                            });
-                          },
-                          child: Center(
-                            child: Container(
-                              width: 28,
-                              height: 44,
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.primary,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2,
+                        child: Semantics(
+                          label: 'ワイプ比較の境界線ハンドル',
+                          slider: true,
+                          value: '${(_wipeFraction * 100).round()}%',
+                          child: GestureDetector(
+                            key: const ValueKey('wipe_divider_handle'),
+                            behavior: HitTestBehavior.translucent,
+                            onHorizontalDragUpdate: (details) {
+                              if (!width.isFinite || width <= 0) return;
+                              setState(() {
+                                _wipeFraction =
+                                    ((_wipeFraction * width +
+                                                details.delta.dx) /
+                                            width)
+                                        .clamp(0.0, 1.0);
+                              });
+                            },
+                            onHorizontalDragEnd: (_) => _requestCompareFocus(),
+                            child: Center(
+                              child: Container(
+                                width: 28,
+                                height: 44,
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.primary,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 2,
+                                  ),
                                 ),
-                              ),
-                              child: Icon(
-                                Icons.compare_arrows,
-                                size: 16,
-                                color: theme.colorScheme.onPrimary,
+                                child: Icon(
+                                  Icons.compare_arrows,
+                                  size: 16,
+                                  color: theme.colorScheme.onPrimary,
+                                ),
                               ),
                             ),
                           ),
@@ -1089,9 +1137,13 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
             children: [
               Text('A', style: theme.textTheme.labelMedium),
               Expanded(
-                child: Slider(
-                  value: _wipeFraction,
-                  onChanged: (v) => setState(() => _wipeFraction = v),
+                child: Semantics(
+                  label: 'ワイプ比較の位置スライダー',
+                  child: Slider(
+                    value: _wipeFraction,
+                    onChanged: (v) => setState(() => _wipeFraction = v),
+                    onChangeEnd: (_) => _requestCompareFocus(),
+                  ),
                 ),
               ),
               Text('B', style: theme.textTheme.labelMedium),
@@ -1184,14 +1236,17 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
               ),
             ),
             Expanded(
-              child: GestureDetector(
-                key: const ValueKey('flicker_tap_surface'),
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  setState(() => _flickerToggledB = !_flickerToggledB);
-                  _focusNode.requestFocus();
-                },
-                child: Stack(
+              child: Semantics(
+                button: true,
+                label: 'フリッカー表示をA/B切り替え',
+                child: GestureDetector(
+                  key: const ValueKey('flicker_tap_surface'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    setState(() => _flickerToggledB = !_flickerToggledB);
+                    _focusNode.requestFocus();
+                  },
+                  child: Stack(
                   fit: StackFit.expand,
                   children: [
                     InteractiveViewer(
@@ -1240,6 +1295,7 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                   ],
                 ),
               ),
+              ),
             ),
           ],
         ),
@@ -1255,7 +1311,9 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
     final theme = Theme.of(context);
     Color borderColor = theme.dividerColor;
     if (record.status == ReviewStatus.picked) {
-      borderColor = Colors.green;
+      borderColor = theme.brightness == Brightness.dark
+          ? Colors.green.shade400
+          : Colors.green.shade800;
     } else if (record.status == ReviewStatus.rejected) {
       borderColor = theme.colorScheme.error;
     }
@@ -1278,9 +1336,10 @@ class _SynchronizedCompareViewState extends State<SynchronizedCompareView> {
                 final compactActions = constraints.maxWidth < 280;
                 final foldUtilityActions =
                     !compactActions && constraints.maxWidth < 360;
-                final durationSuffix = record.durationMs == null
-                    ? ''
-                    : ' ・ ${(record.durationMs! / 1000).toStringAsFixed(1)}s';
+                final durationSuffix =
+                    (record.durationMs != null && record.durationMs! >= 0)
+                    ? ' ・ ${(record.durationMs! / 1000).toStringAsFixed(1)}s'
+                    : '';
                 return Row(
                   children: [
                     Expanded(

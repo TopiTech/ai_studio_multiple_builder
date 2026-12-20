@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../controllers/workspace_controller.dart';
+import '../models/app_settings.dart';
 import 'pane_override_dialog.dart';
 import 'ui_helpers.dart';
 
@@ -60,15 +61,18 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
         oldWidget.paneIndex != widget.paneIndex) {
       final active = _activeWebController;
       if (active != null) {
-        (_registeredOwner ?? oldWidget.controller).unregisterWebController(
-          _registeredPaneIndex ?? oldWidget.paneIndex,
-          active,
-          notify: false,
-        );
-        _registeredOwner = widget.controller;
-        _registeredPaneIndex = widget.paneIndex;
-        _activeControllerKey = _currentWebViewKey(widget.controller);
-        widget.controller.registerWebController(widget.paneIndex, active);
+        if (_activeControllerKey == _currentWebViewKey(widget.controller)) {
+          (_registeredOwner ?? oldWidget.controller).unregisterWebController(
+            _registeredPaneIndex ?? oldWidget.paneIndex,
+            active,
+            notify: false,
+          );
+          _registeredOwner = widget.controller;
+          _registeredPaneIndex = widget.paneIndex;
+          widget.controller.registerWebController(widget.paneIndex, active);
+        } else {
+          _releaseActiveController();
+        }
       }
     }
   }
@@ -79,13 +83,41 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
     super.dispose();
   }
 
-  static bool _isAllowedNavigationScheme(
-    String scheme, {
+  static bool _isLoopbackHost(String canonicalHost) {
+    return canonicalHost == 'localhost' ||
+        canonicalHost == '127.0.0.1' ||
+        canonicalHost == '::1' ||
+        canonicalHost == '[::1]';
+  }
+
+  static int _effectivePort(Uri uri) =>
+      uri.hasPort ? uri.port : (uri.scheme.toLowerCase() == 'https' ? 443 : 80);
+
+  static bool _matchesConfiguredHttpOrigin(Uri candidate, String configuredUrl) {
+    final configured = Uri.tryParse(configuredUrl.trim());
+    if (configured == null || configured.scheme.toLowerCase() != 'http') {
+      return false;
+    }
+    return AppSettings.canonicalHost(candidate.host) ==
+            AppSettings.canonicalHost(configured.host) &&
+        _effectivePort(candidate) == _effectivePort(configured);
+  }
+
+  static bool _isAllowedNavigationUri(
+    Uri uri, {
     required bool isMainFrame,
+    required WorkspaceController ctrl,
   }) {
-    final s = scheme.toLowerCase();
-    if (s == 'https' || s == 'http' || s == 'about' || s == 'blob') {
+    final s = uri.scheme.toLowerCase();
+    if (s == 'https' || s == 'about' || s == 'blob') {
       return true;
+    }
+    if (s == 'http') {
+      final host = AppSettings.canonicalHost(uri.host);
+      if (host.isEmpty) return false;
+      if (_isLoopbackHost(host)) return true;
+      return _matchesConfiguredHttpOrigin(uri, ctrl.settings.aiStudioUrl) ||
+          _matchesConfiguredHttpOrigin(uri, ctrl.settings.aiStudioImageUrl);
     }
     return !isMainFrame && s == 'data';
   }
@@ -129,8 +161,8 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
           if (widget.showHeader)
             Container(
             key: ValueKey('webview_pane_header_${widget.paneIndex}'),
-            height: 34,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            constraints: const BoxConstraints(minHeight: 34),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             color: theme.colorScheme.surfaceContainerHighest,
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -191,47 +223,65 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                       child: Text(
                         '${widget.paneIndex + 1}',
                         style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onPrimary,
+                          color: ctrl.targetPanes[widget.paneIndex]
+                              ? accountOnAccentColor(
+                                  theme.colorScheme,
+                                  accountIndex,
+                                )
+                              : theme.colorScheme.surface,
                         ),
                       ),
                     ),
                     if (isMultiAccount) ...[
                       const SizedBox(width: 6),
-                      Tooltip(
-                        message: '$accountLabel（クリックでアカウントを切替）',
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(6),
-                          onTap: isBusy
-                              ? null
-                              : () => safeUnawaited(
-                                  runGuardedUiAction(
-                                    context,
-                                    () => ctrl.togglePaneAccount(
-                                      widget.paneIndex,
-                                    ),
-                                    errorPrefix: 'アカウント切替に失敗しました',
-                                  ),
-                                ),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: badgeBg,
+                      Semantics(
+                        button: true,
+                        enabled: !isBusy,
+                        label: '$accountLabel アカウントを切替',
+                        child: Tooltip(
+                          message: '$accountLabel（クリックでアカウントを切替）',
+                          child: Opacity(
+                            opacity: isBusy ? 0.5 : 1.0,
+                            child: Material(
+                              color: Colors.transparent,
                               borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: compact ? 34 : 88,
-                              ),
-                              child: Text(
-                                accountText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: badgeFg,
-                                  fontWeight: FontWeight.w600,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: isBusy
+                                    ? null
+                                    : () => safeUnawaited(
+                                        runGuardedUiAction(
+                                          context,
+                                          () => ctrl.togglePaneAccount(
+                                            widget.paneIndex,
+                                          ),
+                                          errorPrefix: 'アカウント切替に失敗しました',
+                                        ),
+                                      ),
+                                child: Ink(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: badgeBg,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxWidth: compact ? 34 : 88,
+                                    ),
+                                    child: Text(
+                                      accountText,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelSmall
+                                          ?.copyWith(
+                                            color: badgeFg,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -330,10 +380,14 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                             ),
                           ),
                         ],
-                        child: const SizedBox(
+                        child: SizedBox(
                           width: 32,
                           height: 32,
-                          child: Icon(Icons.more_horiz, size: 17),
+                          child: Icon(
+                            Icons.more_horiz,
+                            size: 17,
+                            color: isBusy ? theme.disabledColor : null,
+                          ),
                         ),
                       )
                     else ...[
@@ -432,9 +486,11 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                 transparentBackground: false,
                 thirdPartyCookiesEnabled: true,
                 supportMultipleWindows: false,
-                mediaPlaybackRequiresUserGesture: false,
+                mediaPlaybackRequiresUserGesture: true,
+                mixedContentMode: MixedContentMode.MIXED_CONTENT_NEVER_ALLOW,
                 useHybridComposition: true,
                 useShouldOverrideUrlLoading: true,
+                allowContentAccess: false,
                 allowFileAccess: false,
                 allowFileAccessFromFileURLs: false,
                 allowUniversalAccessFromFileURLs: false,
@@ -442,15 +498,35 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
               ),
               shouldOverrideUrlLoading: (webController, navigationAction) async {
                 final uri = navigationAction.request.url;
-                if (uri == null) return NavigationActionPolicy.ALLOW;
+                if (uri == null) return NavigationActionPolicy.CANCEL;
                 final isMainFrame = navigationAction.isForMainFrame;
-                if (!_isAllowedNavigationScheme(
-                  uri.scheme,
+                if (!_isAllowedNavigationUri(
+                  uri,
                   isMainFrame: isMainFrame,
+                  ctrl: widget.controller,
                 )) {
                   return NavigationActionPolicy.CANCEL;
                 }
                 return NavigationActionPolicy.ALLOW;
+              },
+              onPermissionRequest: (webController, request) async {
+                return PermissionResponse(
+                  resources: request.resources,
+                  action: PermissionResponseAction.DENY,
+                );
+              },
+              onDownloadStarting: (webController, request) async {
+                if (_isActiveController(webController)) {
+                  final uri = request.url;
+                  debugPrint(
+                    'WebviewPaneWidget[${widget.paneIndex}]: blocked unexpected '
+                    'download (scheme=${uri.scheme}, host=${uri.host})',
+                  );
+                }
+                return DownloadStartResponse(
+                  handled: true,
+                  action: DownloadStartResponseAction.CANCEL,
+                );
               },
               onWebViewCreated: (webController) {
                 if (!mounted) return;
@@ -504,17 +580,27 @@ class _WebviewPaneWidgetState extends State<WebviewPaneWidget> {
                         : 'image/png';
                     final rawSource = firstArg['source'];
                     final source = rawSource is String ? rawSource : null;
+                    // Note: flutter_inappwebview JS handlers do not expose the
+                    // calling iframe's origin, so verification relies on the
+                    // active controller check and main-frame origin check.
+                    // Nonce verification is deferred until image_observer.js
+                    // accepts a per-controller nonce parameter.
                     final rawRemaining = firstArg['remaining'];
                     final remainingInBatch =
-                        rawRemaining is num ? rawRemaining.toInt() : 0;
-                    final saved = await activeCtrl.handleWebviewCapturedImage(
+                        (rawRemaining is num &&
+                                rawRemaining.isFinite &&
+                                rawRemaining > 0)
+                            ? rawRemaining.toInt()
+                            : 0;
+                    final res =
+                        await activeCtrl.handleWebviewCapturedImageDetailed(
                       paneIndex: paneIndex,
                       base64Data: rawBase64,
                       mimeType: mimeType,
                       isAutoCapture: source == 'auto',
                       remainingInBatch: remainingInBatch,
                     );
-                    return {'ok': saved};
+                    return {'ok': res.ok, 'permanent': res.permanent};
                   },
                 );
               },

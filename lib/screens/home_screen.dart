@@ -32,6 +32,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isWorkspaceFocusMode = false;
   late bool _isInitialized;
   late int _lastWorkspaceNavigationSeq;
+  VoidCallback? _exitWorkspaceFocusCallback;
+  bool _pendingFocusResetScheduled = false;
 
   @override
   void initState() {
@@ -64,6 +66,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final nextNavSeq = widget.controller.workspaceNavigationSeq;
     if (nextInit != _isInitialized ||
         nextNavSeq != _lastWorkspaceNavigationSeq) {
+      if (nextNavSeq != _lastWorkspaceNavigationSeq) {
+        FocusManager.instance.primaryFocus?.unfocus();
+      }
       setState(() {
         _isInitialized = nextInit;
         if (nextNavSeq != _lastWorkspaceNavigationSeq) {
@@ -75,15 +80,45 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _selectTab(int index) {
+    if (index == _selectedTab && (index != 0 || !_isWorkspaceFocusMode)) {
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      if (index != 0) _isWorkspaceFocusMode = false;
+      _selectedTab = index;
+    });
+  }
+
   Widget _buildLibraryBadge(IconData iconData) {
     return ListenableBuilder(
       listenable: widget.controller.library,
       builder: (context, _) {
-        final count = widget.controller.sessions.length;
-        return Badge(
+        final ctrl = widget.controller;
+        final count = ctrl.sessions.length;
+        final hasActiveFilter =
+            ctrl.librarySearchQuery.trim().isNotEmpty ||
+            ctrl.libraryModeFilter != null ||
+            ctrl.libraryStatusFilter != null ||
+            ctrl.libraryFavoritesOnly;
+        final hasMore = ctrl.hasMoreLibrarySessions;
+        final scheme = Theme.of(context).colorScheme;
+        final badge = Badge(
           isLabelVisible: count > 0,
-          label: Text('$count'),
+          backgroundColor: hasActiveFilter ? scheme.secondary : null,
+          textColor: hasActiveFilter ? scheme.onSecondary : null,
+          label: Text(hasMore ? '$count+' : '$count'),
           child: Icon(iconData),
+        );
+        if (!hasActiveFilter && !hasMore) return badge;
+        return Tooltip(
+          message: hasActiveFilter
+              ? (hasMore
+                    ? 'フィルタ一致（読込済み $count件以上）'
+                    : 'フィルタ一致（$count件）')
+              : '読込済み $count件以上',
+          child: badge,
         );
       },
     );
@@ -96,21 +131,31 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final width = MediaQuery.sizeOf(context).width;
+    final viewPadding = MediaQuery.paddingOf(context);
     final isWide = width >= WorkspaceScreen.desktopRailBreakpoint;
     final isCompactWorkspace = !isWide && _selectedTab == 0;
     final isFocusEligible = width < WorkspaceScreen.compactWidthBreakpoint;
-    final hideBottomNav =
-        isCompactWorkspace && isFocusEligible && _isWorkspaceFocusMode;
+    if (!isFocusEligible && _isWorkspaceFocusMode && !_pendingFocusResetScheduled) {
+      _pendingFocusResetScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _pendingFocusResetScheduled = false;
+        if (mounted && _isWorkspaceFocusMode) {
+          setState(() => _isWorkspaceFocusMode = false);
+        }
+      });
+    }
+    final isInWorkspaceFocus =
+        _selectedTab == 0 && isFocusEligible && _isWorkspaceFocusMode;
+    final hideBottomNav = isCompactWorkspace && isInWorkspaceFocus;
     final pages = [
       WorkspaceScreen(
         controller: widget.controller,
-        onOpenSettings: () => setState(() {
-          _isWorkspaceFocusMode = false;
-          _selectedTab = 2;
-        }),
+        isActive: _selectedTab == 0,
+        onOpenSettings: () => _selectTab(2),
         isFocusMode: isFocusEligible && _isWorkspaceFocusMode,
         onToggleFocusMode: () =>
             setState(() => _isWorkspaceFocusMode = !_isWorkspaceFocusMode),
+        onRegisterExitFocusMode: (cb) => _exitWorkspaceFocusCallback = cb,
         pickDirectoryOverride: widget.pickDirectoryOverride,
         safWriterOverride: widget.safWriterOverride,
       ),
@@ -119,7 +164,10 @@ class _HomeScreenState extends State<HomeScreen> {
         pickDirectoryOverride: widget.pickDirectoryOverride,
         safWriterOverride: widget.safWriterOverride,
       ),
-      SettingsScreen(controller: widget.controller),
+      SettingsScreen(
+        controller: widget.controller,
+        isActive: _selectedTab == 2,
+      ),
     ];
 
     final destinations = [
@@ -145,10 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (isWide)
           NavigationRail(
             selectedIndex: _selectedTab,
-            onDestinationSelected: (i) => setState(() {
-              if (i != 0) _isWorkspaceFocusMode = false;
-              _selectedTab = i;
-            }),
+            onDestinationSelected: _selectTab,
             labelType: NavigationRailLabelType.all,
             destinations: [
               const NavigationRailDestination(
@@ -171,12 +216,36 @@ class _HomeScreenState extends State<HomeScreen> {
         if (isWide) const VerticalDivider(width: 1),
         Expanded(
           key: const ValueKey('home_main_content'),
-          child: IndexedStack(index: _selectedTab, children: pages),
+          child: IndexedStack(
+            index: _selectedTab,
+            children: [
+              for (var i = 0; i < pages.length; i++)
+                ExcludeFocus(excluding: i != _selectedTab, child: pages[i]),
+            ],
+          ),
         ),
       ],
     );
 
-    return Scaffold(
+    final bottomNavigationBar = (isWide || hideBottomNav)
+        ? null
+        : NavigationBar(
+            selectedIndex: _selectedTab,
+            onDestinationSelected: _selectTab,
+            destinations: destinations,
+          );
+
+    return PopScope(
+      canPop: !isInWorkspaceFocus,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_exitWorkspaceFocusCallback != null) {
+          _exitWorkspaceFocusCallback!();
+        } else if (_isWorkspaceFocusMode) {
+          setState(() => _isWorkspaceFocusMode = false);
+        }
+      },
+      child: Scaffold(
       appBar: isCompactWorkspace
           ? null
           : AppBar(
@@ -200,34 +269,42 @@ class _HomeScreenState extends State<HomeScreen> {
                       return const SizedBox.shrink();
                     }
                     final scheme = Theme.of(context).colorScheme;
+                    final onSettingsTab = _selectedTab == 2;
                     return Padding(
                       padding: const EdgeInsets.only(right: 12),
                       child: ActionChip(
                         avatar: Icon(
                           Icons.tune,
                           size: 14,
-                          color: scheme.primary,
+                          color: onSettingsTab
+                              ? scheme.onSurfaceVariant
+                              : scheme.primary,
                         ),
                         label: Text(
                           'アドバンス',
                           style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(
-                                color: scheme.primary,
+                                color: onSettingsTab
+                                    ? scheme.onSurfaceVariant
+                                    : scheme.primary,
                                 fontWeight: FontWeight.w600,
                               ),
                         ),
                         visualDensity: VisualDensity.compact,
                         side: BorderSide(
-                          color: scheme.primary.withValues(alpha: 0.4),
+                          color: (onSettingsTab
+                                  ? scheme.outlineVariant
+                                  : scheme.primary)
+                              .withValues(alpha: 0.4),
                         ),
-                        backgroundColor: scheme.primaryContainer.withValues(
-                          alpha: 0.45,
-                        ),
-                        tooltip: '設定でアドバンスモードを変更',
-                        onPressed: () => setState(() {
-                          _isWorkspaceFocusMode = false;
-                          _selectedTab = 2;
-                        }),
+                        backgroundColor: (onSettingsTab
+                                ? scheme.surfaceContainerHighest
+                                : scheme.primaryContainer)
+                            .withValues(alpha: 0.45),
+                        tooltip: onSettingsTab
+                            ? 'アドバンスモード有効（設定タブ表示中）'
+                            : '設定でアドバンスモードを変更',
+                        onPressed: onSettingsTab ? null : () => _selectTab(2),
                       ),
                     );
                   },
@@ -238,17 +315,15 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           SafeArea(
             top: isCompactWorkspace,
-            bottom: isCompactWorkspace && hideBottomNav,
-            left: isCompactWorkspace,
-            right: isCompactWorkspace,
+            bottom: bottomNavigationBar == null,
+            left: true,
+            right: true,
             child: mainContent,
           ),
           Positioned(
-            top: isCompactWorkspace
-                ? MediaQuery.paddingOf(context).top + 8
-                : 10,
-            left: 12,
-            right: 12,
+            top: isCompactWorkspace ? viewPadding.top + 8 : 10,
+            left: viewPadding.left + 12,
+            right: viewPadding.right + 12,
             child: Align(
               alignment: Alignment.topRight,
               heightFactor: 1.0,
@@ -274,17 +349,8 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: (isWide || hideBottomNav)
-          ? null
-          : NavigationBar(
-              height: 58,
-              selectedIndex: _selectedTab,
-              onDestinationSelected: (i) => setState(() {
-                if (i != 0) _isWorkspaceFocusMode = false;
-                _selectedTab = i;
-              }),
-              destinations: destinations,
-            ),
+      bottomNavigationBar: bottomNavigationBar,
+      ),
     );
   }
 }

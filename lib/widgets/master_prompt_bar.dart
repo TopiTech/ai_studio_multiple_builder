@@ -71,6 +71,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
+    if (HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isShiftPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    final composing = widget.promptController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
     if (event is KeyDownEvent &&
         !widget.controller.isAnyBatchOrBroadcastRunning) {
       safeUnawaited(_send());
@@ -220,6 +229,20 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         .take(ctrl.activePaneCount)
         .where((enabled) => enabled)
         .length;
+    final mediaSize = MediaQuery.sizeOf(context);
+    final viewInsets = MediaQuery.viewInsetsOf(context);
+    final availableHeight = (mediaSize.height - viewInsets.bottom).clamp(
+      0.0,
+      mediaSize.height,
+    );
+    final stackedMaxHeight = (availableHeight * 0.35).clamp(72.0, 280.0);
+    final hasStackedSections =
+        _isDraggingFiles ||
+        missingApiKey ||
+        costEstimate != null ||
+        ctrl.referenceImages.isNotEmpty ||
+        showControlsRow ||
+        ctrl.promptVariationMode;
 
     return DropTarget(
       onDragEntered: (_) {
@@ -265,7 +288,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_isDraggingFiles)
+              if (hasStackedSections)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: stackedMaxHeight),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_isDraggingFiles)
                 Container(
                   margin: const EdgeInsets.only(bottom: 6),
                   padding: const EdgeInsets.symmetric(
@@ -377,7 +408,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                 ),
               if (ctrl.referenceImages.isNotEmpty)
                 SizedBox(
-                  height: 68,
+                  height: 74,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: ctrl.referenceImages.length + 1,
@@ -394,7 +425,7 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       }
                       final item = ctrl.referenceImages[index];
                       return Padding(
-                        padding: const EdgeInsets.only(top: 6, right: 6),
+                        padding: const EdgeInsets.only(top: 10, right: 10),
                         child: Stack(
                           clipBehavior: Clip.none,
                           children: [
@@ -421,21 +452,41 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                               ),
                             ),
                             Positioned(
-                              top: -6,
-                              right: -6,
-                              child: InkWell(
-                                onTap: isBusy
-                                    ? null
-                                    : () => ctrl.removeReferenceImageAt(index),
-                                child: CircleAvatar(
-                                  radius: 10,
-                                  backgroundColor: isBusy
-                                      ? theme.colorScheme.outline
-                                      : theme.colorScheme.error,
-                                  child: Icon(
-                                    Icons.close,
-                                    size: 12,
-                                    color: theme.colorScheme.onError,
+                              top: -10,
+                              right: -10,
+                              child: Semantics(
+                                button: true,
+                                enabled: !isBusy,
+                                label: '参照画像${index + 1}を削除',
+                                child: Tooltip(
+                                  message: '参照画像を削除',
+                                  child: Material(
+                                    type: MaterialType.transparency,
+                                    child: InkWell(
+                                      customBorder: const CircleBorder(),
+                                      onTap: isBusy
+                                          ? null
+                                          : () => ctrl.removeReferenceImageAt(
+                                              index,
+                                            ),
+                                      child: SizedBox(
+                                        width: 32,
+                                        height: 32,
+                                        child: Center(
+                                          child: CircleAvatar(
+                                            radius: 10,
+                                            backgroundColor: isBusy
+                                                ? theme.colorScheme.outline
+                                                : theme.colorScheme.error,
+                                            child: Icon(
+                                              Icons.close,
+                                              size: 12,
+                                              color: theme.colorScheme.onError,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -450,175 +501,207 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
               if (showControlsRow) ...[
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  child: Row(
                     children: [
                       if (showTargetChips) ...[
-                        Text(
-                          '送信対象',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Text(
+                            '送信対象',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
                         for (var i = 0; i < ctrl.activePaneCount; i++)
-                          Tooltip(
-                            message: ctrl.targetPanes[i]
-                                ? '画面${i + 1} を送信対象から外す'
-                                : '画面${i + 1} を送信対象に含める',
-                            child: FilterChip(
-                              showCheckmark: false,
-                              label: Text(
-                                !isApi &&
-                                        ctrl
-                                            .settings
-                                            .webViewAccountMode
-                                            .isMultiAccount
-                                    ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
-                                    : '画面${i + 1}',
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Tooltip(
+                              message: ctrl.targetPanes[i]
+                                  ? '画面${i + 1} を送信対象から外す'
+                                  : '画面${i + 1} を送信対象に含める',
+                              child: FilterChip(
+                                showCheckmark: false,
+                                label: Text(
+                                  !isApi &&
+                                          ctrl
+                                              .settings
+                                              .webViewAccountMode
+                                              .isMultiAccount
+                                      ? '画面${i + 1} (A${ctrl.accountIndexForPane(i) + 1})'
+                                      : '画面${i + 1}',
+                                ),
+                                selected: ctrl.targetPanes[i],
+                                onSelected: isBusy
+                                    ? null
+                                    : (_) => ctrl.toggleTargetPane(i),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
                               ),
-                              selected: ctrl.targetPanes[i],
+                            ),
+                          ),
+                      ],
+                      if (showCompactStaggerNotice)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.secondaryContainer,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.timer_outlined,
+                                  size: 13,
+                                  color: theme.colorScheme.onSecondaryContainer,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'タイムラグ ${AppSettings.formatBroadcastStaggerLabel(ctrl.settings.broadcastStaggerIntervalMs)}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color:
+                                        theme.colorScheme.onSecondaryContainer,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (showVariationChip)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Tooltip(
+                            message: '{案1|案2|案3|案4} 構文を対象画面ごとに展開して送信します',
+                            child: FilterChip(
+                              key: const ValueKey('prompt_variation_toggle'),
+                              avatar: const Icon(Icons.alt_route, size: 15),
+                              label: const Text('{a|b} 展開'),
+                              selected: ctrl.promptVariationMode,
                               onSelected: isBusy
                                   ? null
-                                  : (_) => ctrl.toggleTargetPane(i),
+                                  : (v) => ctrl.setPromptVariationMode(v),
                               visualDensity: VisualDensity.compact,
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
                             ),
                           ),
-                      ],
-                      if (showCompactStaggerNotice)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.secondaryContainer,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.timer_outlined,
-                                size: 13,
-                                color: theme.colorScheme.onSecondaryContainer,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'タイムラグ ${AppSettings.formatBroadcastStaggerLabel(ctrl.settings.broadcastStaggerIntervalMs)}',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: theme.colorScheme.onSecondaryContainer,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (showVariationChip)
-                        Tooltip(
-                          message: '{案1|案2|案3|案4} 構文を対象画面ごとに展開して送信します',
-                          child: FilterChip(
-                            key: const ValueKey('prompt_variation_toggle'),
-                            avatar: const Icon(Icons.alt_route, size: 15),
-                            label: const Text('{a|b} 展開'),
-                            selected: ctrl.promptVariationMode,
-                            onSelected: isBusy
-                                ? null
-                                : (v) => ctrl.setPromptVariationMode(v),
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                          ),
                         ),
                       if (showOptimizeChip)
-                        Tooltip(
-                          message: '送信前に Gemini API でプロンプトを自動最適化します（要 API キー）',
-                          child: FilterChip(
-                            key: const ValueKey('prompt_optimization_toggle'),
-                            avatar: const Icon(Icons.auto_fix_high, size: 15),
-                            label: const Text('自動最適化'),
-                            selected:
-                                ctrl.settings.promptOptimizationEnabled,
-                            onSelected: isBusy
-                                ? null
-                                : (v) => runGuardedUiAction(
-                                    context,
-                                    () => ctrl.setPromptOptimization(enabled: v),
-                                    errorPrefix:
-                                        'プロンプト自動最適化設定の変更に失敗しました',
-                                  ),
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Tooltip(
+                            message: '送信前に Gemini API でプロンプトを自動最適化します（要 API キー）',
+                            child: FilterChip(
+                              key: const ValueKey('prompt_optimization_toggle'),
+                              avatar: const Icon(Icons.auto_fix_high, size: 15),
+                              label: const Text('自動最適化'),
+                              selected: ctrl.settings.promptOptimizationEnabled,
+                              onSelected: isBusy
+                                  ? null
+                                  : (v) => runGuardedUiAction(
+                                      context,
+                                      () => ctrl.setPromptOptimization(
+                                        enabled: v,
+                                      ),
+                                      errorPrefix: 'プロンプト自動最適化設定の変更に失敗しました',
+                                    ),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                            ),
                           ),
                         ),
                       if (!isApi && !ctrl.isWebViewImageMode)
-                        Tooltip(
-                          message: '全画面をテキストモードの初期画面へリロード',
-                          child: FilledButton.tonalIcon(
-                            onPressed: isBusy
-                                ? null
-                                : () => runGuardedUiAction(
-                                    context,
-                                    ctrl.openAllPanesToAiStudio,
-                                    errorPrefix: '画面の更新に失敗しました',
-                                  ),
-                            icon: const Icon(Icons.restart_alt, size: 15),
-                            label: const Text('全画面 テキスト'),
-                            style: FilledButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Tooltip(
+                            message: '全画面をテキストモードの初期画面へリロード',
+                            child: FilledButton.tonalIcon(
+                              onPressed: isBusy
+                                  ? null
+                                  : () => runGuardedUiAction(
+                                      context,
+                                      ctrl.openAllPanesToAiStudio,
+                                      errorPrefix: '画面の更新に失敗しました',
+                                    ),
+                              icon: const Icon(Icons.restart_alt, size: 15),
+                              label: const Text('全画面 テキスト'),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
                             ),
                           ),
                         ),
                       if (isAdvanced && !isApi) ...[
-                        FilterChip(
-                          label: const Text('自動送信'),
-                          selected: _autoSubmitWebview,
-                          onSelected: isBusy
-                              ? null
-                              : (v) => setState(() => _autoSubmitWebview = v),
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        if (ctrl.isWebViewImageMode) ...[
-                          OutlinedButton.icon(
-                            onPressed: isBusy
-                                ? null
-                                : () => runGuardedUiAction(
-                                    context,
-                                    ctrl.manualCaptureFromVisiblePanes,
-                                    errorPrefix: '画像回収に失敗しました',
-                                  ),
-                            icon: const Icon(Icons.photo_camera_back, size: 15),
-                            label: const Text('画像回収'),
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                          ),
-                        ],
-                      ],
-                      if (isAdvanced) ...[
-                        Tooltip(
-                          message: 'エラー・レート制限対策として画面ごとに待機時間を空けて一斉送信します',
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
                           child: FilterChip(
-                            avatar: const Icon(Icons.timer_outlined, size: 15),
-                            label: const Text('タイムラグ'),
-                            selected: ctrl.settings.broadcastStaggerEnabled,
+                            label: const Text('自動送信'),
+                            selected: _autoSubmitWebview,
                             onSelected: isBusy
                                 ? null
-                                : (v) => runGuardedUiAction(
-                                    context,
-                                    () => ctrl.setBroadcastStagger(enabled: v),
-                                    errorPrefix: 'タイムラグ設定の変更に失敗しました',
-                                  ),
+                                : (v) => setState(() => _autoSubmitWebview = v),
                             visualDensity: VisualDensity.compact,
                             materialTapTargetSize:
                                 MaterialTapTargetSize.shrinkWrap,
+                          ),
+                        ),
+                        if (ctrl.isWebViewImageMode)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: OutlinedButton.icon(
+                              onPressed: isBusy
+                                  ? null
+                                  : () => runGuardedUiAction(
+                                      context,
+                                      ctrl.manualCaptureFromVisiblePanes,
+                                      errorPrefix: '画像回収に失敗しました',
+                                    ),
+                              icon: const Icon(
+                                Icons.photo_camera_back,
+                                size: 15,
+                              ),
+                              label: const Text('画像回収'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                            ),
+                          ),
+                      ],
+                      if (isAdvanced) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: Tooltip(
+                            message: 'エラー・レート制限対策として画面ごとに待機時間を空けて一斉送信します',
+                            child: FilterChip(
+                              avatar: const Icon(
+                                Icons.timer_outlined,
+                                size: 15,
+                              ),
+                              label: const Text('タイムラグ'),
+                              selected: ctrl.settings.broadcastStaggerEnabled,
+                              onSelected: isBusy
+                                  ? null
+                                  : (v) => runGuardedUiAction(
+                                      context,
+                                      () => ctrl.setBroadcastStagger(
+                                        enabled: v,
+                                      ),
+                                      errorPrefix: 'タイムラグ設定の変更に失敗しました',
+                                    ),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                            ),
                           ),
                         ),
                         PopupMenuButton<int>(
@@ -763,6 +846,10 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     );
                   },
                 ),
+                      ],
+                    ),
+                  ),
+                ),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
@@ -827,49 +914,52 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                     Tooltip(
                       message:
                           '送信対象画面を選択 ($selectedTargetCount/${ctrl.activePaneCount})',
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(10),
-                        onTap: () => setState(
-                          () => _showCompactTargets = !_showCompactTargets,
-                        ),
-                        child: Container(
-                          height: 36,
-                          padding: const EdgeInsets.symmetric(horizontal: 7),
-                          decoration: BoxDecoration(
-                            color: _showCompactTargets
-                                ? theme.colorScheme.primaryContainer
-                                : theme.colorScheme.surface,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: _showCompactTargets
-                                  ? theme.colorScheme.primary.withValues(
-                                      alpha: 0.6,
-                                    )
-                                  : theme.colorScheme.outlineVariant,
-                            ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => setState(
+                            () => _showCompactTargets = !_showCompactTargets,
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '$selectedTargetCount/${ctrl.activePaneCount}',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                          child: Ink(
+                            height: 36,
+                            padding: const EdgeInsets.symmetric(horizontal: 7),
+                            decoration: BoxDecoration(
+                              color: _showCompactTargets
+                                  ? theme.colorScheme.primaryContainer
+                                  : theme.colorScheme.surface,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: _showCompactTargets
+                                    ? theme.colorScheme.primary.withValues(
+                                        alpha: 0.6,
+                                      )
+                                    : theme.colorScheme.outlineVariant,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '$selectedTargetCount/${ctrl.activePaneCount}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: _showCompactTargets
+                                        ? theme.colorScheme.onPrimaryContainer
+                                        : theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                Icon(
+                                  _showCompactTargets
+                                      ? Icons.expand_more
+                                      : Icons.expand_less,
+                                  size: 14,
                                   color: _showCompactTargets
                                       ? theme.colorScheme.onPrimaryContainer
                                       : theme.colorScheme.onSurfaceVariant,
                                 ),
-                              ),
-                              Icon(
-                                _showCompactTargets
-                                    ? Icons.expand_more
-                                    : Icons.expand_less,
-                                size: 14,
-                                color: _showCompactTargets
-                                    ? theme.colorScheme.onPrimaryContainer
-                                    : theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -990,18 +1080,19 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     ({int paneCount, double totalUsd, bool hasUnknownCustomModel}) estimate,
   ) {
     if (estimate.paneCount == 0) {
-      return '概算コスト: 送信対象 0 枚 (\$0.00)';
+      return '概算コスト: 送信対象 0 枚 (${formatUsdCost(0)})';
     }
-    final totalStr = estimate.totalUsd >= 0.01 || estimate.totalUsd == 0
-        ? estimate.totalUsd.toStringAsFixed(2)
-        : estimate.totalUsd.toStringAsFixed(3);
+    final safeTotal = estimate.totalUsd.isFinite && estimate.totalUsd >= 0
+        ? estimate.totalUsd
+        : 0.0;
+    final totalStr = formatUsdCost(safeTotal);
     if (estimate.hasUnknownCustomModel) {
-      if (estimate.totalUsd <= 0) {
+      if (safeTotal <= 0) {
         return '概算コスト: カスタムモデルのため不明 (${estimate.paneCount}枚)';
       }
-      return '概算コスト: ${estimate.paneCount}枚 ≒ 約 \$$totalStr + カスタム分';
+      return '概算コスト: ${estimate.paneCount}枚 ≒ 約 $totalStr + カスタム分';
     }
-    final avgUnit = estimate.totalUsd / estimate.paneCount;
-    return '概算コスト: ${estimate.paneCount}枚 × 約 \$${avgUnit.toStringAsFixed(3)} ≒ \$$totalStr';
+    final avgUnit = safeTotal / estimate.paneCount;
+    return '概算コスト: ${estimate.paneCount}枚 × 約 ${formatUsdCost(avgUnit, minDecimals: 3)} ≒ $totalStr';
   }
 }

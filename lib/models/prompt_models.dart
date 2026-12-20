@@ -44,10 +44,10 @@ class PromptTemplate {
 
   factory PromptTemplate.fromMap(Map<String, Object?> map) {
     return PromptTemplate(
-      id: map['id'] as String? ?? '',
-      title: map['title'] as String? ?? '',
-      content: map['content'] as String? ?? '',
-      category: map['category'] as String? ?? '',
+      id: ModelParseUtils.tryString(map['id']) ?? '',
+      title: ModelParseUtils.tryString(map['title']) ?? '',
+      content: ModelParseUtils.tryString(map['content']) ?? '',
+      category: ModelParseUtils.tryString(map['category']) ?? '',
       updatedAt: ModelParseUtils.dateTimeFromEpochMs(map['updated_at']),
     );
   }
@@ -75,8 +75,8 @@ class PromptHistoryEntry {
 
   factory PromptHistoryEntry.fromMap(Map<String, Object?> map) {
     return PromptHistoryEntry(
-      id: map['id'] as String? ?? '',
-      prompt: map['prompt'] as String? ?? '',
+      id: ModelParseUtils.tryString(map['id']) ?? '',
+      prompt: ModelParseUtils.tryString(map['prompt']) ?? '',
       usedAt: ModelParseUtils.dateTimeFromEpochMs(map['used_at']),
     );
   }

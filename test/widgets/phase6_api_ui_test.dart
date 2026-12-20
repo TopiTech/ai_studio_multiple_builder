@@ -62,7 +62,9 @@ void main() {
   LibraryRepository.ensureInitialized();
 
   setUp(() {
+    final previousPlatform = InAppWebViewPlatform.instance;
     InAppWebViewPlatform.instance = FakeInAppWebViewPlatform();
+    addTearDown(() => restoreInAppWebViewPlatform(previousPlatform));
     SharedPreferences.setMockInitialValues({});
   });
 
@@ -879,12 +881,14 @@ void main() {
         });
 
         // 1. Custom model in PaneOverrideDialog keeps all resolutions and thinking levels unlocked.
+        final overridePromptCtrl = TextEditingController();
+        addTearDown(overridePromptCtrl.dispose);
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: ApiPaneGrid(
                 controller: ctrl,
-                promptController: TextEditingController(),
+                promptController: overridePromptCtrl,
                 onInspectSession: (_) {},
               ),
             ),
@@ -970,12 +974,14 @@ void main() {
 
         // 3. Overlapping clicks on ApiPaneGrid download button do not start a second export.
         ctrl.setLayout(PaneLayout.single);
+        final downloadPromptCtrl = TextEditingController();
+        addTearDown(downloadPromptCtrl.dispose);
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: ApiPaneGrid(
                 controller: ctrl,
-                promptController: TextEditingController(),
+                promptController: downloadPromptCtrl,
                 onInspectSession: (_) {},
               ),
             ),
@@ -1007,6 +1013,7 @@ void main() {
         final webBroadcastGate = Completer<void>();
         final fakeCtrl = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(ctrl.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (_) async {
@@ -1031,6 +1038,8 @@ void main() {
         ctrl.setLayout(PaneLayout.quad);
         ctrl.registerWebController(0, fakeCtrl);
         ctrl.updateWebPaneVisitedUrl(0, ctrl.activeAiStudioUrl);
+        final busyPromptCtrl = TextEditingController();
+        addTearDown(busyPromptCtrl.dispose);
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -1038,7 +1047,7 @@ void main() {
                 listenable: ctrl,
                 builder: (_, _) => MasterPromptBar(
                   controller: ctrl,
-                  promptController: TextEditingController(),
+                  promptController: busyPromptCtrl,
                   onOpenSettings: () {},
                 ),
               ),
@@ -1227,6 +1236,7 @@ void main() {
         final webBroadcastGate = Completer<void>();
         final fakeWeb = InAppWebViewController.fromPlatform(
           platform: RecordingPlatformInAppWebViewController(
+            initialUrl: WebUri(ctrlB.activeAiStudioUrl),
             onLoadUrl: (_) {},
             onEvaluateJavascript: (_) {},
             onCallAsyncJavaScript: (_) async {

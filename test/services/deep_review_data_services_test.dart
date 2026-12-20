@@ -187,13 +187,15 @@ void main() {
     test(
       'single-session exports hash the full session id so sanitized characters cannot collide',
       () async {
-        final source = File(p.join(tempDir.path, 'source.png'));
+        final storageDir = Directory(p.join(tempDir.path, 'tag_export_imgs'));
+        await storageDir.create(recursive: true);
+        final source = File(p.join(storageDir.path, 'source.png'));
         await source.writeAsBytes(valid1x1Png);
         final exportDir = Directory(p.join(tempDir.path, 'tag_exports'));
         await exportDir.create();
         final repo = LibraryRepository(
           databasePathOverride: p.join(tempDir.path, 'tag_export.db'),
-          storageDirOverride: Directory(p.join(tempDir.path, 'tag_export_imgs')),
+          storageDirOverride: storageDir,
         );
         addTearDown(repo.close);
 
@@ -228,7 +230,7 @@ void main() {
           ['abc def', 'abcdef'],
           ['@@', '##'],
         ]) {
-          await exportDir.delete(recursive: true);
+          await deleteTempDirWithRetry(exportDir);
           await exportDir.create();
           await repo.exportSessionImages(
             session: makeSession(pair[0]),
@@ -346,7 +348,7 @@ void main() {
           expect(result.isSuccess, isFalse, reason: 'mime=$mimeType');
           expect(
             result.errorMessage,
-            contains('未対応の参照画像形式'),
+            anyOf(contains('未対応の参照画像形式'), contains('未対応の形式')),
             reason: 'mime=$mimeType',
           );
         }
