@@ -3,6 +3,12 @@ function aiStudioInstallImageObserver(config) {
   const incomingNonce = (incomingCfg && typeof incomingCfg.captureNonce === 'string' && incomingCfg.captureNonce.length > 0)
     ? incomingCfg.captureNonce
     : null;
+  const alreadyBound =
+    typeof window.__aiStudioMultiCaptureNonceSetter === 'function' &&
+    typeof window.__aiStudioMultiManualScan === 'function' &&
+    typeof window.__aiStudioMultiAutoScan === 'function' &&
+    typeof window.__aiStudioMultiGetCaptureStatus === 'function' &&
+    typeof window.__aiStudioMultiStopObserver === 'function';
   if (incomingNonce !== null) {
     // Store nonce strictly inside closure/private setter; never expose on window.
     if (typeof window.__aiStudioMultiCaptureNonceSetter === 'function') {
@@ -25,6 +31,15 @@ function aiStudioInstallImageObserver(config) {
   // Bind nonce reader strictly inside this closure when first installed.
   const getCaptureNonce = () => closureCaptureNonce;
   config = safeConfig;
+  if (alreadyBound) {
+    if (!config || !config.autoCaptureEnabled) {
+      window.__aiStudioMultiStopObserver();
+      return 'installed';
+    }
+    if (window.__aiStudioMultiObserverInstalled || !document.body) {
+      return 'installed';
+    }
+  }
   if (!window.__aiStudioMultiCaptured) {
     window.__aiStudioMultiCaptured = new Set();
   }
@@ -1006,57 +1021,59 @@ function aiStudioInstallImageObserver(config) {
     }, 1500);
   }
 
-  window.__aiStudioMultiManualScan = () => enqueueScan(true);
-  window.__aiStudioMultiAutoScan = () => enqueueScan(false);
-  window.__aiStudioMultiGetCaptureStatus = () => {
-    prunePendingLoads();
-    const cfg = window.__aiStudioMultiConfig || {};
-    const effectiveMinDim = Math.max(1, Number(cfg.minDim) || 0);
-    const postSubmitReady = !cfg.requirePostSubmit || Boolean(window.__aiStudioMultiLastSubmitAt);
-    const candidates = postSubmitReady ? collectAutoCandidates() : [];
-    const uncaptured = candidates.filter((img) => {
-      if (!img || !img.src) return false;
-      if (isAlreadyCaptured(img)) return false;
-      if (isRetryExhausted(img)) return false;
-      if (img.complete) {
-        const w = img.naturalWidth || 0;
-        const h = img.naturalHeight || 0;
-        if (w < effectiveMinDim || h < effectiveMinDim) return false;
-      }
-      return true;
-    });
-    const loadingCandidates = uncaptured.filter((img) => !img.complete);
-    const inFlightCount = window.__aiStudioMultiInFlight ? window.__aiStudioMultiInFlight.size : 0;
-    const scanActive = (window.__aiStudioMultiScanInProgress || 0) > 0;
-    const debouncePending = Boolean(window.__aiStudioMultiDebouncePending);
-    const retryPending = Boolean(window.__aiStudioMultiRetryTimer);
-    const isCapturing =
-      scanActive ||
-      inFlightCount > 0 ||
-      debouncePending ||
-      retryPending ||
-      loadingCandidates.length > 0;
-    const isGeneratingNowState = isGeneratingNow();
-    const capturedSinceSubmit = window.__aiStudioMultiCapturedSinceSubmit || 0;
-    return {
-      isGenerating: isGeneratingNowState,
-      isCapturing,
-      uncapturedCount: uncaptured.length,
-      inFlightCount,
-      capturedSinceSubmit,
-      batchSettled: capturedSinceSubmit > 0 && !isGeneratingNowState && !isCapturing && uncaptured.length === 0
+  if (!alreadyBound) {
+    window.__aiStudioMultiManualScan = () => enqueueScan(true);
+    window.__aiStudioMultiAutoScan = () => enqueueScan(false);
+    window.__aiStudioMultiGetCaptureStatus = () => {
+      prunePendingLoads();
+      const cfg = window.__aiStudioMultiConfig || {};
+      const effectiveMinDim = Math.max(1, Number(cfg.minDim) || 0);
+      const postSubmitReady = !cfg.requirePostSubmit || Boolean(window.__aiStudioMultiLastSubmitAt);
+      const candidates = postSubmitReady ? collectAutoCandidates() : [];
+      const uncaptured = candidates.filter((img) => {
+        if (!img || !img.src) return false;
+        if (isAlreadyCaptured(img)) return false;
+        if (isRetryExhausted(img)) return false;
+        if (img.complete) {
+          const w = img.naturalWidth || 0;
+          const h = img.naturalHeight || 0;
+          if (w < effectiveMinDim || h < effectiveMinDim) return false;
+        }
+        return true;
+      });
+      const loadingCandidates = uncaptured.filter((img) => !img.complete);
+      const inFlightCount = window.__aiStudioMultiInFlight ? window.__aiStudioMultiInFlight.size : 0;
+      const scanActive = (window.__aiStudioMultiScanInProgress || 0) > 0;
+      const debouncePending = Boolean(window.__aiStudioMultiDebouncePending);
+      const retryPending = Boolean(window.__aiStudioMultiRetryTimer);
+      const isCapturing =
+        scanActive ||
+        inFlightCount > 0 ||
+        debouncePending ||
+        retryPending ||
+        loadingCandidates.length > 0;
+      const isGeneratingNowState = isGeneratingNow();
+      const capturedSinceSubmit = window.__aiStudioMultiCapturedSinceSubmit || 0;
+      return {
+        isGenerating: isGeneratingNowState,
+        isCapturing,
+        uncapturedCount: uncaptured.length,
+        inFlightCount,
+        capturedSinceSubmit,
+        batchSettled: capturedSinceSubmit > 0 && !isGeneratingNowState && !isCapturing && uncaptured.length === 0
+      };
     };
-  };
 
-  window.__aiStudioMultiStopObserver = () => {
-    clearPendingTimers();
-    if (window.__aiStudioMultiObserver) {
-      try { window.__aiStudioMultiObserver.disconnect(); } catch (_) {}
-      window.__aiStudioMultiObserver = null;
-    }
-    window.__aiStudioMultiObserverInstalled = false;
-    clearPendingLoads();
-  };
+    window.__aiStudioMultiStopObserver = () => {
+      clearPendingTimers();
+      if (window.__aiStudioMultiObserver) {
+        try { window.__aiStudioMultiObserver.disconnect(); } catch (_) {}
+        window.__aiStudioMultiObserver = null;
+      }
+      window.__aiStudioMultiObserverInstalled = false;
+      clearPendingLoads();
+    };
+  }
 
   if (!config || !config.autoCaptureEnabled) {
     window.__aiStudioMultiStopObserver();

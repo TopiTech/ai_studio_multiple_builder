@@ -1165,7 +1165,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         ),
         label: const Text('ヘッドレス'),
         selected: ctrl.headlessMode,
-        onSelected: ctrl.isAnyBatchOrBroadcastRunning
+        onSelected: isLayoutBusy
             ? null
             : (value) => runGuardedUiAction(
                 context,
@@ -1199,7 +1199,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
                 ),
             ],
             selected: {ctrl.settings.webViewAccountMode},
-            onSelectionChanged: ctrl.isAnyBatchOrBroadcastRunning
+            onSelectionChanged: isLayoutBusy
                 ? null
                 : (set) => runGuardedUiAction(
                     context,
@@ -1266,9 +1266,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
     final accountMode = ctrl.settings.webViewAccountMode;
     final isMultiAccount = accountMode.isMultiAccount;
     final accountCount = accountMode.maxAccountCount;
+    final isAccountMenuBusy =
+        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
 
     return PopupMenuButton<String>(
-      enabled: !ctrl.isAnyBatchOrBroadcastRunning,
+      enabled: !isAccountMenuBusy,
       tooltip: includePaneReset ? 'アカウント・画面操作' : 'アカウントログイン・ログアウト管理',
       onSelected: (value) {
         final Future<void> Function() action;
@@ -1352,7 +1354,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> {
         descendantsAreFocusable: false,
         child: IgnorePointer(
           child: OutlinedButton.icon(
-            onPressed: ctrl.isAnyBatchOrBroadcastRunning ? null : () {},
+            onPressed: isAccountMenuBusy ? null : () {},
             icon: Icon(
               isMultiAccount
                   ? Icons.people_outline

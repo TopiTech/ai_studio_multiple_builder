@@ -100,9 +100,6 @@ class SettingsService {
   static const _kPromptOptimizationModelId =
       'prompt_optimization_model_id';
 
-  static const int _maxAccountLabelLength = 64;
-  static const int _maxApiSystemInstructionLength = 16000;
-
   final SecureStorage _secureStorage;
   Future<void>? _opTail;
   bool _lastSecureReadFailed = false;
@@ -122,18 +119,6 @@ class SettingsService {
       }),
     );
     return next;
-  }
-
-  static String _truncateSafely(String value, int maxCodeUnits) {
-    if (value.length <= maxCodeUnits) return value;
-    var end = maxCodeUnits;
-    if (end > 0) {
-      final last = value.codeUnitAt(end - 1);
-      if (last >= 0xD800 && last <= 0xDBFF) {
-        end--;
-      }
-    }
-    return value.substring(0, end);
   }
 
   static bool _prefValuesEqual(Object? a, Object? b) {
@@ -318,10 +303,18 @@ class SettingsService {
       paneAccountAssignments: _parsePaneAssignments(
         _safeGetString(prefs, _kPaneAccountAssignments),
       ),
-      account1Label: _safeGetString(prefs, _kAccount1Label) ?? 'アカウント1',
-      account2Label: _safeGetString(prefs, _kAccount2Label) ?? 'アカウント2',
-      account3Label: _safeGetString(prefs, _kAccount3Label) ?? 'アカウント3',
-      account4Label: _safeGetString(prefs, _kAccount4Label) ?? 'アカウント4',
+      account1Label: AppSettings.normalizeAccountLabel(
+        _safeGetString(prefs, _kAccount1Label) ?? 'アカウント1',
+      ),
+      account2Label: AppSettings.normalizeAccountLabel(
+        _safeGetString(prefs, _kAccount2Label) ?? 'アカウント2',
+      ),
+      account3Label: AppSettings.normalizeAccountLabel(
+        _safeGetString(prefs, _kAccount3Label) ?? 'アカウント3',
+      ),
+      account4Label: AppSettings.normalizeAccountLabel(
+        _safeGetString(prefs, _kAccount4Label) ?? 'アカウント4',
+      ),
       broadcastStaggerEnabled:
           _safeGetBool(prefs, _kBroadcastStaggerEnabled) ?? false,
       broadcastStaggerIntervalMs: AppSettings.normalizeBroadcastStaggerIntervalMs(
@@ -341,7 +334,9 @@ class SettingsService {
       ),
       autoResizeReferenceImages:
           _safeGetBool(prefs, _kAutoResizeReferenceImages) ?? true,
-      apiSystemInstruction: _safeGetString(prefs, _kApiSystemInstruction) ?? '',
+      apiSystemInstruction: AppSettings.normalizeApiSystemInstruction(
+        _safeGetString(prefs, _kApiSystemInstruction) ?? '',
+      ),
       apiTemperature: AppSettings.normalizeApiTemperature(
         _safeGetDouble(prefs, _kApiTemperature),
       ),
@@ -543,19 +538,19 @@ class SettingsService {
       ),
       MapEntry(
         _kAccount1Label,
-        _truncateSafely(settings.account1Label, _maxAccountLabelLength),
+        AppSettings.normalizeAccountLabel(settings.account1Label),
       ),
       MapEntry(
         _kAccount2Label,
-        _truncateSafely(settings.account2Label, _maxAccountLabelLength),
+        AppSettings.normalizeAccountLabel(settings.account2Label),
       ),
       MapEntry(
         _kAccount3Label,
-        _truncateSafely(settings.account3Label, _maxAccountLabelLength),
+        AppSettings.normalizeAccountLabel(settings.account3Label),
       ),
       MapEntry(
         _kAccount4Label,
-        _truncateSafely(settings.account4Label, _maxAccountLabelLength),
+        AppSettings.normalizeAccountLabel(settings.account4Label),
       ),
       MapEntry(_kBroadcastStaggerEnabled, settings.broadcastStaggerEnabled),
       MapEntry(
@@ -580,9 +575,8 @@ class SettingsService {
       ),
       MapEntry(
         _kApiSystemInstruction,
-        _truncateSafely(
+        AppSettings.normalizeApiSystemInstruction(
           settings.apiSystemInstruction,
-          _maxApiSystemInstructionLength,
         ),
       ),
       MapEntry(_kApiTemperature, normalizedTemperature),
@@ -624,9 +618,7 @@ class SettingsService {
           throw StateError('設定の一部を永続化できませんでした。');
         }
       }
-      if (prefs.containsKey(_kGeminiApiKey)) {
-        // Legacy plaintext key removal happens only after secure storage commit.
-      }
+      // Legacy plaintext key removal happens only after secure storage commit.
     } catch (error) {
       await _restorePrefsSnapshot(
         prefs,

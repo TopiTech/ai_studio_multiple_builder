@@ -458,6 +458,43 @@ class WorkspaceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Stops active batches, cancels in-flight HTTP requests and timers, and
+  /// removes managed temporary reference files before platform exit cleanup
+  /// closes the database and WebView environments. Safe while listeners are
+  /// still mounted (does not dispose the [ChangeNotifier]).
+  Future<void> prepareForExit() async {
+    if (_isDisposed) return;
+    _activeApiBatchCancelToken?.cancel();
+    _activeApiBatchCancelToken = null;
+    _activePromptOptimizationCancelToken?.cancel();
+    _activePromptOptimizationCancelToken = null;
+    for (final token in _activePaneCancelTokens.values.toList()) {
+      token.cancel();
+    }
+    _activePaneCancelTokens.clear();
+    for (final timer in _activeTimers.toList()) {
+      timer.cancel();
+    }
+    _activeTimers.clear();
+    for (final cancel in _cancelWaiters.toList()) {
+      cancel();
+    }
+    _cancelWaiters.clear();
+    if (_isHeadlessPreStarting ||
+        _headlessBatch.isRunning ||
+        _headlessBatch.isStarting) {
+      stopHeadlessAutoBatch();
+    }
+    if (_apiBatch.isRunning || _apiBatch.isStarting) {
+      stopApiAutoBatch();
+    }
+    _activeApiSessionIds.clear();
+    _inUseTempRefCounts.clear();
+    final tempPathsToDelete = _managedTempRefPaths.toList();
+    _referenceImages.clear();
+    await _cleanupUnreferencedTempFilesAsync(tempPathsToDelete);
+  }
+
   @override
   void dispose() {
     if (_isDisposed) return;
@@ -785,15 +822,20 @@ class WorkspaceController extends ChangeNotifier {
     if (apiBatchLocked &&
         (_settings.apiModelId != normalized.apiModelId ||
             _settings.customApiModelId != normalized.customApiModelId ||
+            _settings.aspectRatio != normalized.aspectRatio ||
             _settings.imageResolution != normalized.imageResolution ||
             _settings.thinkingLevel != normalized.thinkingLevel ||
+            _settings.apiSystemInstruction != normalized.apiSystemInstruction ||
+            _settings.apiTemperature != normalized.apiTemperature ||
+            _settings.autoResizeReferenceImages !=
+                normalized.autoResizeReferenceImages ||
             _settings.geminiApiKey != normalized.geminiApiKey ||
             !listEquals(
               _settings.paneGenerationOverrides,
               normalized.paneGenerationOverrides,
             ))) {
       throw StateError(
-        'API 連続生成中はモデル・解像度・思考強度・API キー・個別設定を変更できません。停止後にもう一度お試しください。',
+        'API 連続生成中はモデル・アスペクト比・解像度・思考強度・詳細パラメータ・API キー・個別設定を変更できません。停止後にもう一度お試しください。',
       );
     }
 
@@ -1245,7 +1287,7 @@ class WorkspaceController extends ChangeNotifier {
 
   int addReferenceImages(List<ReferenceImageItem> items) {
     if (_isDisposed) return 0;
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像の追加');
       return 0;
     }
@@ -1272,7 +1314,7 @@ class WorkspaceController extends ChangeNotifier {
 
   void removeReferenceImageAt(int index) {
     if (_isDisposed) return;
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像の削除');
       return;
     }
@@ -1284,7 +1326,7 @@ class WorkspaceController extends ChangeNotifier {
 
   void clearReferenceImages() {
     if (_isDisposed) return;
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像のクリア');
       return;
     }
@@ -1426,7 +1468,7 @@ class WorkspaceController extends ChangeNotifier {
         skippedMissingCount: 0,
       );
     }
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像の追加');
       return (
         addedCount: 0,
@@ -1506,26 +1548,7 @@ class WorkspaceController extends ChangeNotifier {
         skippedMissingCount: 0,
       );
     }
-    if (isAnyBatchOrBroadcastRunning) {
-      _rejectIfBroadcasting('参照画像の追加');
-      return (
-        addedCount: 0,
-        skippedDuplicateCount: 0,
-        skippedUnsupportedCount: 0,
-        skippedLimitCount: 0,
-        skippedMissingCount: 0,
-      );
-    }
-    if (_isDisposed) {
-      return (
-        addedCount: 0,
-        skippedDuplicateCount: 0,
-        skippedUnsupportedCount: 0,
-        skippedLimitCount: 0,
-        skippedMissingCount: 0,
-      );
-    }
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像の追加');
       return (
         addedCount: 0,
@@ -1563,7 +1586,7 @@ class WorkspaceController extends ChangeNotifier {
       livePaths.add(trimmed);
     }
 
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像の追加');
       return (
         addedCount: 0,
@@ -1617,7 +1640,7 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed || _isPastingClipboard) {
       return (addedCount: 0, clipboardHadImage: false, notice: null);
     }
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像の貼り付け');
       return (
         addedCount: 0,
@@ -1631,7 +1654,7 @@ class WorkspaceController extends ChangeNotifier {
       if (_isDisposed) {
         return (addedCount: 0, clipboardHadImage: false, notice: null);
       }
-      if (isAnyBatchOrBroadcastRunning) {
+      if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
         _rejectIfBroadcasting('参照画像の貼り付け');
         return (
           addedCount: 0,
@@ -1673,7 +1696,7 @@ class WorkspaceController extends ChangeNotifier {
       if (_isDisposed || imageBytes == null || imageBytes.isEmpty) {
         return (addedCount: 0, clipboardHadImage: false, notice: null);
       }
-      if (isAnyBatchOrBroadcastRunning) {
+      if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
         _rejectIfBroadcasting('参照画像の貼り付け');
         return (
           addedCount: 0,
@@ -1701,7 +1724,7 @@ class WorkspaceController extends ChangeNotifier {
       if (_isDisposed) {
         return (addedCount: 0, clipboardHadImage: false, notice: null);
       }
-      if (isAnyBatchOrBroadcastRunning) {
+      if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
         _rejectIfBroadcasting('参照画像の貼り付け');
         return (
           addedCount: 0,
@@ -1725,7 +1748,7 @@ class WorkspaceController extends ChangeNotifier {
       }
 
       _managedTempRefPaths.add(filePath);
-      if (isAnyBatchOrBroadcastRunning) {
+      if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
         await _cleanupUnreferencedTempFilesAsync([filePath]);
         _rejectIfBroadcasting('参照画像の貼り付け');
         return (
@@ -2337,7 +2360,6 @@ class WorkspaceController extends ChangeNotifier {
             _isBroadcasting || _apiBatch.isRunning || _apiBatch.isStarting,
         isHeadlessActive: () => isHeadlessActive,
         isWebViewImageMode: () => isWebViewImageMode,
-        activeAiStudioUrl: () => activeAiStudioUrl,
         currentSettings: () => _settings,
         currentReferenceImages: () => _referenceImages,
         selectedVisiblePaneIndices: _selectedVisiblePaneIndices,
@@ -3817,7 +3839,7 @@ class WorkspaceController extends ChangeNotifier {
     if (_isDisposed) {
       return AddToReferenceResult.missingFile;
     }
-    if (isAnyBatchOrBroadcastRunning) {
+    if (isAnyBatchOrBroadcastRunning || hasActiveApiGeneration) {
       _rejectIfBroadcasting('参照画像の追加');
       return AddToReferenceResult.busy;
     }

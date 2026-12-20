@@ -72,7 +72,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         !HardwareKeyboard.instance.isAltPressed &&
         !HardwareKeyboard.instance.isShiftPressed &&
         !HardwareKeyboard.instance.isMetaPressed) {
-      if (!widget.controller.isAnyBatchOrBroadcastRunning) {
+      if (!widget.controller.isAnyBatchOrBroadcastRunning &&
+          !widget.controller.hasActiveApiGeneration) {
         safeUnawaited(_pasteClipboardImages());
       }
       return KeyEventResult.ignored;
@@ -91,7 +92,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
       return KeyEventResult.ignored;
     }
     if (event is KeyDownEvent &&
-        !widget.controller.isAnyBatchOrBroadcastRunning) {
+        !widget.controller.isAnyBatchOrBroadcastRunning &&
+        !widget.controller.hasActiveApiGeneration) {
       safeUnawaited(_send());
     }
     return KeyEventResult.handled;
@@ -106,7 +108,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
   }
 
   void _handleAttachPaths(Iterable<String> rawPaths, {String? sourceLabel}) {
-    if (widget.controller.isAnyBatchOrBroadcastRunning) {
+    if (widget.controller.isAnyBatchOrBroadcastRunning ||
+        widget.controller.hasActiveApiGeneration) {
       final res = widget.controller.attachReferencePaths(rawPaths);
       if (!mounted) return;
       if (res.addedCount == 0) {
@@ -180,7 +183,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
           .where((path) => path.isNotEmpty)
           .toList();
       if (!mounted || !identical(widget.controller, targetController)) return;
-      if (targetController.isAnyBatchOrBroadcastRunning) {
+      if (targetController.isAnyBatchOrBroadcastRunning ||
+          targetController.hasActiveApiGeneration) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           const SnackBar(content: Text('生成・一斉送信中は参照画像を追加できません。')),
         );
@@ -226,7 +230,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final isApi = ctrl.mode == WorkspaceMode.api;
     final isAdvanced = ctrl.isAdvancedMode;
     final isCompact = MediaQuery.sizeOf(context).width < 600;
-    final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
+    final isBusy =
+        ctrl.isAnyBatchOrBroadcastRunning || ctrl.hasActiveApiGeneration;
     final missingApiKey =
         (isApi || ctrl.settings.promptOptimizationEnabled) &&
         ctrl.settings.geminiApiKey.trim().isEmpty;
@@ -296,7 +301,10 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         if (_isDraggingFiles && mounted) {
           setState(() => _isDraggingFiles = false);
         }
-        if (widget.controller.isAnyBatchOrBroadcastRunning) return;
+        if (widget.controller.isAnyBatchOrBroadcastRunning ||
+            widget.controller.hasActiveApiGeneration) {
+          return;
+        }
         try {
           _handleAttachPaths(
             details.files.map((f) => f.path),

@@ -226,8 +226,14 @@ class _AiStudioMultipleBuilderAppState
   }
 
   Future<AppExitResponse> _handleExitRequested() async {
-    // Wait for async resource cleanup before allowing exit without disposing
-    // the ChangeNotifier while HomeScreen is still mounted.
+    // Cancel active work and remove managed temp files before closing DB and
+    // WebView environments, without disposing the ChangeNotifier while
+    // HomeScreen is still mounted.
+    try {
+      await widget.controller.prepareForExit();
+    } catch (error) {
+      debugPrint('Controller prepareForExit failed (${error.runtimeType})');
+    }
     await _runOnDisposeOnce();
     return AppExitResponse.exit;
   }

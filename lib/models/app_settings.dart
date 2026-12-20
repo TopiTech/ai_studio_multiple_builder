@@ -853,11 +853,12 @@ class AppSettings {
   static const int maxApiKeyLength = 1024;
   static const int maxModelIdLength = 128;
   static const int maxAiStudioUrlLength = 2048;
+  static const int maxAccountLabelLength = 64;
   static const int maxApiSystemInstructionLength = 8000;
 
-  static String normalizeApiSystemInstruction(String raw) {
-    if (raw.length <= maxApiSystemInstructionLength) return raw;
-    var end = maxApiSystemInstructionLength;
+  static String _truncateUtf16Safely(String raw, int maxCodeUnits) {
+    if (raw.length <= maxCodeUnits) return raw;
+    var end = maxCodeUnits;
     // Do not split a UTF-16 surrogate pair.
     if (end > 0 && end < raw.length) {
       final prev = raw.codeUnitAt(end - 1);
@@ -867,6 +868,12 @@ class AppSettings {
     }
     return raw.substring(0, end);
   }
+
+  static String normalizeAccountLabel(String raw) =>
+      _truncateUtf16Safely(raw, maxAccountLabelLength);
+
+  static String normalizeApiSystemInstruction(String raw) =>
+      _truncateUtf16Safely(raw, maxApiSystemInstructionLength);
 
   static String canonicalHost(String host) =>
       host.trim().toLowerCase().replaceFirst(_trailingDotsPattern, '');
@@ -1452,10 +1459,18 @@ class AppSettings {
       paneAccountAssignments: paneAccountAssignments != null
           ? normalizePaneAccountAssignments(paneAccountAssignments)
           : this.paneAccountAssignments,
-      account1Label: account1Label ?? this.account1Label,
-      account2Label: account2Label ?? this.account2Label,
-      account3Label: account3Label ?? this.account3Label,
-      account4Label: account4Label ?? this.account4Label,
+      account1Label: account1Label != null
+          ? normalizeAccountLabel(account1Label)
+          : this.account1Label,
+      account2Label: account2Label != null
+          ? normalizeAccountLabel(account2Label)
+          : this.account2Label,
+      account3Label: account3Label != null
+          ? normalizeAccountLabel(account3Label)
+          : this.account3Label,
+      account4Label: account4Label != null
+          ? normalizeAccountLabel(account4Label)
+          : this.account4Label,
       broadcastStaggerEnabled:
           broadcastStaggerEnabled ?? this.broadcastStaggerEnabled,
       broadcastStaggerIntervalMs: normalizeBroadcastStaggerIntervalMs(

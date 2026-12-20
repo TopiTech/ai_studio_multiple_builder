@@ -497,7 +497,9 @@ class LibraryRepository {
           if (await file.exists()) {
             await file.delete();
           }
-          if (await sessionDir.exists() && await sessionDir.list().isEmpty) {
+          if ((_inFlightSaveSessionCounts[sessionId] ?? 0) <= 1 &&
+              await sessionDir.exists() &&
+              await sessionDir.list().isEmpty) {
             var shouldDeleteDir = !dirExistedBefore;
             if (!shouldDeleteDir && !_isClosed && db.isOpen) {
               try {

@@ -5250,6 +5250,296 @@ void main() {
       },
     );
   });
+
+  group('Autonomous fix cycle regressions', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('autofix_wc_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'library.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    tearDown(() async {
+      await repo.close();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('ISSUE-02: prepareForExit cancels work and deletes managed temp files without disposing ChangeNotifier', () async {
+      final requestStarted = Completer<void>();
+      final service = GeminiApiService(
+        httpClient: MockClient((request) async {
+          if (!requestStarted.isCompleted) requestStarted.complete();
+          await Completer<void>().future;
+          return http.Response('{}', 200);
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final ctrl = WorkspaceController(
+        settingsService: SettingsService(secureStorage: InMemorySecureStorage()),
+        libraryRepository: repo,
+        geminiApiService: service,
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+        imagePlatformActions: ImagePlatformActions(
+          clipboardFilesReader: () async => const [],
+          clipboardImageReader: () async => valid1x1Png,
+        ),
+        tempDirectoryProvider: () => tempDir,
+      );
+      await ctrl.initialize();
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(geminiApiKey: 'AIzaExitPrepKey'),
+      );
+
+      final paste = await ctrl.pasteReferenceImagesFromClipboard();
+      expect(paste.addedCount, 1);
+      final tempRefPath = ctrl.referenceImages.single.filePath;
+      expect(File(tempRefPath).existsSync(), isTrue);
+
+      var listenerCalls = 0;
+      void listener() => listenerCalls++;
+      ctrl.addListener(listener);
+
+      ctrl.setMode(WorkspaceMode.api);
+      final regenFuture = ctrl.regenerateSingleApiPane(
+        paneIndex: 0,
+        prompt: 'in-flight before exit',
+      );
+      await requestStarted.future.timeout(const Duration(seconds: 2));
+
+      await ctrl.prepareForExit();
+      expect(File(tempRefPath).existsSync(), isFalse);
+      // Listeners remain usable (ChangeNotifier is NOT disposed).
+      ctrl.setMode(WorkspaceMode.webview);
+      expect(listenerCalls, greaterThan(0));
+
+      // Calling prepareForExit again and then dispose must be idempotent.
+      await ctrl.prepareForExit();
+      await regenFuture.timeout(const Duration(seconds: 2));
+      ctrl.dispose();
+    });
+
+    test('ISSUE-04: manualCaptureFromPane passes captureNonce when auto-capture is disabled and enabled', () async {
+      final evaluatedScripts = <String>[];
+      final fakePlatform = RecordingPlatformInAppWebViewController(
+        initialUrl: WebUri(AppSettings.defaultAiStudioImageUrl),
+        onLoadUrl: (_) {},
+        onEvaluateJavascript: evaluatedScripts.add,
+      );
+      final webCtrl = InAppWebViewController.fromPlatform(platform: fakePlatform);
+
+      final ctrl = WorkspaceController(
+        settingsService: SettingsService(secureStorage: InMemorySecureStorage()),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(autoCaptureWebviewImages: false),
+      );
+      ctrl.registerWebController(0, webCtrl, captureNonce: 'pane0-nonce-abc');
+      ctrl.updateWebPaneVisitedUrl(0, AppSettings.defaultAiStudioImageUrl);
+
+      final okOff = await ctrl.manualCaptureFromPane(0);
+      expect(okOff, isTrue);
+      expect(
+        evaluatedScripts.any((s) => s.contains('"captureNonce":"pane0-nonce-abc"')),
+        isTrue,
+      );
+
+      evaluatedScripts.clear();
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(autoCaptureWebviewImages: true),
+      );
+      final okOn = await ctrl.manualCaptureFromPane(0);
+      expect(okOn, isTrue);
+      expect(
+        evaluatedScripts.any((s) => s.contains('"captureNonce":"pane0-nonce-abc"')),
+        isTrue,
+      );
+    });
+
+    test('ISSUE-05: single-pane API regen blocks reference image mutations and API batch locks detail params', () async {
+      final apiGate = Completer<void>();
+      final requestStarted = Completer<void>();
+      final okBody = jsonEncode({
+        'candidates': [
+          {
+            'content': {
+              'parts': [
+                {
+                  'inlineData': {
+                    'mimeType': 'image/png',
+                    'data': base64Encode(valid1x1Png),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      final service = GeminiApiService(
+        httpClient: MockClient((request) async {
+          if (!requestStarted.isCompleted) requestStarted.complete();
+          await apiGate.future;
+          return http.Response(okBody, 200);
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final ctrl = WorkspaceController(
+        settingsService: SettingsService(secureStorage: InMemorySecureStorage()),
+        libraryRepository: repo,
+        geminiApiService: service,
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+        imagePlatformActions: ImagePlatformActions(
+          clipboardFilesReader: () async => const [],
+          clipboardImageReader: () async => valid1x1Png,
+        ),
+        tempDirectoryProvider: () => tempDir,
+      );
+      addTearDown(() {
+        if (!apiGate.isCompleted) apiGate.complete();
+        ctrl.dispose();
+      });
+      await ctrl.initialize();
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(geminiApiKey: 'AIzaIssue05Key'),
+      );
+      ctrl.setMode(WorkspaceMode.api);
+
+      final paste = await ctrl.pasteReferenceImagesFromClipboard();
+      expect(paste.addedCount, 1);
+      final refPath = ctrl.referenceImages.single.filePath;
+      final extraFile = File(p.join(tempDir.path, 'extra.png'));
+      await extraFile.writeAsBytes(valid1x1Png);
+
+      // 1. Single-pane regeneration active (isAnyBatchOrBroadcastRunning == false, hasActiveApiGeneration == true).
+      final regenFuture = ctrl.regenerateSingleApiPane(
+        paneIndex: 0,
+        prompt: 'single regen guard',
+      );
+      await requestStarted.future.timeout(const Duration(seconds: 2));
+      expect(ctrl.isAnyBatchOrBroadcastRunning, isFalse);
+      expect(ctrl.hasActiveApiGeneration, isTrue);
+
+      ctrl.removeReferenceImageAt(0);
+      expect(ctrl.referenceImages.length, 1);
+      expect(File(refPath).existsSync(), isTrue);
+
+      ctrl.clearReferenceImages();
+      expect(ctrl.referenceImages.length, 1);
+      expect(File(refPath).existsSync(), isTrue);
+
+      expect(
+        ctrl.addReferenceImages([
+          ReferenceImageItem(
+            filePath: extraFile.path,
+            fileName: 'extra.png',
+            mimeType: 'image/png',
+          ),
+        ]),
+        0,
+      );
+      expect(ctrl.attachReferencePaths([extraFile.path]).addedCount, 0);
+      expect(ctrl.referenceImages.length, 1);
+
+      apiGate.complete();
+      await regenFuture.timeout(const Duration(seconds: 2));
+
+      // 2. API auto batch locks aspectRatio, apiSystemInstruction, apiTemperature, and autoResizeReferenceImages.
+      final batchGate1 = Completer<void>();
+      final batchGate2 = Completer<void>();
+      final batch1Started = Completer<void>();
+      var batchReqCount = 0;
+      final batchService = GeminiApiService(
+        httpClient: MockClient((request) async {
+          batchReqCount++;
+          if (batchReqCount == 1) {
+            if (!batch1Started.isCompleted) batch1Started.complete();
+            await batchGate1.future;
+          } else {
+            await batchGate2.future;
+          }
+          return http.Response(okBody, 200);
+        }),
+      );
+      addTearDown(batchService.dispose);
+
+      final batchCtrl = WorkspaceController(
+        settingsService: SettingsService(secureStorage: InMemorySecureStorage()),
+        libraryRepository: repo,
+        geminiApiService: batchService,
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+      );
+      addTearDown(() {
+        if (!batchGate1.isCompleted) batchGate1.complete();
+        if (!batchGate2.isCompleted) batchGate2.complete();
+        batchCtrl.dispose();
+      });
+      await batchCtrl.initialize();
+      await batchCtrl.updateSettings(
+        batchCtrl.settings.copyWith(geminiApiKey: 'AIzaIssue05BatchKey'),
+      );
+      batchCtrl.setMode(WorkspaceMode.api);
+      batchCtrl.setLayout(PaneLayout.single);
+
+      final batchFuture = batchCtrl.startApiAutoBatch(
+        prompt: 'batch lock test',
+        targetCount: 2,
+      );
+      await batch1Started.future.timeout(const Duration(seconds: 2));
+      expect(batchCtrl.isApiAutoBatchRunning, isTrue);
+
+      // Enqueue locked mutations while round 1 is active; once round 1 finishes,
+      // targetCount=2 keeps _apiBatch.isRunning true so each mutation throws StateError.
+      final aspectLock = expectLater(
+        batchCtrl.updateSettings(batchCtrl.settings.copyWith(aspectRatio: '9:16')),
+        throwsStateError,
+      );
+      final sysInstLock = expectLater(
+        batchCtrl.updateSettings(
+          batchCtrl.settings.copyWith(apiSystemInstruction: 'locked test'),
+        ),
+        throwsStateError,
+      );
+      final tempLock = expectLater(
+        batchCtrl.updateSettings(batchCtrl.settings.copyWith(apiTemperature: 0.7)),
+        throwsStateError,
+      );
+      final resizeLock = expectLater(
+        batchCtrl.updateSettings(
+          batchCtrl.settings.copyWith(autoResizeReferenceImages: false),
+        ),
+        throwsStateError,
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      batchGate1.complete();
+      await Future.wait([aspectLock, sysInstLock, tempLock, resizeLock])
+          .timeout(const Duration(seconds: 5));
+
+      batchGate2.complete();
+      await batchFuture.timeout(const Duration(seconds: 5));
+    });
+  });
 }
 
 class _PersistThrowAfterDeleteRepo extends LibraryRepository {

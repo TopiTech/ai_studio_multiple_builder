@@ -4431,4 +4431,293 @@ void main() {
       },
     );
   });
+
+  group('Autonomous fix cycle regressions', () {
+    late Directory tempDir;
+    late LibraryRepository repo;
+
+    setUp(() async {
+      LibraryRepository.ensureInitialized();
+      tempDir = await Directory.systemTemp.createTemp('autofix_ui_');
+      repo = LibraryRepository(
+        databasePathOverride: p.join(tempDir.path, 'library.db'),
+        storageDirOverride: Directory(p.join(tempDir.path, 'images')),
+      );
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    tearDown(() async {
+      await repo.close();
+      await deleteTempDirWithRetry(tempDir);
+    });
+
+    testWidgets('ISSUE-02: handleRequestAppExit runs prepareForExit before onDispose', (tester) async {
+      final controller = WorkspaceController(
+        settingsService: SettingsService(secureStorage: InMemorySecureStorage()),
+        libraryRepository: repo,
+        geminiApiService: GeminiApiService(),
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+        imagePlatformActions: ImagePlatformActions(
+          clipboardFilesReader: () async => const [],
+          clipboardImageReader: () async => valid1x1Png,
+        ),
+        tempDirectoryProvider: () => tempDir,
+      );
+      late String tempRefPath;
+      await tester.runAsync(() async {
+        await controller.initialize();
+        final paste = await controller.pasteReferenceImagesFromClipboard();
+        expect(paste.addedCount, 1);
+        tempRefPath = controller.referenceImages.single.filePath;
+        expect(File(tempRefPath).existsSync(), isTrue);
+      });
+
+      bool? tempExistsDuringOnDispose;
+      await tester.pumpWidget(
+        AiStudioMultipleBuilderApp(
+          controller: controller,
+          onDispose: () async {
+            tempExistsDuringOnDispose = File(tempRefPath).existsSync();
+          },
+        ),
+      );
+      await tester.pump();
+
+      await tester.runAsync(() => ServicesBinding.instance.handleRequestAppExit());
+      expect(tempExistsDuringOnDispose, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('ISSUE-05: MasterPromptBar and WorkspaceScreen wide header disable during single-pane API regen while cancel stays enabled', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final apiGate = Completer<void>();
+      final requestStarted = Completer<void>();
+      final okBody = jsonEncode({
+        'candidates': [
+          {
+            'content': {
+              'parts': [
+                {
+                  'inlineData': {
+                    'mimeType': 'image/png',
+                    'data': base64Encode(valid1x1Png),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      final service = GeminiApiService(
+        maxRetries: 0,
+        transientClientFactory: () => MockClient((request) async {
+          if (!requestStarted.isCompleted) requestStarted.complete();
+          await apiGate.future;
+          return http.Response(okBody, 200);
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final ctrl = WorkspaceController(
+        settingsService: SettingsService(secureStorage: InMemorySecureStorage()),
+        libraryRepository: repo,
+        geminiApiService: service,
+        profileManager: WebViewProfileManager(
+          supportsMultiAccountOverride: false,
+        ),
+        imagePlatformActions: ImagePlatformActions(
+          clipboardFilesReader: () async => const [],
+          clipboardImageReader: () async => valid1x1Png,
+        ),
+        tempDirectoryProvider: () => tempDir,
+      );
+      addTearDown(() {
+        if (!apiGate.isCompleted) apiGate.complete();
+        ctrl.dispose();
+      });
+
+      await tester.runAsync(() async {
+        await ctrl.initialize();
+        await ctrl.updateSettings(
+          ctrl.settings.copyWith(
+            geminiApiKey: 'AIzaUiIssue05Key',
+            autoResizeReferenceImages: false,
+          ),
+        );
+        final refFile = File(p.join(tempDir.path, 'ref.png'));
+        refFile.writeAsBytesSync(valid1x1Png);
+        final added = ctrl.addReferenceImages([
+          _MemoryBackedReferenceImage(
+            filePath: refFile.path,
+            fileName: 'ref.png',
+            mimeType: 'image/png',
+            bytes: valid1x1Png,
+          ),
+        ]);
+        expect(added, 1);
+        ctrl.setMode(WorkspaceMode.api);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WorkspaceScreen(
+              controller: ctrl,
+              onOpenSettings: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final regenFuture = ctrl.regenerateSingleApiPane(
+        paneIndex: 0,
+        prompt: 'single regen ui test',
+      );
+      await tester.runAsync(() async {
+        try {
+          await requestStarted.future.timeout(const Duration(seconds: 5));
+        } on TimeoutException {
+          fail(
+            'requestStarted timed out; notice=${ctrl.lastGlobalNotice} '
+            'status=${ctrl.paneStates[0].lastStatusMessage} '
+            'err=${ctrl.paneStates[0].apiError}',
+          );
+        }
+      });
+      await tester.pump();
+
+      expect(ctrl.isAnyBatchOrBroadcastRunning, isFalse);
+      expect(ctrl.hasActiveApiGeneration, isTrue);
+
+      // Cancel button remains enabled while send/clear controls are disabled.
+      final cancelBtn = tester.widget<ButtonStyleButton>(
+        find.byKey(const ValueKey('api_cancel_button')),
+      );
+      expect(cancelBtn.onPressed, isNotNull);
+
+      final clearBtn = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('全解除'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      expect(clearBtn.onPressed, isNull);
+
+      // Wide header mode and layout selectors are disabled during single-pane API regen.
+      final modeSelector = tester.widget<SegmentedButton<WorkspaceMode>>(
+        find.byType(SegmentedButton<WorkspaceMode>),
+      );
+      expect(modeSelector.onSelectionChanged, isNull);
+      final layoutSelector = tester.widget<SegmentedButton<PaneLayout>>(
+        find.byType(SegmentedButton<PaneLayout>),
+      );
+      expect(layoutSelector.onSelectionChanged, isNull);
+
+      apiGate.complete();
+      for (var i = 0; i < 40 && ctrl.hasActiveApiGeneration; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await regenFuture;
+      await tester.pumpAndSettle();
+      expect(ctrl.hasActiveApiGeneration, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('ISSUE-07: SafeFileImage loads small files asynchronously and handles empty/missing files', (tester) async {
+      await tester.runAsync(() async {
+        final smallFile = File(p.join(tempDir.path, 'small.png'));
+        await smallFile.writeAsBytes(valid1x1Png, flush: true);
+        expect(
+          await smallFile.length(),
+          lessThan(SafeFileImage.offThreadReadThresholdBytes),
+        );
+
+        final completer = Completer<ImageInfo>();
+        final stream = SafeFileImage(smallFile).resolve(ImageConfiguration.empty);
+        late ImageStreamListener listener;
+        listener = ImageStreamListener(
+          (info, _) {
+            stream.removeListener(listener);
+            completer.complete(info);
+          },
+          onError: (e, st) {
+            stream.removeListener(listener);
+            if (!completer.isCompleted) completer.completeError(e, st);
+          },
+        );
+        stream.addListener(listener);
+        final info = await completer.future;
+        expect(info.image.width, 1);
+        expect(info.image.height, 1);
+        info.dispose();
+
+        // Empty file rejects cleanly.
+        final emptyFile = File(p.join(tempDir.path, 'empty.png'));
+        await emptyFile.writeAsBytes(const <int>[], flush: true);
+        final emptyErr = Completer<Object>();
+        final emptyStream =
+            SafeFileImage(emptyFile).resolve(ImageConfiguration.empty);
+        late ImageStreamListener emptyListener;
+        emptyListener = ImageStreamListener(
+          (info, _) {
+            info.dispose();
+            emptyStream.removeListener(emptyListener);
+          },
+          onError: (e, _) {
+            emptyStream.removeListener(emptyListener);
+            if (!emptyErr.isCompleted) emptyErr.complete(e);
+          },
+        );
+        emptyStream.addListener(emptyListener);
+        expect(await emptyErr.future, isA<StateError>());
+
+        // Missing file rejects cleanly.
+        final missingFile = File(p.join(tempDir.path, 'missing.png'));
+        final missingErr = Completer<Object>();
+        final missingStream =
+            SafeFileImage(missingFile).resolve(ImageConfiguration.empty);
+        late ImageStreamListener missingListener;
+        missingListener = ImageStreamListener(
+          (info, _) {
+            info.dispose();
+            missingStream.removeListener(missingListener);
+          },
+          onError: (e, _) {
+            missingStream.removeListener(missingListener);
+            if (!missingErr.isCompleted) missingErr.complete(e);
+          },
+        );
+        missingStream.addListener(missingListener);
+        expect(await missingErr.future, isA<PathNotFoundException>());
+      });
+    });
+  });
+}
+
+class _MemoryBackedReferenceImage extends ReferenceImageItem {
+  const _MemoryBackedReferenceImage({
+    required super.filePath,
+    required super.fileName,
+    required super.mimeType,
+    required this.bytes,
+  });
+
+  final Uint8List bytes;
+
+  @override
+  Future<int> length() async => bytes.length;
+
+  @override
+  Future<Uint8List> readBytes() async => bytes;
 }

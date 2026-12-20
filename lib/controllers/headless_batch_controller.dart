@@ -614,7 +614,6 @@ class HeadlessBatchController extends ChangeNotifier {
     required bool Function() isBroadcasting,
     required bool Function() isHeadlessActive,
     required bool Function() isWebViewImageMode,
-    String Function()? activeAiStudioUrl,
     required AppSettings Function() currentSettings,
     required List<ReferenceImageItem> Function() currentReferenceImages,
     required List<int> Function() selectedVisiblePaneIndices,

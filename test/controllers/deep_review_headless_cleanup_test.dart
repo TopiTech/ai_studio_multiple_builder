@@ -105,7 +105,6 @@ void main() {
         isBroadcasting: () => false,
         isHeadlessActive: () => true,
         isWebViewImageMode: () => true,
-        activeAiStudioUrl: () => AppSettings.defaultAiStudioImageUrl,
         currentSettings: () => const AppSettings(headlessMode: true),
         currentReferenceImages: () => const [],
         selectedVisiblePaneIndices: () => const [0],

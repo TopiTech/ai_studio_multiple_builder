@@ -2586,6 +2586,123 @@ void main() {
       expect(capturedFileName, 'image.png');
     });
   });
+
+  group('Autonomous fix cycle regressions', () {
+    test('ISSUE-01: SettingsService.load normalizes apiSystemInstruction and account labels with surrogate-pair safety', () async {
+      final highSurrogate = '\u{1F600}'; // 2 UTF-16 code units
+      final overlongInstruction =
+          '${'x' * (AppSettings.maxApiSystemInstructionLength - 1)}$highSurrogate${'z' * 50}';
+      final overlongLabel =
+          '${'a' * (AppSettings.maxAccountLabelLength - 1)}$highSurrogate${'b' * 10}';
+
+      SharedPreferences.setMockInitialValues({
+        'api_system_instruction': overlongInstruction,
+        'account1_label': overlongLabel,
+        'account2_label': '2' * (AppSettings.maxAccountLabelLength + 10),
+        'account3_label': '3' * (AppSettings.maxAccountLabelLength + 10),
+        'account4_label': '4' * (AppSettings.maxAccountLabelLength + 10),
+      });
+
+      final service = SettingsService(secureStorage: InMemorySecureStorage());
+      final loaded = await service.load();
+
+      expect(
+        loaded.apiSystemInstruction.length,
+        AppSettings.maxApiSystemInstructionLength - 1,
+      );
+      expect(loaded.apiSystemInstruction, 'x' * (AppSettings.maxApiSystemInstructionLength - 1));
+      expect(loaded.account1Label.length, AppSettings.maxAccountLabelLength - 1);
+      expect(loaded.account1Label, 'a' * (AppSettings.maxAccountLabelLength - 1));
+      expect(loaded.account2Label.length, AppSettings.maxAccountLabelLength);
+      expect(loaded.account3Label.length, AppSettings.maxAccountLabelLength);
+      expect(loaded.account4Label.length, AppSettings.maxAccountLabelLength);
+
+      // copyWith and save->load roundtrip must be strictly idempotent.
+      final copied = loaded.copyWith(
+        apiSystemInstruction: overlongInstruction,
+        account1Label: overlongLabel,
+      );
+      expect(copied.apiSystemInstruction, loaded.apiSystemInstruction);
+      expect(copied.account1Label, loaded.account1Label);
+
+      await service.save(copied);
+      final reloaded = await service.load();
+      expect(reloaded.apiSystemInstruction, loaded.apiSystemInstruction);
+      expect(reloaded.account1Label, loaded.account1Label);
+    });
+
+    test('ISSUE-03: concurrent saveImageBytes rollback does not delete sibling session directory', () async {
+      final tempDir = await Directory.systemTemp.createTemp('issue03_race_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final dbPath = p.join(tempDir.path, 'library.db');
+      final storageDir = Directory(p.join(tempDir.path, 'images'));
+      final repo = LibraryRepository(
+        databasePathOverride: dbPath,
+        storageDirOverride: storageDir,
+      );
+      addTearDown(repo.close);
+
+      final session = await repo.createSession(
+        prompt: 'concurrent rollback test',
+        referenceImagePaths: const [],
+        sourceMode: WorkspaceMode.api,
+        modelId: 'gemini-nano-banana-2.1',
+        aspectRatio: '1:1',
+      );
+
+      // Inject a SQLite trigger that forces pane 0 insert to fail AFTER writing its file,
+      // while allowing pane 1 to succeed concurrently into the same session directory.
+      final rawDb = await databaseFactoryFfi.openDatabase(dbPath);
+      await rawDb.execute('''
+        CREATE TRIGGER fail_pane0_insert
+        BEFORE INSERT ON images
+        WHEN NEW.pane_index = 0
+        BEGIN
+          SELECT RAISE(ABORT, 'injected pane 0 failure');
+        END;
+      ''');
+      await rawDb.close();
+
+      Object? pane0Error;
+      final results = await Future.wait([
+        repo
+            .saveImageBytes(
+              sessionId: session.id,
+              paneIndex: 0,
+              bytes: valid1x1Png,
+              mimeType: 'image/png',
+              sourceMode: WorkspaceMode.api,
+              modelId: 'gemini-nano-banana-2.1',
+            )
+            .then<GeneratedImageRecord?>((v) => v, onError: (Object e) {
+              pane0Error = e;
+              return null;
+            }),
+        repo.saveImageBytes(
+          sessionId: session.id,
+          paneIndex: 1,
+          bytes: valid1x1Png,
+          mimeType: 'image/png',
+          sourceMode: WorkspaceMode.api,
+          modelId: 'gemini-nano-banana-2.1',
+        ),
+      ]);
+
+      expect(pane0Error, isNotNull);
+      final pane1Record = results[1];
+      expect(pane1Record, isNotNull);
+      expect(File(pane1Record!.filePath).existsSync(), isTrue);
+
+      final loaded = await repo.getSessionById(session.id);
+      expect(loaded, isNotNull);
+      expect(loaded!.images.map((i) => i.paneIndex).toList(), [1]);
+    });
+  });
 }
 
 class _ClosingMockClient extends http.BaseClient {

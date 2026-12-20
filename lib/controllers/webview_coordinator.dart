@@ -1600,6 +1600,7 @@ class WebViewCoordinator extends ChangeNotifier {
       paneIndex: paneIndex,
       selectors: _settings().selectorConfig,
       autoCaptureEnabled: _effectiveAutoCapture(),
+      captureNonce: _paneCaptureNonces[paneIndex],
     );
     await controller
         .evaluateJavascript(source: script)

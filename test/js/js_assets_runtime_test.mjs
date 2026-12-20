@@ -2036,3 +2036,145 @@ test('15. Batch 4: visually hidden check, trailing user turn isolation, untyped 
     assert.equal(escapeDispatched, 0);
   }
 });
+
+test('16. ISSUE-04: re-installing image observer preserves captureNonce across manual and auto scans without exposing nonce on window', async () => {
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const makeFetch = () => async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => 'image/png' },
+    blob: async () => new FakeBlob([pngBytes], { type: 'image/png' }),
+  });
+  const assertNoNonceLeaked = (win, nonce) => {
+    for (const key of Object.keys(win)) {
+      if (win[key] === nonce) {
+        assert.fail(`window.${key} leaked raw captureNonce`);
+      }
+    }
+    assert.equal(win.__aiStudioMultiConfig?.captureNonce, undefined);
+  };
+
+  // (a) Install with nonce-1 (auto ON), re-install without captureNonce, verify manual & auto still send nonce-1.
+  {
+    const h = createHarness({ fetchImpl: makeFetch() });
+    h.document.body.appendChild(h.el('img', {
+      src: 'https://aistudio.google.com/img1.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 0,
+      selectors: ['img'],
+      autoCaptureEnabled: true,
+      captureNonce: 'nonce-1',
+    });
+    // Simulate legacy re-install without captureNonce (previously overwrote scan closures with null).
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 0,
+      selectors: ['img'],
+      autoCaptureEnabled: true,
+    });
+    assertNoNonceLeaked(h.window, 'nonce-1');
+
+    await h.timers.runUntilSettled(h.window.__aiStudioMultiManualScan());
+    h.document.body.appendChild(h.el('img', {
+      src: 'https://aistudio.google.com/img2.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    await h.timers.runUntilSettled(h.window.__aiStudioMultiAutoScan());
+
+    const payloads = h.callHandlerCalls.filter((c) => c.name === 'onImageCaptured').map((c) => c.payload);
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0].source, 'manual');
+    assert.equal(payloads[0].nonce, 'nonce-1');
+    assert.equal(payloads[1].source, 'auto');
+    assert.equal(payloads[1].nonce, 'nonce-1');
+  }
+
+  // (b) Re-install with nonce-2 rotates nonce for both manual & auto scans.
+  {
+    const h = createHarness({ fetchImpl: makeFetch() });
+    h.document.body.appendChild(h.el('img', {
+      src: 'https://aistudio.google.com/rot1.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 0,
+      selectors: ['img'],
+      autoCaptureEnabled: true,
+      captureNonce: 'nonce-1',
+    });
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 0,
+      selectors: ['img'],
+      autoCaptureEnabled: true,
+      captureNonce: 'nonce-2',
+    });
+    assertNoNonceLeaked(h.window, 'nonce-2');
+
+    await h.timers.runUntilSettled(h.window.__aiStudioMultiManualScan());
+    h.document.body.appendChild(h.el('img', {
+      src: 'https://aistudio.google.com/rot2.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    await h.timers.runUntilSettled(h.window.__aiStudioMultiAutoScan());
+
+    const payloads = h.callHandlerCalls.filter((c) => c.name === 'onImageCaptured').map((c) => c.payload);
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0].nonce, 'nonce-2');
+    assert.equal(payloads[1].nonce, 'nonce-2');
+  }
+
+  // (c) Install without nonce first (auto OFF), then re-install with nonce-3 (auto ON) attaches observer and emits nonce-3.
+  {
+    const h = createHarness({ fetchImpl: makeFetch() });
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 0,
+      selectors: ['img'],
+      autoCaptureEnabled: false,
+    });
+    assert.equal(Boolean(h.window.__aiStudioMultiObserverInstalled), false);
+
+    h.context.aiStudioInstallImageObserver({
+      paneIndex: 0,
+      minDim: 0,
+      selectors: ['img'],
+      autoCaptureEnabled: true,
+      captureNonce: 'nonce-3',
+    });
+    assert.equal(Boolean(h.window.__aiStudioMultiObserverInstalled), true);
+    assertNoNonceLeaked(h.window, 'nonce-3');
+
+    h.document.body.appendChild(h.el('img', {
+      src: 'https://aistudio.google.com/late1.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    await h.timers.runUntilSettled(h.window.__aiStudioMultiManualScan());
+    h.document.body.appendChild(h.el('img', {
+      src: 'https://aistudio.google.com/late2.png',
+      complete: true,
+      naturalWidth: 512,
+      naturalHeight: 512,
+    }));
+    await h.timers.runUntilSettled(h.window.__aiStudioMultiAutoScan());
+
+    const payloads = h.callHandlerCalls.filter((c) => c.name === 'onImageCaptured').map((c) => c.payload);
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0].nonce, 'nonce-3');
+    assert.equal(payloads[1].nonce, 'nonce-3');
+  }
+});
