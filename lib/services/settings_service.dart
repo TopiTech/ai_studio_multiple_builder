@@ -96,6 +96,9 @@ class SettingsService {
   static const _kAutoResizeReferenceImages = 'auto_resize_reference_images';
   static const _kApiSystemInstruction = 'api_system_instruction';
   static const _kApiTemperature = 'api_temperature';
+  static const _kPromptOptimizationEnabled = 'prompt_optimization_enabled';
+  static const _kPromptOptimizationModelId =
+      'prompt_optimization_model_id';
 
   final SecureStorage _secureStorage;
   Future<void>? _saveTail;
@@ -296,6 +299,11 @@ class SettingsService {
       apiTemperature: AppSettings.normalizeApiTemperature(
         _safeGetDouble(prefs, _kApiTemperature),
       ),
+      promptOptimizationEnabled:
+          _safeGetBool(prefs, _kPromptOptimizationEnabled) ?? false,
+      promptOptimizationModelId: AppSettings.normalizePromptOptimizationModelId(
+        _safeGetString(prefs, _kPromptOptimizationModelId),
+      ),
     );
   }
 
@@ -336,6 +344,8 @@ class SettingsService {
     _kAutoResizeReferenceImages,
     _kApiSystemInstruction,
     _kApiTemperature,
+    _kPromptOptimizationEnabled,
+    _kPromptOptimizationModelId,
   ];
 
   Future<({bool known, String? value})> _readApiKeyForRollback() async {
@@ -504,6 +514,16 @@ class SettingsService {
       ),
       MapEntry(_kApiSystemInstruction, settings.apiSystemInstruction),
       MapEntry(_kApiTemperature, normalizedTemperature),
+      MapEntry(
+        _kPromptOptimizationEnabled,
+        settings.promptOptimizationEnabled,
+      ),
+      MapEntry(
+        _kPromptOptimizationModelId,
+        AppSettings.normalizePromptOptimizationModelId(
+          settings.promptOptimizationModelId,
+        ),
+      ),
     ];
 
     // Write changed SharedPreferences keys sequentially to avoid concurrent

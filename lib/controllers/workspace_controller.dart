@@ -311,8 +311,11 @@ class WorkspaceController extends ChangeNotifier {
   bool _isBroadcasting = false;
   bool _isBroadcastWaitingSettings = false;
   bool get isBroadcasting => _isBroadcasting;
+  bool _isOptimizingPrompt = false;
+  bool get isOptimizingPrompt => _isOptimizingPrompt;
   Future<void>? _broadcastCompletion;
   GeminiCancelToken? _activeApiBatchCancelToken;
+  GeminiCancelToken? _activePromptOptimizationCancelToken;
   final Map<int, GeminiCancelToken> _activePaneCancelTokens = {};
 
   bool get _isHeadlessBusy =>
@@ -322,6 +325,7 @@ class WorkspaceController extends ChangeNotifier {
 
   bool get isAnyBatchOrBroadcastRunning =>
       _isBroadcasting ||
+      _isOptimizingPrompt ||
       _isHeadlessBusy ||
       _apiBatch.isRunning ||
       _apiBatch.isStarting;
@@ -336,6 +340,7 @@ class WorkspaceController extends ChangeNotifier {
   bool get canCancelApiGeneration =>
       _mode == WorkspaceMode.api &&
       (_isBroadcasting ||
+          _isOptimizingPrompt ||
           _activePaneCancelTokens.isNotEmpty ||
           _apiBatch.isRunning ||
           _apiBatch.isStarting);
@@ -425,6 +430,8 @@ class WorkspaceController extends ChangeNotifier {
     _webView.removeListener(_onSubControllerChanged);
     _activeApiBatchCancelToken?.cancel();
     _activeApiBatchCancelToken = null;
+    _activePromptOptimizationCancelToken?.cancel();
+    _activePromptOptimizationCancelToken = null;
     for (final token in _activePaneCancelTokens.values.toList()) {
       token.cancel();
     }
@@ -634,6 +641,9 @@ class WorkspaceController extends ChangeNotifier {
       ),
       paneGenerationOverrides: AppSettings.normalizePaneGenerationOverrides(
         updated.paneGenerationOverrides,
+      ),
+      promptOptimizationModelId: AppSettings.normalizePromptOptimizationModelId(
+        updated.promptOptimizationModelId,
       ),
     );
     final effectiveApiModel = safeCustomModelId.isNotEmpty
@@ -1453,6 +1463,84 @@ class WorkspaceController extends ChangeNotifier {
     return indices;
   }
 
+  Future<({bool ok, bool cancelled, String prompt, String? error})>
+  _optimizePromptForSend(String prompt) async {
+    if (!_settings.promptOptimizationEnabled || prompt.trim().isEmpty) {
+      return (ok: true, cancelled: false, prompt: prompt, error: null);
+    }
+    final cancelToken = GeminiCancelToken();
+    _activePromptOptimizationCancelToken = cancelToken;
+    _isOptimizingPrompt = true;
+    _lastGlobalNotice = 'Gemini API でプロンプトを最適化中...';
+    _safeNotifyListeners();
+    try {
+      final result = await _geminiApiService.optimizePrompt(
+        apiKey: _settings.geminiApiKey,
+        prompt: prompt,
+        modelId: _settings.promptOptimizationModelId,
+        cancelToken: cancelToken,
+      );
+      if (_isDisposed) {
+        return (ok: false, cancelled: true, prompt: prompt, error: null);
+      }
+      if (result.isCancelled || cancelToken.isCancelled) {
+        return (ok: false, cancelled: true, prompt: prompt, error: null);
+      }
+      if (!result.isSuccess) {
+        return (
+          ok: false,
+          cancelled: false,
+          prompt: prompt,
+          error: result.errorMessage ?? '不明なエラー',
+        );
+      }
+      final optimized = result.optimizedPrompt!.trim();
+      if (optimized.isEmpty) {
+        return (
+          ok: false,
+          cancelled: false,
+          prompt: prompt,
+          error: '最適化結果が空でした。',
+        );
+      }
+      _lastRestoredPrompt = optimized;
+      _promptRestoreSeq++;
+      return (ok: true, cancelled: false, prompt: optimized, error: null);
+    } catch (e) {
+      if (_isDisposed) {
+        return (ok: false, cancelled: true, prompt: prompt, error: null);
+      }
+      return (ok: false, cancelled: false, prompt: prompt, error: e.toString());
+    } finally {
+      if (identical(_activePromptOptimizationCancelToken, cancelToken)) {
+        _activePromptOptimizationCancelToken = null;
+      }
+      _isOptimizingPrompt = false;
+    }
+  }
+
+  Future<String?> _resolvePromptBeforeSend(String prompt) async {
+    if (!_settings.promptOptimizationEnabled || prompt.trim().isEmpty) {
+      return prompt;
+    }
+    final result = await _optimizePromptForSend(prompt);
+    if (_isDisposed) return null;
+    if (result.cancelled) {
+      _lastGlobalNotice = 'プロンプトの自動最適化を中止しました。';
+      _safeNotifyListeners();
+      return null;
+    }
+    if (!result.ok) {
+      _lastGlobalNotice =
+          'プロンプトの自動最適化に失敗しました: ${result.error ?? '不明なエラー'}';
+      _safeNotifyListeners();
+      return null;
+    }
+    _lastGlobalNotice = null;
+    _safeNotifyListeners();
+    return result.prompt;
+  }
+
   Future<void> broadcastPromptAndImages({
     required String prompt,
     bool autoSubmitWebview = true,
@@ -1531,11 +1619,14 @@ class WorkspaceController extends ChangeNotifier {
         return;
       }
 
-      if (trimmedPrompt.isNotEmpty) {
-        safeUnawaited(_recordPromptHistorySafe(trimmedPrompt));
+      final effectivePrompt = await _resolvePromptBeforeSend(trimmedPrompt);
+      if (effectivePrompt == null || _isDisposed) return;
+
+      if (effectivePrompt.isNotEmpty) {
+        safeUnawaited(_recordPromptHistorySafe(effectivePrompt));
       }
       final expandedPanePrompts = PromptVariationUtils.assignPromptsToPanes(
-        template: trimmedPrompt,
+        template: effectivePrompt,
         targets: targets,
         enabled: _promptVariationMode,
       );
@@ -1547,7 +1638,7 @@ class WorkspaceController extends ChangeNotifier {
 
       if (_mode == WorkspaceMode.webview) {
         await _webView.broadcastToWebviews(
-          prompt: trimmedPrompt,
+          prompt: effectivePrompt,
           targets: targets,
           autoSubmit: autoSubmitWebview,
           refreshLibraryAfterOperation: _refreshLibraryAfterOperation,
@@ -1555,7 +1646,7 @@ class WorkspaceController extends ChangeNotifier {
         );
       } else {
         await _broadcastToGeminiApi(
-          prompt: trimmedPrompt,
+          prompt: effectivePrompt,
           targets: targets,
           perPanePrompts: perPanePrompts,
         );
@@ -1623,13 +1714,28 @@ class WorkspaceController extends ChangeNotifier {
       _safeNotifyListeners();
       return;
     }
+    var effectivePrompt = prompt.trim();
+    if (isHeadlessActive &&
+        isWebViewImageMode &&
+        _settings.promptOptimizationEnabled) {
+      final pending = _settingsMutationQueue;
+      if (pending != null) {
+        try {
+          await pending;
+        } catch (_) {}
+      }
+      if (_isDisposed || isAnyBatchOrBroadcastRunning) return;
+      final optimized = await _resolvePromptBeforeSend(effectivePrompt);
+      if (_isDisposed || optimized == null) return;
+      effectivePrompt = optimized;
+    }
     final refHolds = _acquireTempRefHolds(
       _referenceImages.map((e) => e.filePath),
     );
     _headlessSettingsLockFromSeq = _latestSettingsMutationSeq + 1;
     try {
       await _headlessBatch.startAutoBatch(
-        prompt: prompt,
+        prompt: effectivePrompt,
         targetCount: targetCount,
         pollIntervalMs: pollIntervalMs,
         roundTimeoutMs: roundTimeoutMs,
@@ -1665,7 +1771,7 @@ class WorkspaceController extends ChangeNotifier {
         webAdapter: _webView.createHeadlessBatchAdapter(),
         resolveRoundPrompts: (roundTargets, variationOffset) =>
             PromptVariationUtils.assignPromptsToPanes(
-              template: prompt.trim(),
+              template: effectivePrompt,
               targets: roundTargets,
               enabled: _promptVariationMode,
               startOffset: variationOffset,
@@ -2038,6 +2144,15 @@ class WorkspaceController extends ChangeNotifier {
     );
   }
 
+  Future<void> setPromptOptimization({bool? enabled, String? modelId}) {
+    return mutateSettings(
+      (current) => current.copyWith(
+        promptOptimizationEnabled: enabled,
+        promptOptimizationModelId: modelId,
+      ),
+    );
+  }
+
   Future<void> setAdvancedMode(bool enabled) {
     return _enqueueSettingsMutation(() async {
       if (_isDisposed || _settings.advancedMode == enabled) return;
@@ -2076,6 +2191,7 @@ class WorkspaceController extends ChangeNotifier {
   }
 
   void stopApiAutoBatch() {
+    _activePromptOptimizationCancelToken?.cancel();
     _runCoalesced(() {
       _apiBatch.requestStop(
         onNotice: (notice) {
@@ -2088,6 +2204,11 @@ class WorkspaceController extends ChangeNotifier {
   void cancelApiGeneration() {
     if (_mode != WorkspaceMode.api) return;
     var triggered = false;
+    final optimizationToken = _activePromptOptimizationCancelToken;
+    if (optimizationToken != null && !optimizationToken.isCancelled) {
+      optimizationToken.cancel();
+      triggered = true;
+    }
     final batchToken = _activeApiBatchCancelToken;
     if (batchToken != null && !batchToken.isCancelled) {
       batchToken.cancel();
@@ -2149,7 +2270,8 @@ class WorkspaceController extends ChangeNotifier {
       _safeNotifyListeners();
       return;
     }
-    final trimmedPrompt = prompt.trim();
+    var effectivePrompt = prompt.trim();
+    String? promptOptimizationError;
     var recordedPromptHistory = false;
     var variationOffset = 0;
     var batchRefsSnapshot = List<ReferenceImageItem>.of(_referenceImages);
@@ -2178,6 +2300,16 @@ class WorkspaceController extends ChangeNotifier {
             );
             refHolds.addAll(newHolds);
           }
+          if (!_isDisposed) {
+            final optimized = await _resolvePromptBeforeSend(effectivePrompt);
+            if (_isDisposed) return;
+            if (optimized == null) {
+              promptOptimizationError =
+                  _lastGlobalNotice ?? 'プロンプトの自動最適化に失敗しました。';
+            } else {
+              effectivePrompt = optimized;
+            }
+          }
         },
         isBroadcasting: () =>
             _isBroadcasting ||
@@ -2186,7 +2318,10 @@ class WorkspaceController extends ChangeNotifier {
         isApiMode: () => _mode == WorkspaceMode.api,
         selectedTargets: _selectedVisiblePaneIndices,
         validateBeforeStart: () {
-          if (trimmedPrompt.isEmpty && batchRefsSnapshot.isEmpty) {
+          if (promptOptimizationError != null) {
+            return promptOptimizationError;
+          }
+          if (effectivePrompt.isEmpty && batchRefsSnapshot.isEmpty) {
             return 'プロンプトまたは参照画像を入力してください。';
           }
           final apiKey = _settings.geminiApiKey;
@@ -2212,7 +2347,7 @@ class WorkspaceController extends ChangeNotifier {
             _settings.estimateBatchCost(roundTargets).hasUnknownCustomModel,
         runRound: (roundTargets) async {
           final expanded = PromptVariationUtils.assignPromptsToPanes(
-            template: trimmedPrompt,
+            template: effectivePrompt,
             targets: roundTargets,
             enabled: _promptVariationMode,
             startOffset: variationOffset,
@@ -2223,9 +2358,9 @@ class WorkspaceController extends ChangeNotifier {
           )
               ? expanded
               : null;
-          if (!recordedPromptHistory && trimmedPrompt.isNotEmpty) {
+          if (!recordedPromptHistory && effectivePrompt.isNotEmpty) {
             recordedPromptHistory = true;
-            safeUnawaited(_recordPromptHistorySafe(trimmedPrompt));
+            safeUnawaited(_recordPromptHistorySafe(effectivePrompt));
           }
           final pendingSettings = _settingsMutationQueue;
           _isBroadcasting = true;
@@ -2242,7 +2377,7 @@ class WorkspaceController extends ChangeNotifier {
               return (successCount: 0, estimatedCostUsd: 0.0, cancelled: true);
             }
             return await _broadcastToGeminiApi(
-              prompt: trimmedPrompt,
+              prompt: effectivePrompt,
               targets: roundTargets,
               perPanePrompts: perPanePrompts,
               referenceImagesOverride: batchRefsSnapshot,
@@ -2780,16 +2915,18 @@ class WorkspaceController extends ChangeNotifier {
           paneStates[paneIndex].isApiGenerating) {
         return;
       }
+      final resolvedPrompt = await _resolvePromptBeforeSend(trimmedPrompt);
+      if (_isDisposed || resolvedPrompt == null) return;
       final assigned = PromptVariationUtils.assignPromptsToPanes(
-        template: trimmedPrompt,
+        template: resolvedPrompt,
         targets: List<int>.generate(activePaneCount, (i) => i),
         enabled: _promptVariationMode,
       );
-      final panePrompt = assigned[paneIndex] ?? trimmedPrompt;
+      final panePrompt = assigned[paneIndex] ?? resolvedPrompt;
       await _broadcastToGeminiApi(
-        prompt: trimmedPrompt,
+        prompt: resolvedPrompt,
         targets: [paneIndex],
-        perPanePrompts: panePrompt == trimmedPrompt
+        perPanePrompts: panePrompt == resolvedPrompt
             ? null
             : {paneIndex: panePrompt},
       );

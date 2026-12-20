@@ -98,6 +98,23 @@ class GeminiImageGenerationResult {
   bool get isSuccess => imageBytes != null && errorMessage == null && !isCancelled;
 }
 
+class GeminiPromptOptimizationResult {
+  const GeminiPromptOptimizationResult({
+    this.optimizedPrompt,
+    this.errorMessage,
+    this.isCancelled = false,
+    this.durationMs = 0,
+  });
+
+  final String? optimizedPrompt;
+  final String? errorMessage;
+  final bool isCancelled;
+  final int durationMs;
+
+  bool get isSuccess =>
+      optimizedPrompt != null && errorMessage == null && !isCancelled;
+}
+
 class GeminiApiService {
   GeminiApiService({
     http.Client? httpClient,
@@ -1896,6 +1913,286 @@ class GeminiApiService {
         await _cleanupUploadedFiles(uploadedFileNames, apiKey: apiKey);
       }
     }
+  }
+
+  static const String promptOptimizationSystemInstruction =
+      'You are an expert prompt optimizer for AI image generation and '
+      'multimodal chat tasks.\n'
+      "Rewrite the user's prompt so it is clearer, more specific, and more "
+      'effective for the target model, while preserving the original intent, '
+      'subject, style, constraints, and language.\n'
+      'Add concrete visual details (composition, lighting, camera angle, '
+      'materials, color palette) only when they do not contradict the '
+      "user's intent.\n"
+      'Keep any {...|...} variation placeholders intact, and do not add '
+      'unsafe content.\n'
+      'Output only the optimized prompt text. Do not include explanations, '
+      'quotes, prefixes, or markdown fences.';
+
+  /// Rewrites [prompt] into a clearer, more specific prompt using a Gemini
+  /// text model. Returns a failed result (never throws) for validation,
+  /// transport, API, or empty-response errors.
+  Future<GeminiPromptOptimizationResult> optimizePrompt({
+    required String apiKey,
+    required String prompt,
+    String? modelId,
+    GeminiCancelToken? cancelToken,
+    void Function(String status)? onStatusUpdate,
+  }) async {
+    final stopwatch = Stopwatch()..start();
+    GeminiPromptOptimizationResult cancelledResult() {
+      stopwatch.stop();
+      return GeminiPromptOptimizationResult(
+        durationMs: stopwatch.elapsedMilliseconds,
+        isCancelled: true,
+        errorMessage: 'プロンプトの最適化がキャンセルされました。',
+      );
+    }
+
+    GeminiPromptOptimizationResult failure(String message) {
+      stopwatch.stop();
+      return GeminiPromptOptimizationResult(
+        durationMs: stopwatch.elapsedMilliseconds,
+        errorMessage: message,
+      );
+    }
+
+    if (_isCancelled(cancelToken)) return cancelledResult();
+
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty) {
+      return failure('Gemini API キーが未設定です。設定画面から入力してください。');
+    }
+    if (!AppSettings.isValidApiKey(trimmedKey)) {
+      return failure('Gemini API キーに無効な制御文字が含まれているか、長すぎます。');
+    }
+    final normalizedModelId = AppSettings.normalizeModelId(
+      modelId ?? AppSettings.defaultPromptOptimizationModelId,
+    );
+    if (normalizedModelId.isEmpty) {
+      return failure('プロンプト最適化モデル ID が未設定です。設定画面から指定してください。');
+    }
+    if (!AppSettings.isValidModelId(normalizedModelId)) {
+      return failure('プロンプト最適化モデル ID に無効な文字が含まれています。');
+    }
+    final trimmedPrompt = prompt.trim();
+    if (trimmedPrompt.isEmpty) {
+      return failure('最適化するプロンプトを入力してください。');
+    }
+
+    try {
+      final body = jsonEncode({
+        'systemInstruction': {
+          'parts': [
+            {'text': promptOptimizationSystemInstruction},
+          ],
+        },
+        'contents': [
+          {
+            'role': 'user',
+            'parts': [
+              {'text': trimmedPrompt},
+            ],
+          },
+        ],
+        'generationConfig': {'temperature': 0.2},
+      });
+      final uri = Uri.parse(
+        '$_baseUrl/${Uri.encodeComponent(normalizedModelId)}:generateContent',
+      );
+      final headers = {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': trimmedKey,
+      };
+
+      http.Response? response;
+      Object? lastTransportError;
+      for (var attempt = 0; attempt <= _maxRetries; attempt++) {
+        if (_isCancelled(cancelToken)) return cancelledResult();
+        final cooldownOk = await _waitForSharedCooldownIfNeeded(
+          onStatusUpdate: onStatusUpdate,
+          cancelToken: cancelToken,
+        );
+        if (!cooldownOk || _isCancelled(cancelToken)) {
+          return cancelledResult();
+        }
+        if (attempt > 0) {
+          onStatusUpdate?.call(
+            'プロンプト最適化を再試行中 ($attempt/$_maxRetries)...',
+          );
+        }
+        response = null;
+        try {
+          response = await _sendPostCancellable(
+            uri: uri,
+            headers: headers,
+            body: body,
+            timeout: const Duration(seconds: 60),
+            cancelToken: cancelToken,
+          );
+          lastTransportError = null;
+        } on _CancelledException {
+          return cancelledResult();
+        } on TimeoutException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries && !_isCancelled(cancelToken)) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+            );
+            if (!ok) return cancelledResult();
+            continue;
+          }
+          break;
+        } on http.ClientException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries && !_isCancelled(cancelToken)) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+            );
+            if (!ok) return cancelledResult();
+            continue;
+          }
+          break;
+        } on IOException catch (e) {
+          lastTransportError = e;
+          if (attempt < _maxRetries && !_isCancelled(cancelToken)) {
+            final delayMs = _computeRetryDelayMs(attempt: attempt);
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+            );
+            if (!ok) return cancelledResult();
+            continue;
+          }
+          break;
+        }
+
+        if (_isCancelled(cancelToken)) return cancelledResult();
+        final status = response.statusCode;
+        if (_retryableStatusCodes.contains(status)) {
+          final delayMs = _computeRetryDelayMs(
+            attempt: attempt,
+            retryAfterHeader: _headerValueIgnoreCase(
+              response.headers,
+              'retry-after',
+            ),
+          );
+          if (status == 429 && attempt < _maxRetries) {
+            _recordRateLimitCooldown(delayMs);
+          }
+          if (attempt < _maxRetries) {
+            final ok = await _delayCancellable(
+              delayMs,
+              cancelToken: cancelToken,
+            );
+            if (!ok) return cancelledResult();
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (response == null) {
+        return failure(
+          '通信エラー: ${lastTransportError != null ? _formatTransportError(lastTransportError) : '不明なエラー'}',
+        );
+      }
+      if (_isCancelled(cancelToken)) return cancelledResult();
+
+      final responseText = utf8.decode(
+        response.bodyBytes,
+        allowMalformed: true,
+      );
+      final decoded = _tryDecodeJson(responseText);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        final errorObj = decoded?['error'];
+        final apiMsg =
+            (errorObj is Map ? errorObj['message'] : null)?.toString() ??
+            'HTTP ${response.statusCode}';
+        final prefix = switch (response.statusCode) {
+          429 => 'レート制限 (429)',
+          401 || 403 => 'アクセス制限/権限エラー (${response.statusCode})',
+          _ => 'API エラー (${response.statusCode})',
+        };
+        return failure('$prefix: $apiMsg');
+      }
+      if (decoded == null) {
+        return failure('API レスポンスの JSON 解析に失敗しました。');
+      }
+
+      final candidates = decoded['candidates'];
+      if (candidates is! List || candidates.isEmpty) {
+        final feedback = decoded['promptFeedback'];
+        final blockReason = (feedback is Map ? feedback['blockReason'] : null)
+            ?.toString();
+        return failure(
+          blockReason != null
+              ? '安全フィルタによりブロックされました ($blockReason)'
+              : 'レスポンスに候補が含まれていませんでした。',
+        );
+      }
+
+      final firstCandidate = candidates.first;
+      final content = firstCandidate is Map ? firstCandidate['content'] : null;
+      final rawParts = content is Map ? content['parts'] : null;
+      final responseParts = rawParts is List ? rawParts : const <dynamic>[];
+      final textBuffer = StringBuffer();
+      for (final part in responseParts) {
+        if (part is! Map || part['thought'] == true) continue;
+        if (part['text'] is String) {
+          if (textBuffer.isNotEmpty) textBuffer.writeln();
+          textBuffer.write(part['text']);
+        }
+      }
+      final optimized = _cleanOptimizedPrompt(textBuffer.toString());
+      if (optimized.isEmpty) {
+        final finishReason = firstCandidate is Map
+            ? firstCandidate['finishReason']?.toString()
+            : null;
+        return failure(
+          finishReason != null && finishReason != 'STOP'
+              ? '最適化結果が空でした (finishReason: $finishReason)'
+              : '最適化結果が空でした。',
+        );
+      }
+      stopwatch.stop();
+      return GeminiPromptOptimizationResult(
+        optimizedPrompt: optimized,
+        durationMs: stopwatch.elapsedMilliseconds,
+      );
+    } catch (e) {
+      if (_isCancelled(cancelToken)) return cancelledResult();
+      return failure('通信エラー: ${_formatTransportError(e)}');
+    } finally {
+      stopwatch.stop();
+    }
+  }
+
+  static String _cleanOptimizedPrompt(String raw) {
+    var text = raw.trim();
+    final fenced = RegExp(
+      r'^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$',
+    ).firstMatch(text);
+    if (fenced != null) {
+      text = fenced.group(1)!.trim();
+    } else if (text.length >= 6 &&
+        text.startsWith('```') &&
+        text.endsWith('```')) {
+      text = text.substring(3, text.length - 3).trim();
+    }
+    if (text.length >= 2) {
+      final first = text[0];
+      final last = text[text.length - 1];
+      if ((first == '"' && last == '"') || (first == "'" && last == "'")) {
+        final inner = text.substring(1, text.length - 1).trim();
+        if (!inner.contains(first)) text = inner;
+      }
+    }
+    return text;
   }
 
   Future<(bool ok, String message)> testConnection({

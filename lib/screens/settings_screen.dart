@@ -19,6 +19,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _apiKeyCtrl;
   late final TextEditingController _customModelCtrl;
+  late final TextEditingController _promptOptimizationModelCtrl;
   late final TextEditingController _aiStudioUrlCtrl;
   late final TextEditingController _aiStudioImageUrlCtrl;
   late final TextEditingController _customUaCtrl;
@@ -39,6 +40,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _selectorError;
   String? _apiKeyError;
   String? _customModelError;
+  String? _promptOptimizationModelError;
   String? _urlError;
   String? _imageUrlError;
   String? _uaError;
@@ -51,6 +53,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _lastSyncedSettings = s;
     _apiKeyCtrl = TextEditingController(text: s.geminiApiKey);
     _customModelCtrl = TextEditingController(text: s.customApiModelId);
+    _promptOptimizationModelCtrl = TextEditingController(
+      text: s.promptOptimizationModelId,
+    );
     _aiStudioUrlCtrl = TextEditingController(text: s.aiStudioUrl);
     _aiStudioImageUrlCtrl = TextEditingController(text: s.aiStudioImageUrl);
     _customUaCtrl = TextEditingController(text: s.customUserAgent);
@@ -80,6 +85,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _selectorError = null;
       _apiKeyError = null;
       _customModelError = null;
+      _promptOptimizationModelError = null;
       _urlError = null;
       _imageUrlError = null;
       _uaError = null;
@@ -107,6 +113,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _customModelCtrl,
       _lastSyncedSettings.customApiModelId,
       next.customApiModelId,
+    );
+    syncField(
+      _promptOptimizationModelCtrl,
+      _lastSyncedSettings.promptOptimizationModelId,
+      next.promptOptimizationModelId,
     );
     syncField(
       _aiStudioUrlCtrl,
@@ -158,6 +169,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.controller.removeListener(_handleExternalSettingsChange);
     _apiKeyCtrl.dispose();
     _customModelCtrl.dispose();
+    _promptOptimizationModelCtrl.dispose();
     _aiStudioUrlCtrl.dispose();
     _aiStudioImageUrlCtrl.dispose();
     _customUaCtrl.dispose();
@@ -229,6 +241,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             !AppSettings.isValidModelId(normalizedCustomModel))
         ? 'モデル ID は半角英数字・ドット・ハイフン・アンダースコアのみで 128 文字以内に指定してください。'
         : null;
+    final normalizedPromptOptimizationModel = AppSettings.normalizeModelId(
+      _promptOptimizationModelCtrl.text,
+    );
+    final nextPromptOptimizationModelError =
+        (normalizedPromptOptimizationModel.isNotEmpty &&
+            !AppSettings.isValidModelId(normalizedPromptOptimizationModel))
+        ? 'モデル ID は半角英数字・ドット・ハイフン・アンダースコアのみで 128 文字以内に指定してください。'
+        : null;
 
     setState(() {
       _urlError = nextUrlError;
@@ -237,6 +257,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _selectorError = nextSelectorError;
       _apiKeyError = nextApiKeyError;
       _customModelError = nextCustomModelError;
+      _promptOptimizationModelError = nextPromptOptimizationModelError;
     });
 
     if (nextUrlError != null ||
@@ -245,12 +266,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         nextSelectorError != null ||
         nextApiKeyError != null ||
         nextCustomModelError != null ||
+        nextPromptOptimizationModelError != null ||
         parsedSelectors == null) {
       return;
     }
 
     final submittedApiKeyText = _apiKeyCtrl.text;
     final submittedCustomModelText = _customModelCtrl.text;
+    final submittedPromptOptimizationModelText =
+        _promptOptimizationModelCtrl.text;
     final submittedUrlText = _aiStudioUrlCtrl.text;
     final submittedImageUrlText = _aiStudioImageUrlCtrl.text;
     final submittedCustomUaText = _customUaCtrl.text;
@@ -279,6 +303,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         (current) => current.copyWith(
           geminiApiKey: apiKey,
           customApiModelId: normalizedCustomModel,
+          promptOptimizationModelId: normalizedPromptOptimizationModel,
           aiStudioUrl: resolvedUrl,
           aiStudioImageUrl: resolvedImageUrl,
           customUserAgent: customUa,
@@ -303,6 +328,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       if (_customModelCtrl.text == submittedCustomModelText) {
         _customModelCtrl.text = saved.customApiModelId;
+      }
+      if (_promptOptimizationModelCtrl.text ==
+          submittedPromptOptimizationModelText) {
+        _promptOptimizationModelCtrl.text = saved.promptOptimizationModelId;
       }
       if (_customUaCtrl.text == submittedCustomUaText) {
         _customUaCtrl.text = saved.customUserAgent;
@@ -646,6 +675,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           (s) => s.copyWith(autoResizeReferenceImages: v),
                         ),
                         errorPrefix: '自動リサイズ設定の変更に失敗しました',
+                      ),
+                    ),
+                    const Divider(height: 16),
+                    SwitchListTile(
+                      key: const ValueKey(
+                        'settings_prompt_optimization_switch',
+                      ),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('送信前にプロンプトを自動最適化'),
+                      subtitle: const Text(
+                        '送信のたびに Gemini API でプロンプトを具体化・最適化してから送信します（API キーを使用。WebView / API 両モード対応）。',
+                      ),
+                      value: settings.promptOptimizationEnabled,
+                      onChanged: (ctrl.isAnyBatchOrBroadcastRunning ||
+                              ctrl.hasActiveApiGeneration)
+                          ? null
+                          : (v) => runGuardedUiAction(
+                              context,
+                              () => ctrl.setPromptOptimization(enabled: v),
+                              errorPrefix: 'プロンプト自動最適化設定の変更に失敗しました',
+                            ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const ValueKey(
+                        'settings_prompt_optimization_model_field',
+                      ),
+                      controller: _promptOptimizationModelCtrl,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      smartDashesType: SmartDashesType.disabled,
+                      smartQuotesType: SmartQuotesType.disabled,
+                      decoration: InputDecoration(
+                        labelText: 'プロンプト最適化モデル ID',
+                        hintText:
+                            AppSettings.defaultPromptOptimizationModelId,
+                        helperText:
+                            '空欄なら ${AppSettings.defaultPromptOptimizationModelId} を使用（保存ボタンで反映）',
+                        border: const OutlineInputBorder(),
+                        errorText: _promptOptimizationModelError,
                       ),
                     ),
                     if (settings.advancedMode) ...[

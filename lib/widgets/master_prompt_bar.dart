@@ -185,7 +185,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final isAdvanced = ctrl.isAdvancedMode;
     final isCompact = MediaQuery.sizeOf(context).width < 600;
     final isBusy = ctrl.isAnyBatchOrBroadcastRunning;
-    final missingApiKey = isApi && ctrl.settings.geminiApiKey.trim().isEmpty;
+    final missingApiKey =
+        (isApi || ctrl.settings.promptOptimizationEnabled) &&
+        ctrl.settings.geminiApiKey.trim().isEmpty;
     final costEstimate = isApi ? ctrl.estimatePendingApiCost() : null;
     final hasCustomApiParams =
         isApi &&
@@ -196,6 +198,8 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
     final showTargetChips = ctrl.activePaneCount > 1;
     final showVariationChip =
         ctrl.activePaneCount > 1 || ctrl.promptVariationMode || isAdvanced;
+    final showOptimizeChip =
+        isAdvanced || ctrl.settings.promptOptimizationEnabled;
     final showCompactStaggerNotice =
         !isAdvanced && ctrl.settings.broadcastStaggerEnabled;
     final useCompactTargetToggle =
@@ -203,13 +207,15 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
         showTargetChips &&
         !isAdvanced &&
         !showCompactStaggerNotice &&
-        !ctrl.promptVariationMode;
+        !ctrl.promptVariationMode &&
+        !showOptimizeChip;
     final showControlsRow = useCompactTargetToggle
         ? _showCompactTargets
         : (showTargetChips ||
               isAdvanced ||
               showCompactStaggerNotice ||
-              showVariationChip);
+              showVariationChip ||
+              showOptimizeChip);
     final selectedTargetCount = ctrl.targetPanes
         .take(ctrl.activePaneCount)
         .where((enabled) => enabled)
@@ -309,7 +315,9 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '有料の Gemini API モードを使用するには設定画面で API キーを登録してください。',
+                          isApi
+                              ? '有料の Gemini API モードを使用するには設定画面で API キーを登録してください。'
+                              : 'プロンプト自動最適化を使用するには設定画面で Gemini API キーを登録してください。',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onErrorContainer,
                           ),
@@ -519,6 +527,28 @@ class _MasterPromptBarState extends State<MasterPromptBar> {
                             onSelected: isBusy
                                 ? null
                                 : (v) => ctrl.setPromptVariationMode(v),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                          ),
+                        ),
+                      if (showOptimizeChip)
+                        Tooltip(
+                          message: '送信前に Gemini API でプロンプトを自動最適化します（要 API キー）',
+                          child: FilterChip(
+                            key: const ValueKey('prompt_optimization_toggle'),
+                            avatar: const Icon(Icons.auto_fix_high, size: 15),
+                            label: const Text('自動最適化'),
+                            selected:
+                                ctrl.settings.promptOptimizationEnabled,
+                            onSelected: isBusy
+                                ? null
+                                : (v) => runGuardedUiAction(
+                                    context,
+                                    () => ctrl.setPromptOptimization(enabled: v),
+                                    errorPrefix:
+                                        'プロンプト自動最適化設定の変更に失敗しました',
+                                  ),
                             visualDensity: VisualDensity.compact,
                             materialTapTargetSize:
                                 MaterialTapTargetSize.shrinkWrap,

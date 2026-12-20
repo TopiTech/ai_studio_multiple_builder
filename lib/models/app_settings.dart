@@ -761,6 +761,7 @@ class AppSettings {
   static const String defaultAiStudioImageUrl =
       'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3';
   static const String defaultApiModelId = 'gemini-nano-banana-3';
+  static const String defaultPromptOptimizationModelId = 'gemini-2.5-flash';
   static const List<String> supportedAspectRatios = [
     '1:1',
     '16:9',
@@ -857,6 +858,13 @@ class AppSettings {
       trimmed = trimmed.substring('models/'.length).trim();
     }
     return trimmed;
+  }
+
+  static String normalizePromptOptimizationModelId(String? raw) {
+    final normalized = normalizeModelId(raw ?? '');
+    return isValidModelId(normalized)
+        ? normalized
+        : defaultPromptOptimizationModelId;
   }
 
   static String formatBroadcastStaggerLabel(int ms) {
@@ -1033,6 +1041,8 @@ class AppSettings {
     this.autoResizeReferenceImages = true,
     this.apiSystemInstruction = '',
     this.apiTemperature,
+    this.promptOptimizationEnabled = false,
+    this.promptOptimizationModelId = defaultPromptOptimizationModelId,
   });
 
   final WorkspaceMode defaultMode;
@@ -1064,6 +1074,8 @@ class AppSettings {
   final bool autoResizeReferenceImages;
   final String apiSystemInstruction;
   final double? apiTemperature;
+  final bool promptOptimizationEnabled;
+  final String promptOptimizationModelId;
 
   String get effectiveApiModelId {
     final custom = normalizeModelId(customApiModelId);
@@ -1260,6 +1272,8 @@ class AppSettings {
     String? apiSystemInstruction,
     double? apiTemperature,
     bool clearApiTemperature = false,
+    bool? promptOptimizationEnabled,
+    String? promptOptimizationModelId,
   }) {
     return AppSettings(
       defaultMode: defaultMode ?? this.defaultMode,
@@ -1300,6 +1314,11 @@ class AppSettings {
       apiTemperature: clearApiTemperature
           ? null
           : normalizeApiTemperature(apiTemperature ?? this.apiTemperature),
+      promptOptimizationEnabled:
+          promptOptimizationEnabled ?? this.promptOptimizationEnabled,
+      promptOptimizationModelId: normalizePromptOptimizationModelId(
+        promptOptimizationModelId ?? this.promptOptimizationModelId,
+      ),
     );
   }
 
@@ -1335,7 +1354,9 @@ class AppSettings {
         listEquals(paneGenerationOverrides, other.paneGenerationOverrides) &&
         autoResizeReferenceImages == other.autoResizeReferenceImages &&
         apiSystemInstruction == other.apiSystemInstruction &&
-        apiTemperature == other.apiTemperature;
+        apiTemperature == other.apiTemperature &&
+        promptOptimizationEnabled == other.promptOptimizationEnabled &&
+        promptOptimizationModelId == other.promptOptimizationModelId;
   }
 
   @override
@@ -1369,5 +1390,7 @@ class AppSettings {
     autoResizeReferenceImages,
     apiSystemInstruction,
     apiTemperature,
+    promptOptimizationEnabled,
+    promptOptimizationModelId,
   ]);
 }
